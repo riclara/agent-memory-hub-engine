@@ -1,0 +1,313 @@
+# Contrato de herramientas MCP — Agent Memory Hub
+
+> Materializa D10 de `diseno.md`. Convenciones:
+> - IDs son UUID (v4) tal como se guardan en el schema.
+> - Toda escritura exige identidad del agente: el hub conoce al cliente
+>   por la conexión MCP; si el cliente no se identifica, se usa
+>   `anonymous` (configurable).
+> - Errores: toda respuesta de error trae `{ error: { code, message } }`.
+
+## Códigos de error (comunes)
+
+| code | cuándo |
+|---|---|
+| `not_found` | id inexistente |
+| `validation` | input inválido (tipo desconocido, texto vacío, etc.) |
+| `invalid_transition` | transición de estado no permitida (ver matriz) |
+| `embedding_mismatch` | modelo de embeddings ≠ modelo con el que se indexó (D4) |
+| `curator_unavailable` | `run_curator` sin URL de curador configurada o endpoint caído |
+| `internal` | error inesperado |
+
+## Matriz de transiciones de estado (D9)
+
+| desde \ hacia | learning | backed | verified | disputed | debunked |
+|---|---|---|---|---|---|
+| `learning`   | — | ✅ | ✅ | ✅ | ✅ |
+| `backed`     | ✅ | — | ✅ | ✅ | ✅ |
+| `verified`   | ✅ | ✅ | — | ✅ | ✅ |
+| `disputed`   | ✅ | ✅ | ✅ | — | ✅ |
+| `debunked`   | ✅* | ✅* | ✅* | ✅* | — |
+
+\* Reactivación desde `debunked` exige `justificacion` no vacía y queda
+auditada en `record_state_changes`. El resto de transiciones también se
+audita (actor + justificación).
+
+---
+
+## Escritura
+
+### `remember`
+Crea un record curado directamente (estado inicial `learning`).
+
+**Input**
+```json
+{
+  "texto": "string, obligatorio, markdown permitido",
+  "tipo": "fact|event|instruction|preference|decision|link",
+  "keywords": ["string"],
+  "fuente": "string opcional (url, archivo, sesión...)"
+}
+```
+
+**Output**
+```json
+{
+  "id": "uuid",
+  "tipo": "fact",
+  "estado": "learning",
+  "duplicados_posibles": [
+    { "id": "uuid", "similitud": 0.94, "texto_corto": "..." }
+  ]
+}
+```
+
+- Dedupe lite (NapMem): si existe un record con similitud coseno
+  ≥ **0.92** y keywords solapadas, se retorna en
+  `duplicados_posibles` pero el record **se crea igual**. El agente
+  puede luego `update_record` en vez de duplicar.
+- Umbral configurable en `config` (`dedupe.threshold`).
+
+### `capture`
+Vuelcado barato a la capa raw; lo destila el curador (D6/D10).
+
+**Input**
+```json
+{
+  "texto": "string, obligatorio",
+  "fuente": "string opcional",
+  "session_id": "string opcional"
+}
+```
+
+**Output**
+```json
+{ "id": "uuid", "capa": "raw" }
+```
+
+### `update_record`
+Edita contenido/metadata. **No cambia el estado** (eso es `set_state`).
+Cada edición re-vectoriza y actualiza `updated_at`. v1: sobrescribe sin
+historial de diffs (auditar ediciones de texto = fase 2).
+
+**Input**
+```json
+{
+  "id": "uuid",
+  "texto": "string opcional",
+  "tipo": "record_type opcional",
+  "keywords": ["string"] 
+}
+```
+
+**Output**
+```json
+{ "id": "uuid", "updated_at": "timestamptz" }
+```
+
+### `set_state`
+Cambia el estado epistémico con justificación obligatoria.
+
+**Input**
+```json
+{
+  "id": "uuid",
+  "estado": "learning|backed|verified|disputed|debunked",
+  "justificacion": "string, obligatoria, no vacía"
+}
+```
+
+**Output**
+```json
+{ "id": "uuid", "estado_anterior": "learning", "estado": "backed" }
+```
+
+Errores: `not_found`, `invalid_transition`, `validation`.
+
+### `feedback`
+Reporta uso real de un record (bucle de confianza, D10).
+
+**Input**
+```json
+{
+  "id": "uuid",
+  "veredicto": "useful|contradicts",
+  "nota": "string opcional"
+}
+```
+
+**Output**
+```json
+{ "id": "uuid", "registrado": true }
+```
+
+Efectos (no bloqueantes, los consolidá el curador):
+- `useful` → fila en `feedback`; el curador puede promover a
+  `backed`/`verified` según umbral de corroboraciones distintas.
+- `contradicts` → fila en `feedback` + relación `contradicts` +
+  transición automática a `disputed` (auditada, actor=`feedback`).
+
+---
+
+## Lectura
+
+### `search`
+Búsqueda híbrida (pgvector + FTS, RRF k=60, D5).
+
+**Input**
+```json
+{
+  "query": "string, obligatoria",
+  "capa": "records|raw|all",        // default "records"
+  "tipos": ["record_type"],          // solo aplica a capa records
+  "estados": ["record_state"],       // default: todos menos debunked
+  "limite": 10                       // default 10, máx 50
+}
+```
+
+**Output**
+```json
+{
+  "hits": [
+    {
+      "id": "uuid",
+      "capa": "records",
+      "tipo": "decision",
+      "estado": "disputed",
+      "score": 0.87,
+      "texto": "...",                 // completo; el agente decide
+      "keywords": ["..."],
+      "provenance": ["uuid-raw", ...],
+      "relaciones": [
+        { "kind": "contradicts", "id": "uuid", "estado": "disputed" }
+      ]
+    }
+  ]
+}
+```
+
+- `debunked` excluido salvo que se pida explícitamente en `estados`.
+- Si un hit está `disputed`, `relaciones` incluye la otra cara
+  (D9: el agente ve el gap, no se elige un bando).
+- Capa `all`: fusiona records y raw (raw viene sin `tipo`/`estado`).
+
+### `get`
+Record completo + provenance descendente (NapMem: exact-fetch).
+
+**Input**
+```json
+{ "id": "uuid" }
+```
+
+**Output**
+```json
+{
+  "id": "uuid",
+  "tipo": "fact",
+  "estado": "backed",
+  "texto": "...",
+  "keywords": ["..."],
+  "creado_por": "pi",
+  "creado_en": "...",
+  "actualizado_en": "...",
+  "evidencia": [
+    { "raw_id": "uuid", "texto": "...", "fuente": "...", "fecha": "..." }
+  ],
+  "relaciones": [
+    { "kind": "supports", "id": "uuid", "tipo": "fact", "estado": "verified" }
+  ],
+  "historial_estados": [
+    { "de": null, "a": "learning", "actor": "pi", "fecha": "..." },
+    { "de": "learning", "a": "backed", "actor": "curator", "fecha": "..." }
+  ],
+  "feedback_resumen": { "useful": 3, "contradicts": 0 }
+}
+```
+
+### `read`
+Capa narrativa alta: un topic track o el profile.
+
+**Input**
+```json
+{ "destino": "profile" }
+```
+```json
+{ "destino": "track", "id": "uuid-track" }
+```
+
+**Output (track)**
+```json
+{
+  "id": "uuid",
+  "titulo": "...",
+  "resumen": "...",
+  "narrativa": "...",   // markdown
+  "evidencia": [ { "record_id": "uuid", "tipo": "...", "estado": "..." } ],
+  "actualizado_en": "..."
+}
+```
+
+**Output (profile)**
+```json
+{
+  "version": 3,
+  "contenido": "...",   // markdown
+  "actualizado_en": "..."
+}
+```
+
+### `list_tracks`
+(Complemento de `read` para navegar la capa 3.)
+
+**Input**: `{}`
+
+**Output**
+```json
+{ "tracks": [ { "id": "uuid", "titulo": "...", "resumen": "...", "actualizado_en": "..." } ] }
+```
+
+---
+
+## Ops
+
+### `run_curator`
+Dispara una corrida del curador manualmente (el schedule ya corre solo,
+D6). Bloqueante hasta terminar o con timeout configurable.
+
+**Input**
+```json
+{ "tareas": ["destilar", "reconciliar", "tracks", "profile", "estados"] }
+// opcional; default: todas las pendientes
+```
+
+**Output**
+```json
+{
+  "job_id": "uuid",
+  "resumen": {
+    "raw_procesados": 12,
+    "records_creados": 5,
+    "records_actualizados": 2,
+    "transiciones_estado": 3,
+    "tracks_actualizados": 1,
+    "profile_refrescado": true
+  }
+}
+```
+
+Errores: `curator_unavailable`, `validation`.
+
+---
+
+## Notas de implementación
+
+1. **Transporte**: stdio por defecto (agentes locales); HTTP
+   streamable opcional para el caso multi-conexión (fase 2, D2).
+2. **Identidad**: cada conexión MCP declara `agent_id` (config del
+   cliente); se usa para `creado_por`, `actor` en auditoría y
+   `agent_id` en raw/feedback.
+3. **Embeddings**: todas las escrituras de texto vectorizan vía
+   `EmbeddingProvider` (D4) antes de insertar; si la validación
+   modelo/dim falla, todo write devuelve `embedding_mismatch`
+   (fail loud, nunca escribir sin índice consistente).
+4. **`search` en capa `raw`** es el fallback de Hex (D10): grafo
+   primero, evidencia cruda para descubrir.
