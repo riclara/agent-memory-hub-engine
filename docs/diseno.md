@@ -196,7 +196,9 @@ el resto.
 - Resolución (`accepted`/`dismissed`) queda histórica; nunca se borra.
 
 ### D14. Stack y distribución
-- **Lenguaje: TypeScript sobre Node LTS 22.** Determinado por las
+- **Lenguaje: TypeScript sobre Node LTS actual** (la LTS vigente al
+  escribir esto; `engines: node >=22`, probado en la LTS vigente —
+  en la máquina de desarrollo es Node 24). Determinado por las
   dependencias del diseño: PGlite (WASM/JS), transformers.js
   (onnxruntime), SDK MCP (TS-first, transporte Streamable HTTP),
   Hono + markdown-it para la UI.
