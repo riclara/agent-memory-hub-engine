@@ -265,6 +265,53 @@ Capa narrativa alta: un topic track o el profile.
 { "tracks": [ { "id": "uuid", "titulo": "...", "resumen": "...", "actualizado_en": "..." } ] }
 ```
 
+### `review_queue` (D13)
+Lista los items pendientes de revisión humana (promociones, contradicciones,
+duplicados, baja confianza).
+
+**Input**
+```json
+{ "estado": "pending",   // pending|accepted|dismissed; default pending
+  "limite": 20 }
+```
+
+**Output**
+```json
+{
+  "items": [
+    {
+      "id": "uuid",
+      "kind": "promotion|contradiction|duplicate|low_confidence|type",
+      "record_ids": ["uuid"],
+      "confidence": 0.71,
+      "resumen": "texto corto con la evidencia del dictamen",
+      "creado_en": "..."
+    }
+  ],
+  "pendientes_total": 5
+}
+```
+
+### `resolve_review` (D13)
+Cierra un item de revisión (decisión del humano, canalizada por el agente).
+
+**Input**
+```json
+{
+  "id": "uuid",
+  "resolucion": "accepted|dismissed",
+  "nota": "string opcional"
+}
+```
+
+**Output**
+```json
+{ "id": "uuid", "resolucion": "accepted" }
+```
+
+- `accepted` puede gatillar la acción sugerida por el item (p.ej. aplicar
+  la promoción); `dismissed` la descarta. Nunca se borra el item.
+
 ---
 
 ## Ops

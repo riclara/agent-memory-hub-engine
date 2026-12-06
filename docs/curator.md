@@ -52,10 +52,14 @@ Por cada par candidato, una pregunta tipada. Salidas esperadas:
 
 **Umbrales de confianza** (`config.decision.thresholds`):
 - `confidence ≥ high` → acción autónoma (se aplica y se audita,
-  actor=`curator:decision`).
-- `low ≤ confidence < high` → acción conservadora: marcar `disputed`
-  o encolar en revisión; nunca borrar ni promover (D9).
-- `confidence < low` → ignorar el par (no hay veredicto confiable).
+  actor=`curator:decision`). Incluye promoción de estado hasta
+  `verified` (D13: el curador puede verificar solo con confianza alta).
+- `low ≤ confidence < high` → **cola de revisión** (`review_items`,
+  D13): se conserva la candidata con su evidencia y confianza; nunca
+  se borra ni se aplica en silencio.
+- `confidence < low` → se ignora el par **solo si** no hay otra señal
+  relevante; si el par involucra contradicción posible, igual va a
+  revisión (preferimos ruido revisable a perder una contradicción).
 
 ## Etapa 4 — Destilación (CuratorLLM)
 
@@ -90,9 +94,11 @@ de insertarse (misma ronda o la siguiente).
 ## Etapa 6 — Transiciones de estado (mixta)
 
 - Contabiliza corroboraciones distintas (feedback + dictámenes Jev).
-- Regla propuesta (configurable): ≥2 corroboraciones distintas →
-  `learning`/`backed` → `verified` solo si además hay validación
-  humana o del usuario; si no, `backed`.
+- Regla propuesta (configurable):
+  - ≥2 corroboraciones distintas → `backed`.
+  - Dictamen de corroboración con `confidence ≥ high` → `verified`
+    (el curador puede promover solo; toda promoción queda auditada y
+    es visible en la UI/`review_queue` como historial).
 - Toda transición escribe `record_state_changes` con actor=`curator`
   y justificación derivada del dictamen.
 

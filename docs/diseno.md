@@ -134,6 +134,7 @@ Síntesis: **NapMem** aporta la navegación granular con provenance;
 
 **Ops:**
 - `run_curator` — trigger manual del schedule (D6).
+- `review_queue` / `resolve_review` — cola de revisión humana (D13).
 
 ### D11. Interfaz de navegación MD — solo lectura (entregable inicial)
 - Servidor HTTP mínimo **dentro del mismo proceso del hub** (comparte
@@ -144,7 +145,8 @@ Síntesis: **NapMem** aporta la navegación granular con provenance;
   herramientas MCP; no se construye CRUD web.
 - Vistas:
   - Inicio: profile + topic tracks + lista de records filtrable por
-    tipo/estado.
+    tipo/estado + **sección "Pendiente de revisión"** (items `pending`
+    de `review_items`, D13) con badge de conteo.
   - Record: renderizado MD + metadatos (tipo, estado, keywords, fechas)
     y links navegables a evidencia raw y records relacionados
     (`supports`/`contradicts`/`supersedes`).
@@ -178,6 +180,19 @@ Regla anti-dependencia: ambos providers detrás de interfaces
 (D6). Si Jev no convence, se reemplaza por una alternativa local
 (modelo chico con structured output + confianza vía logprobs) sin tocar
 el resto.
+
+### D13. Cola de revisión y visibilidad humana
+- El curador puede **promover estados solo** (hasta `verified`) cuando
+  la confianza del dictamen es alta (umbral configurable).
+- Dictámenes de confianza media/baja **no se descartan**: entran a la
+  cola de revisión (`review_items`, schema §8b) con su evidencia.
+- **Visibilidad humana por dos vías**:
+  1. La interfaz MD (D11) muestra en el inicio los items `pending`
+     (sección "Pendiente de revisión" + badge con el conteo).
+  2. Herramientas MCP `review_queue` / `resolve_review` (D10): cualquier
+     agente puede avisarle al humano que hay N items pendientes y
+     canalizar su decisión.
+- Resolución (`accepted`/`dismissed`) queda histórica; nunca se borra.
 
 ## Fuera de alcance v1
 - Sincronización multi-máquina (data dir local).

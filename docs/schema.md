@@ -183,6 +183,36 @@ Efecto: `useful` cuenta corroboraciones (curador puede promover a
 `backed`/`verified` con umbral, p.ej. 2 feedbacks distintos);
 `contradicts` genera relation `contradicts` + transición a `disputed`.
 
+## 8b. `review_items` — cola de revisión humana (D13)
+
+```sql
+CREATE TYPE review_kind AS ENUM
+  ('promotion', 'contradiction', 'duplicate', 'low_confidence', 'type');
+CREATE TYPE review_status AS ENUM ('pending', 'accepted', 'dismissed');
+
+CREATE TABLE review_items (
+  id          uuid PRIMARY KEY,
+  kind        review_kind NOT NULL,
+  status      review_status NOT NULL DEFAULT 'pending',
+  record_ids  uuid[] NOT NULL,          -- records involucrados
+  payload     jsonb NOT NULL,           -- evidencia: dictamen, confianza,
+                                        -- textos cortos, candidatas
+  confidence  numeric,                  -- confianza del dictamen Jev
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  resolved_at timestamptz,
+  resolved_by text                      -- 'human:...' | agent_id
+);
+CREATE INDEX review_pending_idx ON review_items (created_at)
+  WHERE status = 'pending';
+```
+
+- El curador encola acá todo dictamen de confianza media/baja y toda
+  promoción que quiera escalarse (D13).
+- Resolución: `resolve_review` (MCP) o desde la UI; `accepted`/
+  `dismissed` nunca borran el item (histórico).
+- La UI (D11) muestra los `pending` en el inicio; los agentes ven la
+  cola vía `review_queue`.
+
 ## 9. Capa 3 — `topic_tracks` (D7)
 
 ```sql
