@@ -312,6 +312,23 @@ export class CuratorStore {
       [id, error],
     );
   }
+
+  /**
+   * Deuda H8: recuperación de jobs `running` colgados. Si el proceso
+   * terminó antes de completar un job (crash/OOM/kill), la fila queda
+   * `running` para siempre. Como el data dir tiene lock de un solo dueño
+   * (D2), al arrancar todo `running` heredado es de un proceso muerto →
+   * se marca `failed` con motivo. Devuelve cuántas recuperó.
+   */
+  async recoverInterruptedJobs(): Promise<number> {
+    const res = await this.exec.query(
+      `UPDATE jobs SET status = 'failed', finished_at = now(),
+              error = 'interrupted: el proceso terminó antes de completar el job'
+       WHERE status = 'running'
+       RETURNING id`,
+    );
+    return res.rows.length;
+  }
 }
 
 interface CuratorDbRow {

@@ -29,17 +29,41 @@ Docs completos en [`docs/`](docs/).
 ```sh
 npm install -g agent-memory-hub
 amh init      # crea data dir, aplica migraciones, cachea el modelo
-amh start     # arranca el hub (UI en http://127.0.0.1:8787/ui)
+amh start     # arranca el hub (UI en /ui, MCP en /mcp)
 amh doctor    # diagnostica todo
 ```
 
 Requiere Node >= 22 (probado en la LTS vigente).
 
-La **interfaz web de solo lectura** (H7) se sirve en `/ui` desde el mismo
-proceso del hub (`amh start`): navegar records, raws, topic tracks,
-profile, búsqueda híbrida y la cola de revisión. Si `config.server.token`
-está definido, `/ui` lo exige (header `Authorization: Bearer`, cookie o
-`?token=`). La escritura y la resolución de revisión siguen vía MCP.
+Un solo proceso (`amh start`) sirve dos superficies bajo `config.server`
+(host/puerto/token, default `127.0.0.1:8787`):
+
+- **`/mcp`** — transporte **MCP Streamable HTTP** con las 12 herramientas
+  del contrato (`capture`, `remember`, `search`, `get`, `feedback`, …).
+  Auth bearer estático (`config.server.token`); los clientes MCP envían
+  `Authorization: Bearer <token>`.
+- **`/ui`** — **interfaz web de solo lectura**: navegar records, raws,
+  topic tracks, profile, búsqueda híbrida y la cola de revisión. Si hay
+  `token`, la exige (header `Authorization: Bearer`, cookie o `?token=`).
+
+**Sin token, el bind se fuerza a `127.0.0.1`** (loopback): ni `/ui` ni
+`/mcp` quedan expuestos en la red sin autenticación. Con token, se respeta
+el host configurado (la auth protege la exposición).
+
+### Coro como servicio (systemd)
+
+```sh
+amh install-service   # genera ~/.config/systemd/user/agent-memory-hub.service
+systemctl --user daemon-reload
+systemctl --user enable --now agent-memory-hub
+```
+
+### Conectar un cliente MCP
+
+Cualquier cliente MCP Streamable HTTP apunta a `http://<host>:<puerto>/mcp`
+con el bearer token. La identidad del agente es el `clientInfo.name` que
+declara el cliente (se usa para `creado_por` y la auditoría; si no se
+identifica, `anonymous`).
 
 ## Desarrollo
 
@@ -58,10 +82,11 @@ npm run lint                           # eslint
 
 ## Estado
 
-Fase inicial (H1–H7 + refactor de arquitectura cerrados; H8 — transporte
-MCP HTTP + empaquetado — en curso). Ver [`docs/plan.md`](docs/plan.md)
-para el plan por hitos y [`docs/diseno.md`](docs/diseno.md) para las
-decisiones (D1–D14).
+Fase inicial **cerrada (H1–H8)**: schema + store, embeddings in-process,
+escrituras, lecturas híbridas, estados/feedback, curador, UI MD de solo
+lectura y transporte MCP Streamable HTTP + empaquetado. Ver
+[`docs/plan.md`](docs/plan.md) para el plan por hitos y
+[`docs/diseno.md`](docs/diseno.md) para las decisiones (D1–D14).
 
 ## Licencia
 

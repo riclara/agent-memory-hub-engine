@@ -437,13 +437,19 @@ Errores: `curator_unavailable`, `validation`, `embedding_mismatch`
 
 ## Notas de implementación
 
-1. **Transporte**: **Streamable HTTP por defecto** (los agentes pueden
-   estar en otros hosts, D2). Auth: token bearer estático en `config`
-   (`server.token`); sin token, bind solo a 127.0.0.1. Stdio opcional
-   para dev local.
-2. **Identidad**: cada conexión MCP declara `agent_id` (config del
-   cliente); se usa para `creado_por`, `actor` en auditoría y
-   `agent_id` en raw/feedback.
+1. **Transporte** (implementado en H8, `src/mcp/`): **Streamable HTTP**
+   en `/mcp`, en el mismo proceso que la UI (D2), con el transporte
+   Web-Standard del SDK oficial (`WebStandardStreamableHTTPServerTransport`).
+   Modo stateful: cada `initialize` abre una sesión (`Mcp-Session-Id`);
+   las sesiones inactivas se podan. Auth: token bearer estático en
+   `config.server.token` (esquema case-insensitive); **sin token el bind
+   se fuerza a 127.0.0.1** (`resolveUiBind`, compartido con la UI). El
+   `run_curator` bloquea hasta terminar; el timeout configurable queda
+   como deuda (requiere semántica de cancelación).
+2. **Identidad**: el `actor` de cada conexión es el `clientInfo.name`
+   que declara el cliente MCP (se lee tras el `initialize`); se usa para
+   `creado_por`, `actor` en auditoría y `agent_id` en raw/feedback. Si el
+   cliente no se identifica, `anonymous`.
 3. **Embeddings**: todas las escrituras de texto vectorizan vía
    `EmbeddingProvider` (D4) antes de insertar; si la validación
    modelo/dim falla, todo write devuelve `embedding_mismatch`

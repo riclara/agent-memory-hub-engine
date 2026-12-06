@@ -394,13 +394,49 @@ reutiliza `resolveUiBind`** (no leer `config.server.host` crudo): sin
 token fuerza loopback, evitando re-exponer el hub sin auth (residual #10
 de la re-review de H7).
 **Aceptación**:
-- [ ] Un cliente MCP se conecta por HTTP desde otro proceso/host con token
-- [ ] Sin token: bind solo 127.0.0.1
-- [ ] Las 12 herramientas del contrato disponibles vía MCP y funcionan
+- [x] Un cliente MCP se conecta por HTTP desde otro proceso/host con token
+- [x] Sin token: bind solo 127.0.0.1
+- [x] Las 12 herramientas del contrato disponibles vía MCP y funcionan
       end-to-end (capture → remember → search → get → feedback)
-- [ ] `amh install-service` genera unit válido; `amh doctor` diagnostica
+- [x] `amh install-service` genera unit válido; `amh doctor` diagnostica
       config/modelo/providers/jobs
-- [ ] `npm pack` instala en ambiente limpio y `amh init && amh start` funciona
+- [x] `npm pack` instala en ambiente limpio y `amh init && amh start` funciona
+
+### H8 — implementación
+
+- **Transporte**: `src/mcp/` (bounded context nuevo). `server.ts` usa el
+  transporte **Web-Standard** del SDK oficial
+  (`WebStandardStreamableHTTPServerTransport`), que conversa
+  Request/Response y encaja directo con Hono / `@hono/node-server`. Modo
+  **stateful**: cada `initialize` crea transport+server (las 12 tools se
+  registran por sesión) y rota por `Mcp-Session-Id`; poda de sesiones
+  inactivas (30 min). `tools.ts` registra las 12 tools con schemas zod
+  (validación de tipo en el adaptador) y serializa **siempre por los
+  presenters** de `memory/presenters` (contrato snake_case + ISO).
+- **Bind reutiliza `resolveUiBind`** (residual #10 re-review H7): `amh
+  start` resuelve UN bind (host/puerto/token) y lo comparte para `/ui` y
+  `/mcp`; sin token fuerza loopback. El dispatch por pathname manda
+  `/mcp` al handler MCP y el resto a la UI.
+- **Auth**: bearer estático (`server.token`), esquema case-insensitive;
+  sin token → libre (protegido por el bind loopback). Identidad por
+  conexión: el `actor` es el `clientInfo.name` del cliente MCP
+  (`creado_por`/auditoría); sin identificar → `anonymous`.
+- **CLI**: `amh start` monta UI+MCP en el mismo proceso; nuevo
+  `amh install-service` genera unit systemd de usuario (ExecStart con
+  node + `dist/cli.js`); `amh doctor` ya no reviente en un data dir sin
+  inicializar (reporta "corré `amh init`").
+- **Deuda atendida**: recuperación de jobs `running` colgados al arrancar
+  (`CuratorStore.recoverInterruptedJobs`, marca `failed` — el data dir
+  tiene lock de un solo dueño, D2). Validación de input en el adaptador
+  (zod). **Diferida**: timeout configurable de `run_curator` (requiere
+  semántica de cancelación; se documenta como deuda).
+- **Tests** (`test/h8.test.ts`, 11): cliente MCP **real** del SDK
+  (`StreamableHTTPClientTransport`) sobre puerto efímero — lista las 12
+  tools, flujo end-to-end capture→remember→search→get→feedback, set_state
+  + feedback contradicts (con y sin `contradice_id`) + review_queue +
+  resolve_review, update_record/list_tracks/read, run_curator (estados
+  end-to-end + `curator_unavailable`), errores del contrato, auth bearer
+  (401/conecta), identidad por conexión, bind loopback, 404 de sesión.
 
 ---
 

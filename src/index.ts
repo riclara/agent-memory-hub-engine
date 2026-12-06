@@ -21,3 +21,5 @@ export * as embeddings from "./embeddings/index.js";
 export * as curator from "./curator/index.js";
 // H7: la UI MD (solo lectura) es API pública del paquete.
 export * as ui from "./ui/index.js";
+// H8: el transporte MCP Streamable HTTP + las 12 tools del contrato.
+export * as mcp from "./mcp/index.js";

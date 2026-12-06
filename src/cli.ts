@@ -4,9 +4,11 @@ import { serve } from "@hono/node-server";
 import os from "node:os";
 import path from "node:path";
 import { existsSync, readdirSync } from "node:fs";
+import { writeFile, mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { openStore, StoreLockedError } from "./db/store.js";
 import { MemoryService, PgMemoryRepository } from "./memory/index.js";
+import type { SqlExecutor } from "./memory/repository.js";
 import { createUiApp } from "./ui/index.js";
 import {
   ensureDefaults,
@@ -19,9 +21,11 @@ import {
   buildCuratorDeps,
   runCurator,
   startScheduler,
+  CuratorStore,
   CURATOR_TASKS,
   type CuratorTask,
 } from "./curator/index.js";
+import { createMcpHandler } from "./mcp/index.js";
 
 const DEFAULT_DATA_DIR = path.join(
   os.homedir(),
@@ -136,7 +140,24 @@ program
       }
       console.warn(`Aviso: precalentamiento omitido (${msg}).`);
     }
-    console.log(`Hub listo en ${opts.dataDir} (H1–H6; UI en H7, MCP HTTP en H8)`);
+    console.log(`Hub listo en ${opts.dataDir} (UI /ui + MCP /mcp)`);
+    // Deuda H8: recuperación de jobs `running` colgados por un crash previo.
+    // El data dir tiene lock de un solo dueño (D2), así que todo `running`
+    // heredado pertenece a un proceso muerto → se marca `failed`.
+    try {
+      const recovered = await new CuratorStore(
+        store.pg as unknown as SqlExecutor,
+      ).recoverInterruptedJobs();
+      if (recovered > 0) {
+        console.log(
+          `· Recuperados ${recovered} job(s) colgados en running → failed`,
+        );
+      }
+    } catch (err) {
+      console.warn(
+        `Aviso: no se pudieron recuperar jobs colgados (${String(err)}).`,
+      );
+    }
     // H6: schedule del curador si está habilitado en config.
     try {
       const schedule = (await getConfig(store.pg, "schedule")) as {
@@ -163,32 +184,45 @@ program
     } catch (err) {
       console.warn(`Aviso: schedule del curador no arrancó (${String(err)}).`);
     }
-    // H7: UI MD (solo lectura) en config.server (D2: mismo proceso que el
-    // MCP server, rutas bajo /ui). Auth bearer/cookie si server.token.
-    // resolveUiBind normaliza el token (""→null) y, sin token, fuerza el
-    // bind a loopback: /ui nunca queda expuesto en la red sin auth (P1).
+    // H7+H8: UI MD (solo lectura) en /ui y transporte MCP Streamable HTTP
+    // en /mcp, en el MISMO proceso (D2). Un solo bind resuelto por
+    // resolveUiBind: normaliza el token (""→null) y, sin token, fuerza
+    // loopback — tanto /ui como /mcp quedan protegidos (residual #10 de la
+    // re-review de H7: el MCP reutiliza resolveUiBind, no lee el host crudo).
     try {
       const serverRaw = await getConfig(store.pg, "server");
       const bind = resolveUiBind(serverRaw, { host: "127.0.0.1", port: 8787 });
-      const service = new MemoryService(
-        PgMemoryRepository.fromStore(store.pg),
+      const repo = PgMemoryRepository.fromStore(store.pg);
+      const uiService = new MemoryService(repo, provider, "ui");
+      const uiApp = createUiApp(uiService, { token: bind.token });
+      const mcp = createMcpHandler({
+        pg: store.pg,
+        repo,
         provider,
-        "ui",
-      );
-      const app = createUiApp(service, { token: bind.token });
+        token: bind.token,
+      });
+      // Dispatch por pathname: /mcp → transporte MCP; el resto → UI.
       const nodeServer = serve({
-        fetch: app.fetch,
+        fetch: async (req: Request): Promise<Response> => {
+          const { pathname } = new URL(req.url);
+          if (pathname === "/mcp") return mcp.handle(req);
+          return uiApp.fetch(req);
+        },
         port: bind.port,
         hostname: bind.host,
       });
       console.log(
-        `UI disponible en http://${bind.host}:${bind.port}/ui` +
+        `Hub HTTP en http://${bind.host}:${bind.port} — UI /ui, MCP /mcp` +
           (bind.token ? " (requiere token)" : " (sin token: bind loopback)"),
       );
-      process.on("SIGINT", () => nodeServer.close());
-      process.on("SIGTERM", () => nodeServer.close());
+      const closeHttp = () => {
+        nodeServer.close();
+        void mcp.close();
+      };
+      process.on("SIGINT", closeHttp);
+      process.on("SIGTERM", closeHttp);
     } catch (err) {
-      console.warn(`Aviso: la UI no arrancó (${String(err)}).`);
+      console.warn(`Aviso: el servidor HTTP no arrancó (${String(err)}).`);
     }
     console.log("Ctrl-C para salir.");
     const shutdown = async () => {
@@ -199,6 +233,62 @@ program
     process.on("SIGTERM", shutdown);
     // Mantener el proceso vivo.
     setInterval(() => {}, 1 << 30);
+  });
+
+program
+  .command("install-service")
+  .description(
+    "Genera una unit systemd (de usuario) para correr el hub como servicio",
+  )
+  .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
+  .option(
+    "--out <file>",
+    "ruta del unit (default ~/.config/systemd/user/agent-memory-hub.service)",
+  )
+  .action(async (opts) => {
+    const out =
+      opts.out ??
+      path.join(
+        os.homedir(),
+        ".config",
+        "systemd",
+        "user",
+        "agent-memory-hub.service",
+      );
+    // El CLI ejecutable del paquete es dist/cli.js (bin `amh`). Se resuelve
+    // relativo a este archivo para que la unit apunte a la instalación real.
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const cliPath = path.resolve(here, "..", "dist", "cli.js");
+    if (!existsSync(cliPath)) {
+      console.warn(
+        `Aviso: no existe ${cliPath}; corré \`npm run build\` antes de activar la unit.`,
+      );
+    }
+    const execStart = `${process.execPath} ${cliPath} start --data-dir ${opts.dataDir}`;
+    const unit = `[Unit]
+Description=Agent Memory Hub (MCP + UI)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=${execStart}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
+`;
+    await mkdir(path.dirname(out), { recursive: true });
+    await writeFile(out, unit, "utf8");
+    console.log(`Unit generado en ${out}`);
+    console.log("Activá el servicio con:");
+    console.log("  systemctl --user daemon-reload");
+    console.log("  systemctl --user enable --now agent-memory-hub");
+    console.log(
+      "(Si usa system-wide, mové la unit a /etc/systemd/system y ajustá WantedBy=multi-user.target)",
+    );
   });
 
 program
@@ -341,11 +431,17 @@ program
         }
       }
 
-      // Modelo de embeddings cacheado.
-      const embedding = (await getConfig(store.pg, "embedding")) as EmbeddingConfig;
+      // Modelo de embeddings cacheado. En un data dir aún no inicializado
+      // (sin `amh init`) la config de embeddings puede faltar: no revienta,
+      // reporta que falta correr init.
+      const embedding = (await getConfig(store.pg, "embedding")) as EmbeddingConfig | null;
       const modelsDir = path.join(opts.dataDir, "models");
       const cacheado = existsSync(modelsDir) && readdirSync(modelsDir).length > 0;
-      if (cacheado) {
+      if (embedding === null) {
+        console.warn(
+          "· Config de embeddings ausente: corré `amh init` para sembrarla.",
+        );
+      } else if (cacheado) {
         console.log(`✓ Modelo ${embedding.model_id} cacheado en ${modelsDir}`);
       } else {
         console.warn(
