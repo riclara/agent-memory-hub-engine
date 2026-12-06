@@ -187,8 +187,7 @@ el resto.
   feedback explícito sí está en v1, ver D10).
 
 ## Próximos pasos (diseño, sin código)
-1. Schema SQL de PGlite: ver `schema.md` (borrador revisado).
-2. Contrato de cada herramienta MCP (entradas/salidas, errores).
-3. Prompt/contrato del curador (tareas: destilar, reconciliar,
-   actualizar tracks, refrescar profile, transiciones de estado).
+1. Schema SQL de PGlite: ver `schema.md` (aprobado).
+2. Contrato de cada herramienta MCP: ver `mcp-contract.md` (aprobado).
+3. Prompt/contrato del curador: ver `curator.md`.
 4. Especificación de la interfaz MD (rutas, vistas, render) — D11.

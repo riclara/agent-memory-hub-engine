@@ -46,6 +46,7 @@ Claves previstas (validadas al arrancar):
 | `decision` | `{"provider": "jev", "url": "...", "thresholds": {...}}` — decisiones tipadas (D12) |
 | `schedule` | `{"cron": "0 3 * * *", "enabled": true}` |
 | `server` | `{"host": "127.0.0.1", "port": 8787, "token": "..."}` — transporte MCP HTTP (D2) |
+| `dedupe` | `{"remember_threshold": 0.92, "candidate_threshold": 0.85}` — umbral de escritura (contrato MCP) y de candidatas del curador (curator.md) |
 
 **Regla D4**: al arrancar, `embedding.model_id` + `dim` deben matchear
 con lo vectorizado en `records`/`raw_entries`; si no, fail loud.
