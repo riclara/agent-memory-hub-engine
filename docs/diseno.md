@@ -20,11 +20,15 @@ orca workers, etc.). Los agentes consultan y escriben memorias vía MCP.
 ### D2. Topología: hub único, un proceso dueño del data dir
 - PGlite permite **un solo proceso** por directorio de datos (sin red,
   sin acceso concurrente multi-proceso).
-- El hub es un proceso long-running (servidor MCP). Todos los agentes
-  se conectan por MCP.
+- El hub es un proceso long-running que sirve **MCP por Streamable
+  HTTP** (transporte por defecto): los agentes se conectan desde el
+  mismo host o desde la LAN/otros hosts. Stdio queda como opción
+  local/dev, no como transporte principal.
+- Auth mínima en v1: **token bearer estático** en `config` (`server.token`);
+  sin token, el servidor solo bind a 127.0.0.1. TLS/usuarios: fase 2.
 - Dev: PGlite local, data dir dentro del proyecto.
-- Multi-máquina: affair aparte (fase 2: hub en un host + MCP por HTTP,
-  o respaldo del data dir). No resolver en v1.
+- Multi-máquina real (sync de data dirs, multi-hub): affair aparte
+  (fase 2). No resolver en v1.
 
 ### D3. Embeddings in-process
 - Modelo: **`paraphrase-multilingual-MiniLM-L12-v2`** (384 dims),
@@ -133,7 +137,9 @@ Síntesis: **NapMem** aporta la navegación granular con provenance;
 
 ### D11. Interfaz de navegación MD — solo lectura (entregable inicial)
 - Servidor HTTP mínimo **dentro del mismo proceso del hub** (comparte
-  proceso con el MCP server). Bind 127.0.0.1 por defecto, sin auth en v1.
+  proceso y config `server` con el MCP server, D2: mismo host/puerto
+  base, rutas bajo `/ui`). Sin auth propia en v1; si el hub tiene
+  `server.token`, la UI también lo requiere.
 - **Solo lectura**: navegar, ver, buscar. La edición sigue vía
   herramientas MCP; no se construye CRUD web.
 - Vistas:

@@ -300,8 +300,10 @@ Errores: `curator_unavailable`, `validation`.
 
 ## Notas de implementación
 
-1. **Transporte**: stdio por defecto (agentes locales); HTTP
-   streamable opcional para el caso multi-conexión (fase 2, D2).
+1. **Transporte**: **Streamable HTTP por defecto** (los agentes pueden
+   estar en otros hosts, D2). Auth: token bearer estático en `config`
+   (`server.token`); sin token, bind solo a 127.0.0.1. Stdio opcional
+   para dev local.
 2. **Identidad**: cada conexión MCP declara `agent_id` (config del
    cliente); se usa para `creado_por`, `actor` en auditoría y
    `agent_id` en raw/feedback.

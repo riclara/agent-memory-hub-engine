@@ -45,6 +45,7 @@ Claves previstas (validadas al arrancar):
 | `curator` | `{"url": "...", "model": "qwen-35b \| deepseek-flash-4.1"}` — LLM generativo (D12) |
 | `decision` | `{"provider": "jev", "url": "...", "thresholds": {...}}` — decisiones tipadas (D12) |
 | `schedule` | `{"cron": "0 3 * * *", "enabled": true}` |
+| `server` | `{"host": "127.0.0.1", "port": 8787, "token": "..."}` — transporte MCP HTTP (D2) |
 
 **Regla D4**: al arrancar, `embedding.model_id` + `dim` deben matchear
 con lo vectorizado en `records`/`raw_entries`; si no, fail loud.
