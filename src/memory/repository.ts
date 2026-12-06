@@ -5,11 +5,17 @@ import {
   vecToSql,
   type EvidenceItem,
   type FeedbackSummary,
+  type FeedbackVerdict,
   type RawEntryRow,
   type RecordRow,
   type RecordState,
   type RecordType,
+  type RelationKind,
   type RelationItem,
+  type ReviewItemRow,
+  type ReviewKind,
+  type ReviewPayload,
+  type ReviewStatus,
   type StateChangeItem,
   type TrackDetail,
   type TrackSummary,
@@ -53,7 +59,50 @@ export interface MemoryRepository {
   listTracks(): Promise<TrackSummary[]>;
   getTrack(id: string): Promise<TrackDetail | null>;
   getProfile(): Promise<ProfileView | null>;
+  // --- H5: estados, feedback y revisión ---
+  updateRecordState(id: string, state: RecordState): Promise<void>;
+  insertRelation(row: InsertRelationRow): Promise<void>;
+  /** true si ya existe la relación (idempotencia de feedback). */
+  hasRelation(fromId: string, toId: string, kind: RelationKind): Promise<boolean>;
+  insertFeedback(row: InsertFeedbackRow): Promise<void>;
+  insertReviewItem(row: InsertReviewItemRow): Promise<void>;
+  getReviewItem(id: string): Promise<ReviewItemRow | null>;
+  listReviewItems(status: ReviewStatus, limit: number): Promise<ReviewItemRow[]>;
+  countReviewItems(status: ReviewStatus): Promise<number>;
+  resolveReviewItem(row: ResolveReviewItemRow): Promise<void>;
   transaction<T>(fn: (tx: MemoryRepository) => Promise<T>): Promise<T>;
+}
+
+export interface InsertRelationRow {
+  id: string;
+  fromId: string;
+  toId: string;
+  kind: RelationKind;
+  note: string | null;
+}
+
+export interface InsertFeedbackRow {
+  id: string;
+  recordId: string;
+  targetRecordId: string | null;
+  verdict: FeedbackVerdict;
+  note: string | null;
+  agentId: string;
+}
+
+export interface InsertReviewItemRow {
+  id: string;
+  kind: ReviewKind;
+  recordIds: string[];
+  payload: ReviewPayload;
+  confidence: number | null;
+}
+
+export interface ResolveReviewItemRow {
+  id: string;
+  status: ReviewStatus;
+  resolvedBy: string;
+  note: string | null;
 }
 
 export interface InsertRecordRow {
@@ -600,6 +649,103 @@ export class PgMemoryRepository implements MemoryRepository {
     };
   }
 
+  // --- H5: estados, feedback y revisión ---
+
+  async updateRecordState(id: string, state: RecordState): Promise<void> {
+    await this.exec.query(
+      `UPDATE records SET state = $2, updated_at = now() WHERE id = $1`,
+      [id, state],
+    );
+  }
+
+  async insertRelation(row: InsertRelationRow): Promise<void> {
+    await this.exec.query(
+      `INSERT INTO record_relations (id, from_id, to_id, kind, note)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (from_id, to_id, kind) DO NOTHING`,
+      [row.id, row.fromId, row.toId, row.kind, row.note],
+    );
+  }
+
+  async hasRelation(
+    fromId: string,
+    toId: string,
+    kind: RelationKind,
+  ): Promise<boolean> {
+    const res = await this.exec.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM record_relations
+       WHERE from_id = $1 AND to_id = $2 AND kind = $3`,
+      [fromId, toId, kind],
+    );
+    return Number(res.rows[0].n) > 0;
+  }
+
+  async insertFeedback(row: InsertFeedbackRow): Promise<void> {
+    await this.exec.query(
+      `INSERT INTO feedback (id, record_id, target_record_id, verdict, note, agent_id)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [
+        row.id,
+        row.recordId,
+        row.targetRecordId,
+        row.verdict,
+        row.note,
+        row.agentId,
+      ],
+    );
+  }
+
+  async insertReviewItem(row: InsertReviewItemRow): Promise<void> {
+    await this.exec.query(
+      `INSERT INTO review_items (id, kind, record_ids, payload, confidence)
+       VALUES ($1, $2, $3, $4::jsonb, $5)`,
+      [
+        row.id,
+        row.kind,
+        row.recordIds,
+        JSON.stringify(row.payload),
+        row.confidence,
+      ],
+    );
+  }
+
+  async getReviewItem(id: string): Promise<ReviewItemRow | null> {
+    const res = await this.exec.query<ReviewItemDbRow>(
+      `${REVIEW_SELECT} WHERE id = $1`,
+      [id],
+    );
+    const row = res.rows[0];
+    return row ? mapReviewItem(row) : null;
+  }
+
+  async listReviewItems(
+    status: ReviewStatus,
+    limit: number,
+  ): Promise<ReviewItemRow[]> {
+    const res = await this.exec.query<ReviewItemDbRow>(
+      `${REVIEW_SELECT} WHERE status = $1 ORDER BY created_at DESC LIMIT $2`,
+      [status, limit],
+    );
+    return res.rows.map(mapReviewItem);
+  }
+
+  async countReviewItems(status: ReviewStatus): Promise<number> {
+    const res = await this.exec.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM review_items WHERE status = $1`,
+      [status],
+    );
+    return Number(res.rows[0].n);
+  }
+
+  async resolveReviewItem(row: ResolveReviewItemRow): Promise<void> {
+    await this.exec.query(
+      `UPDATE review_items
+       SET status = $2, resolved_at = now(), resolved_by = $3, resolution_note = $4
+       WHERE id = $1`,
+      [row.id, row.status, row.resolvedBy, row.note],
+    );
+  }
+
   async transaction<T>(fn: (tx: MemoryRepository) => Promise<T>): Promise<T> {
     // Solo el repo raíz (instancia PGlite) puede abrir transacciones;
     // anidarlas no está soportado por PGlite.
@@ -613,6 +759,45 @@ export class PgMemoryRepository implements MemoryRepository {
       fn(new PgMemoryRepository(tx as unknown as SqlExecutor)),
     );
   }
+}
+
+const REVIEW_SELECT = `SELECT id, kind, status, record_ids, payload,
+                              confidence, created_at, resolved_at,
+                              resolved_by, resolution_note
+                       FROM review_items`;
+
+interface ReviewItemDbRow {
+  id: string;
+  kind: ReviewKind;
+  status: ReviewStatus;
+  record_ids: string[];
+  payload: ReviewPayload | string;
+  confidence: string | number | null;
+  created_at: Date;
+  resolved_at: Date | null;
+  resolved_by: string | null;
+  resolution_note: string | null;
+}
+
+function mapReviewItem(row: ReviewItemDbRow): ReviewItemRow {
+  // PGlite puede devolver jsonb como string ya parseado o como texto.
+  const payload =
+    typeof row.payload === "string"
+      ? (JSON.parse(row.payload) as ReviewPayload)
+      : row.payload;
+  return {
+    id: row.id,
+    kind: row.kind,
+    status: row.status,
+    recordIds: row.record_ids,
+    payload,
+    // confidence es numeric: PG lo devuelve string → número (review H5).
+    confidence: row.confidence === null ? null : Number(row.confidence),
+    createdAt: row.created_at,
+    resolvedAt: row.resolved_at,
+    resolvedBy: row.resolved_by,
+    resolutionNote: row.resolution_note,
+  };
 }
 
 function mapRecordRow(row: Record<string, unknown>): RecordRow {

@@ -140,7 +140,8 @@ Reporta uso real de un record (bucle de confianza, D10).
 {
   "id": "uuid",
   "veredicto": "useful|contradicts",
-  "nota": "string opcional"
+  "nota": "string opcional",
+  "contradice_id": "uuid opcional (solo con veredicto=contradicts)"
 }
 ```
 
@@ -152,8 +153,18 @@ Reporta uso real de un record (bucle de confianza, D10).
 Efectos (no bloqueantes, los consolidá el curador):
 - `useful` → fila en `feedback`; el curador puede promover a
   `backed`/`verified` según umbral de corroboraciones distintas.
-- `contradicts` → fila en `feedback` + relación `contradicts` +
-  transición automática a `disputed` (auditada, actor=`feedback`).
+- `contradicts` **con** `contradice_id` → fila en `feedback` (con
+  `target_record_id`) + relación `contradicts` (no se duplica si ya
+  existe) + transición automática del record fuente a `disputed`
+  (auditada, actor=`feedback`, justificación=`nota` o
+  `feedback:contradicts`). El target NO cambia de estado: la
+  reconciliación la hace el curador. Todo en una transacción.
+- `contradicts` **sin** `contradice_id` → fila en `feedback` +
+  transición a `disputed` + item en `review_items` (`kind=
+  "contradiction"`) para que el curador/humano enlace la otra cara
+  (D13: nada se pierde).
+- Feedback repetido se permite (es señal); la relación `contradicts`
+  no se duplica.
 
 ---
 
@@ -286,8 +297,10 @@ duplicados, baja confianza).
 
 **Input**
 ```json
-{ "estado": "pending",   // pending|accepted|dismissed; default pending
-  "limite": 20 }
+{
+  "estado": "pending",   // pending|accepted|dismissed; default pending
+  "limite": 20           // default 20, máx 100
+}
 ```
 
 **Output**
@@ -307,6 +320,25 @@ duplicados, baja confianza).
 }
 ```
 
+- Orden: `created_at DESC`. `pendientes_total` es el conteo de
+  pendientes **independiente del filtro** (sirve para paginar).
+- `confidence` se serializa como número (PG lo devuelve string).
+
+**Contrato de `review_items.payload`** (jsonb, obligatorio):
+```json
+{
+  "resumen": "string obligatorio — texto corto para UI/agente",
+  "evidencia": { "...": "opcional — datos crudos del dictamen" },
+  "accion_sugerida": {
+    "tipo": "promotion|link|merge|retype",
+    "record_id": "uuid opcional",
+    "estado": "record_state opcional (para promotion)"
+  }
+}
+```
+`resumen` es obligatorio para todo item que cree el sistema (H5/H6);
+no es una convención implícita.
+
 ### `resolve_review` (D13)
 Cierra un item de revisión (decisión del humano, canalizada por el agente).
 
@@ -324,8 +356,14 @@ Cierra un item de revisión (decisión del humano, canalizada por el agente).
 { "id": "uuid", "resolucion": "accepted" }
 ```
 
-- `accepted` puede gatillar la acción sugerida por el item (p.ej. aplicar
-  la promoción); `dismissed` la descarta. Nunca se borra el item.
+- `accepted`/`dismissed` marca el item (`resolved_at`,
+  `resolved_by` = actor de la conexión, `resolution_note` = nota).
+  Nunca se borra el item.
+- **Alcance H5**: solo se marca la resolución; la *ejecución* de
+  `payload.accion_sugerida` (p.ej. aplicar la promoción) es de H6.
+  Documentado para que el acceptance no parezca incompleto.
+- Resolver un item ya resuelto → `validation` (no se sobrescribe una
+  decisión humana sin explícitamente reabrir).
 
 ---
 

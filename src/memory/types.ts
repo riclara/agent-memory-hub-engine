@@ -56,6 +56,63 @@ export type RelationKind =
   | "supersedes"
   | "merged_into";
 
+export type FeedbackVerdict = "useful" | "contradicts";
+
+export const FEEDBACK_VERDICTS: readonly FeedbackVerdict[] = [
+  "useful",
+  "contradicts",
+] as const;
+
+export type ReviewKind =
+  | "promotion"
+  | "contradiction"
+  | "duplicate"
+  | "low_confidence"
+  | "type";
+
+export const REVIEW_KINDS: readonly ReviewKind[] = [
+  "promotion",
+  "contradiction",
+  "duplicate",
+  "low_confidence",
+  "type",
+] as const;
+
+export type ReviewStatus = "pending" | "accepted" | "dismissed";
+
+export const REVIEW_STATUSES: readonly ReviewStatus[] = [
+  "pending",
+  "accepted",
+  "dismissed",
+] as const;
+
+/**
+ * Contrato de `review_items.payload` (docs/mcp-contract.md): `resumen`
+ * es obligatorio para todo item que cree el sistema.
+ */
+export interface ReviewPayload {
+  resumen: string;
+  evidencia?: Record<string, unknown>;
+  accion_sugerida?: {
+    tipo: "promotion" | "link" | "merge" | "retype";
+    record_id?: string;
+    estado?: RecordState;
+  };
+}
+
+export interface ReviewItemRow {
+  id: string;
+  kind: ReviewKind;
+  status: ReviewStatus;
+  recordIds: string[];
+  payload: ReviewPayload;
+  confidence: number | null;
+  createdAt: Date;
+  resolvedAt: Date | null;
+  resolvedBy: string | null;
+  resolutionNote: string | null;
+}
+
 export interface RecordRow {
   id: string;
   type: RecordType;

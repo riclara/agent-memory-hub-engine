@@ -176,14 +176,23 @@ CREATE TABLE feedback (
   verdict    feedback_verdict NOT NULL,
   note       text,
   agent_id   text NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now()
+  created_at timestamptz NOT NULL DEFAULT now(),
+  -- migración 003 (H5, decisión A): objetivo opcional de un
+  -- contradicts; sin él, se encola un review_item contradiction.
+  target_record_id uuid REFERENCES records(id)
 );
 CREATE INDEX fb_record_idx ON feedback (record_id, created_at);
+CREATE INDEX fb_target_idx ON feedback (target_record_id)
+  WHERE target_record_id IS NOT NULL;
 ```
 
 Efecto: `useful` cuenta corroboraciones (curador puede promover a
 `backed`/`verified` con umbral, p.ej. 2 feedbacks distintos);
-`contradicts` genera relation `contradicts` + transición a `disputed`.
+`contradicts` genera relation `contradicts` + transición a `disputed`
+del record fuente (el target NO cambia: lo reconcilia el curador).
+La relación no se duplica: índice único
+`record_relations (from_id, to_id, kind)` (migración 003) + chequeo
+previo en la transacción.
 
 ## 8b. `review_items` — cola de revisión humana (D13)
 
@@ -202,11 +211,17 @@ CREATE TABLE review_items (
   confidence  numeric,                  -- confianza del dictamen Jev
   created_at  timestamptz NOT NULL DEFAULT now(),
   resolved_at timestamptz,
-  resolved_by text                      -- 'human:...' | agent_id
+  resolved_by text,                     -- 'human:...' | agent_id
+  resolution_note text                  -- migración 003 (H5)
 );
 CREATE INDEX review_pending_idx ON review_items (created_at)
   WHERE status = 'pending';
 ```
+
+Contrato de `payload` (jsonb, fijado en H5 — ver `mcp-contract.md`):
+`resumen` obligatorio (texto corto para UI/agente); `evidencia` y
+`accion_sugerida` opcionales. `confidence` se serializa como número
+(PG lo devuelve string).
 
 - El curador encola acá todo dictamen de confianza media/baja y toda
   promoción que quiera escalarse (D13).

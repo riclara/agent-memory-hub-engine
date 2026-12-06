@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { openStore, StoreLockedError, type Store } from "../src/db/store.js";
 import {
   ensureDefaults,
@@ -78,11 +80,19 @@ describe("H1: store + migraciones", () => {
       expect(idx, `índice ${expected}`).toContain(expected);
     }
 
-    // Migración registrada e idempotente
+    // Migración registrada e idempotente: una fila por archivo .sql
+    // (dinámico: no hardcodear la cantidad de migraciones).
+    const migDir = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../src/db/migrations",
+    );
+    const esperadas = readdirSync(migDir).filter((f) =>
+      f.endsWith(".sql"),
+    ).length;
     const mig = await store.pg.query<{ count: string }>(
       "SELECT count(*)::text AS count FROM schema_migrations",
     );
-    expect(mig.rows[0].count).toBe("2"); // 001 + 002
+    expect(mig.rows[0].count).toBe(String(esperadas));
   });
 
   it("detecta un data dir ocupado por otro proceso vivo (lock, D2)", async () => {

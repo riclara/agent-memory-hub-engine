@@ -1,6 +1,21 @@
 import type { EmbeddingProvider } from "../embeddings/provider.js";
 import { ToolError } from "./errors.js";
+import { reportFeedback, type FeedbackInput, type FeedbackResult } from "./feedback.js";
+import { guard } from "./guard.js";
 import type { MemoryRepository } from "./repository.js";
+import {
+  reviewQueue,
+  resolveReview,
+  type ReviewQueueInput,
+  type ReviewQueueResult,
+  type ResolveReviewInput,
+  type ResolveReviewResult,
+} from "./reviews.js";
+import {
+  setState,
+  type SetStateInput,
+  type SetStateResult,
+} from "./states.js";
 import {
   RECORD_STATES,
   RECORD_TYPES,
@@ -470,6 +485,30 @@ export class MemoryService {
     return this.guard(async () => ({ tracks: await this.repo.listTracks() }));
   }
 
+  // --- H5: delegación a los módulos aislados (states/feedback/reviews) ---
+
+  /** `set_state`: transición epistémica con matriz + auditoría (D9). */
+  async setState(input: SetStateInput): Promise<SetStateResult> {
+    return setState(this.repo, this.actor, input);
+  }
+
+  /** `feedback`: bucle de confianza (D10) con contradice_id opcional. */
+  async feedback(input: FeedbackInput): Promise<FeedbackResult> {
+    return reportFeedback(this.repo, this.actor, input);
+  }
+
+  /** `review_queue`: cola de revisión humana (D13). */
+  async reviewQueue(input: ReviewQueueInput): Promise<ReviewQueueResult> {
+    return reviewQueue(this.repo, input);
+  }
+
+  /** `resolve_review`: cierra un item (alcance H5: solo marca). */
+  async resolveReview(
+    input: ResolveReviewInput,
+  ): Promise<ResolveReviewResult> {
+    return resolveReview(this.repo, this.actor, input);
+  }
+
   /**
    * D4/A1: config + provider + índice deben matchear. Fail loud antes
    * de vectorizar.
@@ -519,15 +558,7 @@ export class MemoryService {
 
   /** Mapea errores de DB (no-ToolError) a `internal` del contrato. */
   private async guard<T>(fn: () => Promise<T>): Promise<T> {
-    try {
-      return await fn();
-    } catch (err) {
-      if (err instanceof ToolError) throw err;
-      throw new ToolError(
-        "internal",
-        `Error inesperado: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+    return guard(fn);
   }
 }
 

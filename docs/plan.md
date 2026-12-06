@@ -112,12 +112,39 @@ dedupe lite en `remember`.
 **Entregable**: transiciones con matriz + auditoría; feedback con efecto
 automático (`contradicts` → relación + `disputed`); cola de revisión.
 **Aceptación**:
-- [ ] Matriz del contrato aplicada: transición inválida → `invalid_transition`
-- [ ] Toda transición escribe `record_state_changes` (actor + justificación)
-- [ ] Reactivar desde `debunked` exige justificación no vacía
-- [ ] `feedback contradicts` crea relación + pasa a `disputed` al instante
-- [ ] `review_queue` lista pendientes; `resolve_review` marca
-      accepted/dismissed sin borrar
+- [x] Matriz del contrato aplicada: transición inválida →
+      `invalid_transition` (`STATE_TRANSITIONS` en `types.ts`,
+      consumida por `states.ts`).
+- [x] Toda transición escribe `record_state_changes` (actor +
+      justificación) — incluida la automática de `feedback` (actor=
+      `feedback`, justificación=`nota` o `feedback:contradicts`).
+- [x] Reactivar desde `debunked` exige justificación no vacía (la
+      justificación es obligatoria en toda transición, lo cubre).
+- [x] `feedback contradicts` crea relación + pasa a `disputed` al
+      instante — decisión A: `contradice_id` opcional; con target →
+      relación (idempotente, índice único) + `disputed` del fuente;
+      sin target → `disputed` + `review_items` kind=contradiction
+      (D13). Migración 003.
+- [x] `review_queue` lista pendientes; `resolve_review` marca
+      accepted/dismissed sin borrar. Alcance H5: solo marca; la
+      ejecución de `payload.accion_sugerida` es de H6 (documentado
+      en el contrato).
+
+**Notas de implementación**:
+- Módulos aislados para no engordar el servicio: `states.ts`,
+  `feedback.ts`, `reviews.ts` + `guard.ts` compartido; `MemoryService`
+  delega. Presenters H5: `presentSetState`, `presentFeedback`,
+  `presentReviewQueue`, `presentResolveReview`, `presentUpdateRecord`
+  (fecha ISO).
+- Contrato de `review_items.payload` fijado: `resumen` obligatorio,
+  `evidencia` y `accion_sugerida` opcionales (mcp-contract.md).
+- `confidence` se serializa como número (PG lo devuelve string).
+- Resolver un item ya resuelto → `validation` (no se sobrescribe una
+  decisión humana).
+- Migración 003: `feedback.target_record_id`,
+  `review_items.resolution_note`, índice único
+  `(from_id, to_id, kind)` en `record_relations`.
+- Test de H1 ya no hardcodea la cantidad de migraciones.
 
 ## H6. Curador: pipeline + jobs + schedule
 **Docs**: `curator.md`, `diseno.md` D6/D12/D13, `schema.md` §3.
@@ -245,7 +272,7 @@ Hallazgos de la review externa (A1–A6, M1–M11). Estado:
 | H2 Embeddings | [x] |
 | H3 Escrituras | [x] |
 | H4 Lecturas | [x] |
-| H5 Estados/feedback | [ ] |
+| H5 Estados/feedback | [x] |
 | H6 Curador | [ ] |
 | H7 UI MD | [ ] |
 | H8 MCP HTTP + empaquetado | [ ] |

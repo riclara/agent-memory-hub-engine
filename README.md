@@ -52,7 +52,7 @@ npm run lint                           # eslint
 
 ## Estado
 
-Fase inicial (H1–H4 + refactor de arquitectura cerrados; H5–H8 en
+Fase inicial (H1–H5 + refactor de arquitectura cerrados; H6–H8 en
 curso). Ver [`docs/plan.md`](docs/plan.md) para el plan por hitos y
 [`docs/diseno.md`](docs/diseno.md) para las decisiones (D1–D14).
 
