@@ -45,12 +45,15 @@ cache de modelo en data dir, vectorización batch.
 MCP: funciones invocables + testes), con vectorización automática y
 dedupe lite en `remember`.
 **Aceptación**:
-- [ ] `remember` crea record `learning` con vector + tsv; keywords guardados
-- [ ] Dedupe: record casi-duplicado (coseno ≥ 0.92) aparece en
-      `duplicados_posibles` y el record se crea igual
-- [ ] `capture` escribe raw (agente/sesión opcionales) sin promover nada
-- [ ] `update_record` re-vectoriza y actualiza `updated_at`; no toca estado
-- [ ] Errores: `validation` y `not_found` con el código del contrato
+- [x] `remember` crea record `learning` con vector + tsv; keywords guardados
+      (+ auditoría null→learning en `record_state_changes`)
+- [x] Dedupe: record casi-duplicado (coseno ≥ 0.92) aparece en
+      `duplicados_posibles` y el record se crea igual; sin keywords
+      solapadas no se reporta
+- [x] `capture` escribe raw (agente/sesión opcionales) sin promover nada
+- [x] `update_record` re-vectoriza solo si cambia el texto (keywords no)
+      y actualiza `updated_at`; no toca estado
+- [x] Errores: `validation` y `not_found` con el código del contrato
 
 ## H4. Lecturas: `search` híbrido, `get`, `read`, `list_tracks`
 **Docs**: `mcp-contract.md` §Lectura, `schema.md` §11 (RRF), `diseno.md` D5.
@@ -125,7 +128,7 @@ unit systemd generado, README de instalación.
 |---|---|
 | H1 Esqueleto + schema | [x] |
 | H2 Embeddings | [x] |
-| H3 Escrituras | [ ] |
+| H3 Escrituras | [x] |
 | H4 Lecturas | [ ] |
 | H5 Estados/feedback | [ ] |
 | H6 Curador | [ ] |

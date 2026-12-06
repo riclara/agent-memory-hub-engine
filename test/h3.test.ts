@@ -1,0 +1,205 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { openStore, type Store } from "../src/db/store.js";
+import { ensureDefaults } from "../src/config.js";
+import { createEmbeddingProvider, type EmbeddingProvider } from "../src/embeddings/index.js";
+import { capture, remember, updateRecord } from "../src/memory/writes.js";
+import { ToolError } from "../src/memory/errors.js";
+
+const CACHE_DIR = path.join(tmpdir(), "amh-h2-model-cache");
+
+let dataDir: string;
+let store: Store;
+let provider: EmbeddingProvider;
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(path.join(tmpdir(), "amh-h3-"));
+  store = await openStore(dataDir);
+  await ensureDefaults(store.pg);
+  provider = createEmbeddingProvider(
+    { model_id: "paraphrase-multilingual-MiniLM-L12-v2", dim: 384 },
+    CACHE_DIR,
+  );
+});
+
+afterEach(async () => {
+  await store.close();
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+describe("H3: remember", () => {
+  it("crea record en estado learning con vector, tsv y auditoría", async () => {
+    const r = await remember(store.pg, provider, {
+      texto: "El hub usa PGlite como storage embebido",
+      tipo: "decision",
+      keywords: ["pglite", "storage"],
+      agent_id: "pi",
+    });
+    expect(r.estado).toBe("learning");
+    expect(r.tipo).toBe("decision");
+
+    const rec = await store.pg.query<{
+      state: string;
+      dim: number;
+      has_tsv: boolean;
+      keywords: string[];
+    }>(
+      `SELECT state, vector_dims(embedding) AS dim,
+              (tsv IS NOT NULL) AS has_tsv, keywords
+       FROM records WHERE id = $1`,
+      [r.id],
+    );
+    expect(rec.rows[0].state).toBe("learning");
+    expect(rec.rows[0].dim).toBe(384);
+    expect(rec.rows[0].has_tsv).toBe(true);
+    expect(rec.rows[0].keywords).toEqual(["pglite", "storage"]);
+
+    const audit = await store.pg.query<{ from: string | null; to: string }>(
+      "SELECT from_state AS from, to_state AS to FROM record_state_changes WHERE record_id = $1",
+      [r.id],
+    );
+    expect(audit.rows).toHaveLength(1);
+    expect(audit.rows[0]).toEqual({ from: null, to: "learning" });
+  });
+
+  it("rechaza texto vacío y tipo inválido (validation)", async () => {
+    await expect(
+      remember(store.pg, provider, { texto: "  ", tipo: "fact" }),
+    ).rejects.toThrow(ToolError);
+    await expect(
+      remember(store.pg, provider, { texto: "x", tipo: "chisme" }),
+    ).rejects.toThrow(/tipo inválido/);
+  });
+
+  it("dedupe lite: casi-duplicado con keywords solapadas se reporta pero se crea igual", async () => {
+    const primero = await remember(store.pg, provider, {
+      texto: "El proyecto agent-memory-hub usa PGlite con pgvector como storage",
+      tipo: "decision",
+      keywords: ["pglite", "pgvector"],
+    });
+    const segundo = await remember(store.pg, provider, {
+      texto: "El proyecto agent-memory-hub usa PGlite con pgvector como almacenamiento",
+      tipo: "decision",
+      keywords: ["pglite", "pgvector"],
+    });
+    expect(segundo.id).not.toBe(primero.id);
+    expect(segundo.duplicados_posibles.length).toBeGreaterThanOrEqual(1);
+    const dup = segundo.duplicados_posibles[0];
+    expect(dup.id).toBe(primero.id);
+    expect(dup.similitud).toBeGreaterThanOrEqual(0.92);
+
+    // Sin keywords solapadas no se reporta (aunque la similitud sea alta).
+    const tercero = await remember(store.pg, provider, {
+      texto: "El proyecto agent-memory-hub usa PGlite con pgvector como persistencia",
+      tipo: "decision",
+      keywords: ["otra-cosa"],
+    });
+    expect(tercero.duplicados_posibles).toHaveLength(0);
+  });
+
+  it("textos disimiles no generan duplicados", async () => {
+    await remember(store.pg, provider, {
+      texto: "La capital de Francia es París",
+      tipo: "fact",
+      keywords: ["paris"],
+    });
+    const r = await remember(store.pg, provider, {
+      texto: "El pipeline de deployment usa GitHub Actions",
+      tipo: "fact",
+      keywords: ["deploy"],
+    });
+    expect(r.duplicados_posibles).toHaveLength(0);
+  });
+});
+
+describe("H3: capture", () => {
+  it("escribe raw con metadatos opcionales y no crea records", async () => {
+    const r = await capture(store.pg, provider, {
+      texto: "hallazgo suelto de la sesión de hoy",
+      fuente: "sesion-2026-12-05",
+      session_id: "s1",
+      agent_id: "claude",
+    });
+    expect(r.capa).toBe("raw");
+
+    const raw = await store.pg.query<{ agent_id: string; session_id: string; source: string }>(
+      "SELECT agent_id, session_id, source FROM raw_entries WHERE id = $1",
+      [r.id],
+    );
+    expect(raw.rows[0]).toEqual({
+      agent_id: "claude",
+      session_id: "s1",
+      source: "sesion-2026-12-05",
+    });
+
+    const recs = await store.pg.query("SELECT count(*)::int AS n FROM records");
+    expect(recs.rows[0].n).toBe(0);
+  });
+
+  it("rechaza texto vacío", async () => {
+    await expect(
+      capture(store.pg, provider, { texto: "" }),
+    ).rejects.toThrow(/vacío/);
+  });
+});
+
+describe("H3: update_record", () => {
+  it("re-vectoriza al cambiar texto y no toca el estado", async () => {
+    const r = await remember(store.pg, provider, {
+      texto: "texto original",
+      tipo: "fact",
+    });
+    const antes = await store.pg.query<{ emb: string; state: string }>(
+      "SELECT embedding::text AS emb, state FROM records WHERE id = $1",
+      [r.id],
+    );
+
+    const upd = await updateRecord(store.pg, provider, {
+      id: r.id,
+      texto: "texto completamente distinto sobre otro tema",
+      tipo: "decision",
+      keywords: ["nuevo"],
+    });
+
+    const despues = await store.pg.query<{ emb: string; state: string; type: string; keywords: string[] }>(
+      "SELECT embedding::text AS emb, state, type, keywords FROM records WHERE id = $1",
+      [r.id],
+    );
+    expect(despues.rows[0].emb).not.toBe(antes.rows[0].emb);
+    expect(despues.rows[0].state).toBe("learning"); // estado intacto
+    expect(despues.rows[0].type).toBe("decision");
+    expect(despues.rows[0].keywords).toEqual(["nuevo"]);
+    expect(upd.updated_at).toBeInstanceOf(Date);
+  });
+
+  it("cambiar solo keywords no re-vectoriza", async () => {
+    const r = await remember(store.pg, provider, {
+      texto: "texto estable",
+      tipo: "fact",
+      keywords: ["a"],
+    });
+    const antes = await store.pg.query<{ emb: string }>(
+      "SELECT embedding::text AS emb FROM records WHERE id = $1",
+      [r.id],
+    );
+    await updateRecord(store.pg, provider, { id: r.id, keywords: ["b"] });
+    const despues = await store.pg.query<{ emb: string }>(
+      "SELECT embedding::text AS emb FROM records WHERE id = $1",
+      [r.id],
+    );
+    expect(despues.rows[0].emb).toBe(antes.rows[0].emb);
+  });
+
+  it("id inexistente → not_found; texto vacío → validation", async () => {
+    await expect(
+      updateRecord(store.pg, provider, { id: "00000000-0000-0000-0000-000000000000" }),
+    ).rejects.toMatchObject({ code: "not_found" });
+
+    const r = await remember(store.pg, provider, { texto: "x", tipo: "fact" });
+    await expect(
+      updateRecord(store.pg, provider, { id: r.id, texto: " " }),
+    ).rejects.toMatchObject({ code: "validation" });
+  });
+});

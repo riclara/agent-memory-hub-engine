@@ -8,3 +8,5 @@ export {
   CONFIG_KEYS,
   type ConfigKey,
 } from "./config.js";
+export * as memory from "./memory/index.js";
+export * as embeddings from "./embeddings/index.js";
