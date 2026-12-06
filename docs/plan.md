@@ -60,12 +60,26 @@ dedupe lite en `remember`.
 **Entregable**: búsqueda RRF (pgvector + ts_rank, k=60, canditados 50),
 `get` con provenance descendente, `read` track/profile, `list_tracks`.
 **Aceptación**:
-- [ ] Query ES encuentra record EN y viceversa (mixto es/en, D3)
-- [ ] `debunked` excluido por defecto; incluido con filtro explícito
-- [ ] Hit `disputed` trae la otra cara en `relaciones`
-- [ ] `get` incluye evidencia raw, relaciones, historial de estados y
+- [x] Query ES encuentra record EN y viceversa (mixto es/en, D3)
+      — `test/h4-model.test.ts` (integración, modelo real).
+- [x] `debunked` excluido por defecto; incluido con filtro explícito
+- [x] Hit `disputed` trae la otra cara en `relaciones` (D9)
+- [x] `get` incluye evidencia raw, relaciones, historial de estados y
       resumen de feedback
-- [ ] Capa `raw` del search funciona (fallback Hex)
+- [x] Capa `raw` del search funciona (fallback Hex)
+
+**Notas de implementación**:
+- RRF en SQL (k=60, 50 canditados/rama) con `UNION ALL` + `SUM(1/(k+r))`
+  sobre `row_number()` de cada rama (vec + FTS `plainto_tsquery`).
+- Filtros de estado/tipo inlineados (valores validados contra los enums
+  fijos del dominio); el binding de arrays de enum en PGlite no es
+  confiable.
+- `search` llama `assertEmbedding` (D4): query vectorizada con el
+  modelo sellado en `index_meta`.
+- Lecturas vía puerto: `MemoryRepository` ganó `searchRecords`,
+  `searchRaw`, `getProvenance`, `getEvidence`, `getRelations`,
+  `getStateHistory`, `getFeedbackSummary`, `listTracks`, `getTrack`,
+  `getProfile`; orquestación en `MemoryService`.
 
 ## H5. Estados y feedback: `set_state`, `feedback`, `review_queue`, `resolve_review`
 **Docs**: `mcp-contract.md`, `schema.md` §7-8b, `diseno.md` D9/D13.
@@ -204,7 +218,7 @@ Hallazgos de la review externa (A1–A6, M1–M11). Estado:
 | H1 Esqueleto + schema | [x] |
 | H2 Embeddings | [x] |
 | H3 Escrituras | [x] |
-| H4 Lecturas | [ ] |
+| H4 Lecturas | [x] |
 | H5 Estados/feedback | [ ] |
 | H6 Curador | [ ] |
 | H7 UI MD | [ ] |

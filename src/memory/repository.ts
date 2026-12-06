@@ -1,10 +1,17 @@
 import type { PGlite, QueryOptions } from "@electric-sql/pglite";
 import {
   vecToSql,
+  type EvidenceItem,
+  type FeedbackSummary,
   type RawEntryRow,
   type RecordRow,
   type RecordState,
   type RecordType,
+  type RelationItem,
+  type StateChangeItem,
+  type TrackDetail,
+  type TrackSummary,
+  type ProfileView,
 } from "./types.js";
 
 /**
@@ -31,6 +38,17 @@ export interface MemoryRepository {
   countIndexedRows(): Promise<number>;
   getConfigValue<T>(key: string): Promise<T | null>;
   insertStateChange(row: InsertStateChangeRow): Promise<void>;
+  /** H4: rama vectorial + FTS con fusión RRF (k=60, 50 canditados/rama). */
+  searchRecords(params: SearchParams): Promise<SearchHitRow[]>;
+  searchRaw(params: SearchParams): Promise<SearchHitRow[]>;
+  getProvenance(recordId: string): Promise<string[]>;
+  getEvidence(recordId: string): Promise<EvidenceItem[]>;
+  getRelations(recordId: string): Promise<RelationItem[]>;
+  getStateHistory(recordId: string): Promise<StateChangeItem[]>;
+  getFeedbackSummary(recordId: string): Promise<FeedbackSummary>;
+  listTracks(): Promise<TrackSummary[]>;
+  getTrack(id: string): Promise<TrackDetail | null>;
+  getProfile(): Promise<ProfileView | null>;
   transaction<T>(fn: (tx: MemoryRepository) => Promise<T>): Promise<T>;
 }
 
@@ -81,6 +99,30 @@ export interface DuplicateCandidate {
   text: string;
   keywords: string[];
 }
+
+/** Parámetros de búsqueda híbrida (D5). */
+export interface SearchParams {
+  /** Texto crudo para la rama FTS. */
+  query: string;
+  embedding: Float32Array;
+  /** Filtro por tipo (solo capa records). */
+  tipos?: RecordType[];
+  /** Filtro por estado; default: todos menos debunked. */
+  estados?: RecordState[];
+  limite: number;
+}
+
+export interface SearchHitRow {
+  id: string;
+  score: number;
+  text: string;
+  keywords: string[];
+  type: RecordType | null;
+  state: RecordState | null;
+}
+
+const RRF_K = 60;
+const RRF_CANDIDATES = 50;
 
 const RECORD_SELECT = `SELECT id, type, state, text, keywords, source,
                               created_by, created_at, updated_at`;
@@ -260,6 +302,271 @@ export class PgMemoryRepository implements MemoryRepository {
         row.justification,
       ],
     );
+  }
+
+  // --- H4: lecturas ---
+
+  async searchRecords(params: SearchParams): Promise<SearchHitRow[]> {
+    // Filtros dinámicos: estado (default excluye debunked) y tipo.
+    // Los valores vienen validados contra los enums fijos del dominio
+    // (RECORD_STATES/RECORD_TYPES), así que inlinearlos es seguro; el
+    // binding de arrays de enum en PGlite no es confiable.
+    const conds: string[] = [];
+    if (params.estados && params.estados.length > 0) {
+      const list = params.estados.map((e) => `'${e}'`).join(", ");
+      conds.push(`state IN (${list})`);
+    } else {
+      conds.push(`state <> 'debunked'`);
+    }
+    if (params.tipos && params.tipos.length > 0) {
+      const list = params.tipos.map((t) => `'${t}'`).join(", ");
+      conds.push(`type IN (${list})`);
+    }
+    const where = conds.join(" AND ");
+    const res = await this.exec.query<{
+      id: string;
+      score: string;
+      text: string;
+      keywords: string[];
+      type: RecordType;
+      state: RecordState;
+    }>(
+      `WITH vec AS (
+         SELECT id, row_number() OVER (ORDER BY embedding <=> $1::vector) AS r
+         FROM records WHERE ${where}
+         LIMIT ${RRF_CANDIDATES}
+       ),
+       kw AS (
+         SELECT id, row_number() OVER (
+                  ORDER BY ts_rank(tsv, plainto_tsquery('simple'::regconfig, $2)) DESC
+                ) AS r
+         FROM records
+         WHERE tsv @@ plainto_tsquery('simple'::regconfig, $2) AND ${where}
+         LIMIT ${RRF_CANDIDATES}
+       ),
+       fused AS (
+         SELECT id, SUM(1.0 / (${RRF_K} + r)) AS score
+         FROM (SELECT id, r FROM vec UNION ALL SELECT id, r FROM kw) u
+         GROUP BY id
+       )
+       SELECT f.id, f.score, rec.text, rec.keywords, rec.type, rec.state
+       FROM fused f JOIN records rec ON rec.id = f.id
+       ORDER BY f.score DESC
+       LIMIT $3`,
+      [vecToSql(params.embedding), params.query, params.limite],
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      score: Number(r.score),
+      text: r.text,
+      keywords: r.keywords,
+      type: r.type,
+      state: r.state,
+    }));
+  }
+
+  async searchRaw(params: SearchParams): Promise<SearchHitRow[]> {
+    const res = await this.exec.query<{
+      id: string;
+      score: string;
+      text: string;
+    }>(
+      `WITH vec AS (
+         SELECT id, row_number() OVER (ORDER BY embedding <=> $1::vector) AS r
+         FROM raw_entries
+         LIMIT ${RRF_CANDIDATES}
+       ),
+       kw AS (
+         SELECT id, row_number() OVER (
+                  ORDER BY ts_rank(tsv, plainto_tsquery('simple'::regconfig, $2)) DESC
+                ) AS r
+         FROM raw_entries
+         WHERE tsv @@ plainto_tsquery('simple'::regconfig, $2)
+         LIMIT ${RRF_CANDIDATES}
+       ),
+       fused AS (
+         SELECT id, SUM(1.0 / (${RRF_K} + r)) AS score
+         FROM (SELECT id, r FROM vec UNION ALL SELECT id, r FROM kw) u
+         GROUP BY id
+       )
+       SELECT f.id, f.score, raw.text
+       FROM fused f JOIN raw_entries raw ON raw.id = f.id
+       ORDER BY f.score DESC
+       LIMIT $3`,
+      [vecToSql(params.embedding), params.query, params.limite],
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      score: Number(r.score),
+      text: r.text,
+      keywords: [],
+      type: null,
+      state: null,
+    }));
+  }
+
+  async getProvenance(recordId: string): Promise<string[]> {
+    const res = await this.exec.query<{ raw_id: string }>(
+      `SELECT raw_id FROM record_sources WHERE record_id = $1
+       ORDER BY raw_id`,
+      [recordId],
+    );
+    return res.rows.map((r) => r.raw_id);
+  }
+
+  async getEvidence(recordId: string): Promise<EvidenceItem[]> {
+    const res = await this.exec.query<{
+      raw_id: string;
+      text: string;
+      origin: string | null;
+      created_at: Date;
+    }>(
+      `SELECT rs.raw_id, raw.text, raw.origin, raw.created_at
+       FROM record_sources rs
+       JOIN raw_entries raw ON raw.id = rs.raw_id
+       WHERE rs.record_id = $1
+       ORDER BY raw.created_at`,
+      [recordId],
+    );
+    return res.rows.map((r) => ({
+      rawId: r.raw_id,
+      texto: r.text,
+      fuente: r.origin,
+      fecha: r.created_at,
+    }));
+  }
+
+  async getRelations(recordId: string): Promise<RelationItem[]> {
+    const res = await this.exec.query<{
+      kind: RelationItem["kind"];
+      other_id: string;
+      other_type: RecordType;
+      other_state: RecordState;
+    }>(
+      `SELECT rel.kind,
+              CASE WHEN rel.from_id = $1 THEN rel.to_id ELSE rel.from_id END AS other_id,
+              other.type AS other_type, other.state AS other_state
+       FROM record_relations rel
+       JOIN records other
+         ON other.id = CASE WHEN rel.from_id = $1 THEN rel.to_id ELSE rel.from_id END
+       WHERE rel.from_id = $1 OR rel.to_id = $1
+       ORDER BY rel.created_at`,
+      [recordId],
+    );
+    return res.rows.map((r) => ({
+      kind: r.kind,
+      id: r.other_id,
+      tipo: r.other_type,
+      estado: r.other_state,
+    }));
+  }
+
+  async getStateHistory(recordId: string): Promise<StateChangeItem[]> {
+    const res = await this.exec.query<{
+      from_state: RecordState | null;
+      to_state: RecordState;
+      actor: string;
+      created_at: Date;
+    }>(
+      `SELECT from_state, to_state, actor, created_at
+       FROM record_state_changes
+       WHERE record_id = $1
+       ORDER BY created_at, id`,
+      [recordId],
+    );
+    return res.rows.map((r) => ({
+      de: r.from_state,
+      a: r.to_state,
+      actor: r.actor,
+      fecha: r.created_at,
+    }));
+  }
+
+  async getFeedbackSummary(recordId: string): Promise<FeedbackSummary> {
+    const res = await this.exec.query<{ verdict: string; n: number }>(
+      `SELECT verdict, count(*)::int AS n
+       FROM feedback WHERE record_id = $1
+       GROUP BY verdict`,
+      [recordId],
+    );
+    const summary: FeedbackSummary = { useful: 0, contradicts: 0 };
+    for (const r of res.rows) {
+      if (r.verdict === "useful") summary.useful = Number(r.n);
+      if (r.verdict === "contradicts") summary.contradicts = Number(r.n);
+    }
+    return summary;
+  }
+
+  async listTracks(): Promise<TrackSummary[]> {
+    const res = await this.exec.query<{
+      id: string;
+      title: string;
+      summary: string;
+      updated_at: Date;
+    }>(
+      `SELECT id, title, summary, updated_at
+       FROM topic_tracks ORDER BY updated_at DESC`,
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      titulo: r.title,
+      resumen: r.summary,
+      actualizadoEn: r.updated_at,
+    }));
+  }
+
+  async getTrack(id: string): Promise<TrackDetail | null> {
+    const res = await this.exec.query<{
+      id: string;
+      title: string;
+      summary: string;
+      narrative: string;
+      updated_at: Date;
+    }>(
+      `SELECT id, title, summary, narrative, updated_at
+       FROM topic_tracks WHERE id = $1`,
+      [id],
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    const ev = await this.exec.query<{
+      record_id: string;
+      type: RecordType;
+      state: RecordState;
+    }>(
+      `SELECT te.record_id, rec.type, rec.state
+       FROM track_evidence te JOIN records rec ON rec.id = te.record_id
+       WHERE te.track_id = $1
+       ORDER BY te.record_id`,
+      [id],
+    );
+    return {
+      id: row.id,
+      titulo: row.title,
+      resumen: row.summary,
+      actualizadoEn: row.updated_at,
+      narrativa: row.narrative,
+      evidencia: ev.rows.map((r) => ({
+        recordId: r.record_id,
+        tipo: r.type,
+        estado: r.state,
+      })),
+    };
+  }
+
+  async getProfile(): Promise<ProfileView | null> {
+    const res = await this.exec.query<{
+      content: string;
+      version: number;
+      updated_at: Date;
+    }>(`SELECT content, version, updated_at FROM profile WHERE id = 1`);
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      version: Number(row.version),
+      contenido: row.content,
+      actualizadoEn: row.updated_at,
+    };
   }
 
   async transaction<T>(fn: (tx: MemoryRepository) => Promise<T>): Promise<T> {

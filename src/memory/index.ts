@@ -7,8 +7,20 @@ export {
   vecToSql,
   type RecordType,
   type RecordState,
+  type RelationKind,
   type RecordRow,
   type RawEntryRow,
+  type SearchHit,
+  type HitRelation,
+  type RecordDetail,
+  type EvidenceItem,
+  type RelationItem,
+  type StateChangeItem,
+  type FeedbackSummary,
+  type TrackSummary,
+  type TrackDetail,
+  type TrackEvidenceItem,
+  type ProfileView,
 } from "./types.js";
 export {
   PgMemoryRepository,
@@ -19,6 +31,8 @@ export {
   type UpdateRecordFields,
   type IndexMeta,
   type DuplicateCandidate,
+  type SearchParams,
+  type SearchHitRow,
 } from "./repository.js";
 export {
   MemoryService,
@@ -29,4 +43,8 @@ export {
   type RememberResult,
   type UpdateRecordResult,
   type DuplicateHit,
+  type SearchInput,
+  type SearchResult,
+  type ReadInput,
+  type ReadResult,
 } from "./service.js";

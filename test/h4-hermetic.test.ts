@@ -1,0 +1,294 @@
+// H4 hermético (fake embeddings, sin red): mecánica de lecturas —
+// filtros de estado, D9 (disputed trae la otra cara), `get` completo,
+// capa raw y capa narrativa (tracks/profile).
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { openStore, type Store } from "../src/db/store.js";
+import { ensureDefaults, setConfig } from "../src/config.js";
+import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
+import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
+import { vecToSql } from "../src/memory/types.js";
+
+let dataDir: string;
+let store: Store;
+let provider: FakeEmbeddingProvider;
+let service: MemoryService;
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(path.join(tmpdir(), "amh-h4-"));
+  store = await openStore(dataDir);
+  await ensureDefaults(store.pg);
+  await setConfig(store.pg, "embedding", {
+    model_id: "fake-model",
+    dim: 384,
+  });
+  provider = new FakeEmbeddingProvider("fake-model", 384);
+  service = new MemoryService(PgMemoryRepository.fromStore(store.pg), provider);
+});
+
+afterEach(async () => {
+  await store.close();
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+async function insertRecord(
+  text: string,
+  state = "learning",
+  type = "fact",
+): Promise<string> {
+  const id = crypto.randomUUID();
+  const [vec] = await provider.embed([text]);
+  await store.pg.query(
+    `INSERT INTO records (id, type, state, text, keywords, embedding, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6::vector, 'test')`,
+    [id, type, state, text, ["k"], vecToSql(vec)],
+  );
+  // Sellar el índice como lo haría una escritura real (A1): sin esto,
+  // search correctly rechaza datos "legacy" sin sello.
+  await store.pg.query(
+    `INSERT INTO index_meta (id, model_id, dim) VALUES (1, 'fake-model', 384)
+     ON CONFLICT (id) DO NOTHING`,
+  );
+  return id;
+}
+
+describe("H4: search híbrido", () => {
+  it("encuentra por FTS y por vector (RRF fusiona ambas ramas)", async () => {
+    const idA = await insertRecord("zorse qat dhake malki fi l-layl");
+    const idB = await insertRecord("dato completamente distinto xyz");
+    // Query que matchea FTS de A (rama kw): A debe rankear arriba de B.
+    const res = await service.search({ query: "zorse qat" });
+    const ids = res.hits.map((h) => h.id);
+    expect(ids).toContain(idA);
+    expect(res.hits[0].id).toBe(idA); // fusion RRF: A gana en ambas ramas
+    const scoreA = res.hits.find((h) => h.id === idA)!.score;
+    const scoreB = res.hits.find((h) => h.id === idB)?.score ?? 0;
+    expect(scoreA).toBeGreaterThan(scoreB);
+    const hit = res.hits.find((h) => h.id === idA)!;
+    expect(hit.capa).toBe("records");
+    expect(hit.tipo).toBe("fact");
+    expect(hit.estado).toBe("learning");
+    expect(hit.score).toBeGreaterThan(0);
+  });
+
+  it("debunked excluido por defecto; incluido con filtro explícito", async () => {
+    const ok = await insertRecord("memoria visible normal");
+    const abajo = await insertRecord("memoria visible normal", "debunked");
+    // Mismo texto → ambas ramas las rankean; el filtro de estado decide.
+    const porDefecto = await service.search({ query: "memoria visible normal" });
+    const ids = porDefecto.hits.map((h) => h.id);
+    expect(ids).toContain(ok);
+    expect(ids).not.toContain(abajo);
+
+    const explicito = await service.search({
+      query: "memoria visible normal",
+      estados: ["debunked"],
+    });
+    expect(explicito.hits.map((h) => h.id)).toEqual([abajo]);
+  });
+
+  it("hit disputed trae la otra cara en relaciones (D9)", async () => {
+    const cara1 = await insertRecord("la tierra es plana según fulano", "disputed");
+    const cara2 = await insertRecord("la tierra es esférica segun mengano", "verified");
+    await store.pg.query(
+      `INSERT INTO record_relations (id, from_id, to_id, kind)
+       VALUES ($1, $2, $3, 'contradicts')`,
+      [crypto.randomUUID(), cara1, cara2],
+    );
+    const res = await service.search({ query: "tierra" });
+    const hit = res.hits.find((h) => h.id === cara1);
+    expect(hit).toBeDefined();
+    expect(hit!.estado).toBe("disputed");
+    expect(hit!.relaciones).toHaveLength(1);
+    expect(hit!.relaciones[0]).toMatchObject({
+      kind: "contradicts",
+      id: cara2,
+      estado: "verified",
+    });
+  });
+
+  it("capa raw devuelve evidencia cruda sin tipo/estado (fallback Hex)", async () => {
+    const cap = await service.capture({ texto: "volcado crudo de sesión" });
+    const res = await service.search({ query: "volcado crudo", capa: "raw" });
+    expect(res.hits).toHaveLength(1);
+    expect(res.hits[0]).toMatchObject({
+      id: cap.id,
+      capa: "raw",
+      tipo: null,
+      estado: null,
+    });
+  });
+
+  it("capa all fusiona records y raw", async () => {
+    const rec = await insertRecord("record curado hola");
+    const cap = await service.capture({ texto: "raw también hola" });
+    const res = await service.search({ query: "hola", capa: "all" });
+    const capas = res.hits.map((h) => h.capa).sort();
+    expect(capas).toEqual(["raw", "records"]);
+    expect(res.hits.map((h) => h.id)).toContain(rec);
+    expect(res.hits.map((h) => h.id)).toContain(cap.id);
+  });
+
+  it("filtro por tipo aplica solo a records", async () => {
+    await insertRecord("decision tomada hoy", "learning", "decision");
+    await insertRecord("fact observable hoy", "learning", "fact");
+    const res = await service.search({ query: "hoy", tipos: ["decision"] });
+    expect(res.hits).toHaveLength(1);
+    expect(res.hits[0].tipo).toBe("decision");
+  });
+
+  it("valida query, capa, tipos, estados y limite", async () => {
+    await expect(service.search({ query: "" })).rejects.toMatchObject({
+      code: "validation",
+    });
+    await expect(
+      service.search({ query: "x", capa: "otra" as "records" }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      service.search({ query: "x", tipos: ["noipe"] }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      service.search({ query: "x", estados: ["noipe"] }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      service.search({ query: "x", limite: 51 }),
+    ).rejects.toMatchObject({ code: "validation" });
+  });
+
+  it("respeta limite", async () => {
+    for (let i = 0; i < 5; i++) {
+      await insertRecord(`item numero ${i} de la coleccion`);
+    }
+    const res = await service.search({ query: "item", limite: 2 });
+    expect(res.hits).toHaveLength(2);
+  });
+});
+
+describe("H4: get", () => {
+  it("incluye evidencia raw, relaciones, historial de estados y feedback", async () => {
+    const cap = await service.capture({ texto: "fuente primaria del hecho" });
+    const rec = await insertRecord("hecho documentado");
+    const otro = await insertRecord("hecho relacionado", "verified");
+    await store.pg.query(
+      `INSERT INTO record_sources (record_id, raw_id) VALUES ($1, $2)`,
+      [rec, cap.id],
+    );
+    await store.pg.query(
+      `INSERT INTO record_relations (id, from_id, to_id, kind)
+       VALUES ($1, $2, $3, 'supports')`,
+      [crypto.randomUUID(), otro, rec],
+    );
+    await store.pg.query(
+      `INSERT INTO record_state_changes (id, record_id, from_state, to_state, actor, justification, created_at)
+       VALUES ($1, $2, NULL, 'learning', 'pi', 'alta', '2026-01-01T00:00:00Z'),
+              ($3, $2, 'learning', 'backed', 'curator', 'evidencia', '2026-01-02T00:00:00Z')`,
+      [crypto.randomUUID(), rec, crypto.randomUUID()],
+    );
+    await store.pg.query(
+      `INSERT INTO feedback (id, record_id, verdict, agent_id)
+       VALUES ($1, $2, 'useful', 'pi'),
+              ($3, $2, 'useful', 'claude'),
+              ($4, $2, 'contradicts', 'gemini')`,
+      [
+        crypto.randomUUID(),
+        rec,
+        crypto.randomUUID(),
+        crypto.randomUUID(),
+      ],
+    );
+
+    const detail = await service.get(rec);
+    expect(detail.tipo).toBe("fact");
+    expect(detail.estado).toBe("learning");
+    expect(detail.evidencia).toHaveLength(1);
+    expect(detail.evidencia[0]).toMatchObject({
+      rawId: cap.id,
+      texto: "fuente primaria del hecho",
+    });
+    expect(detail.relaciones).toHaveLength(1);
+    expect(detail.relaciones[0]).toMatchObject({
+      kind: "supports",
+      id: otro,
+      tipo: "fact",
+      estado: "verified",
+    });
+    expect(detail.historialEstados).toHaveLength(2);
+    expect(detail.historialEstados[0]).toMatchObject({
+      de: null,
+      a: "learning",
+      actor: "pi",
+    });
+    expect(detail.historialEstados[1]).toMatchObject({
+      de: "learning",
+      a: "backed",
+      actor: "curator",
+    });
+    expect(detail.feedbackResumen).toEqual({ useful: 2, contradicts: 1 });
+  });
+
+  it("record inexistente → not_found", async () => {
+    await expect(service.get(crypto.randomUUID())).rejects.toMatchObject({
+      code: "not_found",
+    });
+  });
+});
+
+describe("H4: read y list_tracks", () => {
+  it("read track con evidencia; read profile; list_tracks", async () => {
+    const rec = await insertRecord("hecho del track");
+    const trackId = crypto.randomUUID();
+    await store.pg.query(
+      `INSERT INTO topic_tracks (id, title, summary, narrative)
+       VALUES ($1, 'Arquitectura', 'Resumen del track', '# Narrativa markdown')`,
+      [trackId],
+    );
+    await store.pg.query(
+      `INSERT INTO track_evidence (track_id, record_id) VALUES ($1, $2)`,
+      [trackId, rec],
+    );
+    await store.pg.query(
+      `INSERT INTO profile (id, content, version) VALUES (1, '# Perfil', 3)`,
+    );
+
+    const tracks = await service.listTracks();
+    expect(tracks.tracks).toHaveLength(1);
+    expect(tracks.tracks[0]).toMatchObject({ id: trackId, titulo: "Arquitectura" });
+
+    const track = await service.read({ destino: "track", id: trackId });
+    expect(track).toMatchObject({
+      destino: "track",
+      id: trackId,
+      titulo: "Arquitectura",
+      narrativa: "# Narrativa markdown",
+    });
+    if (track.destino === "track") {
+      expect(track.evidencia).toEqual([
+        { recordId: rec, tipo: "fact", estado: "learning" },
+      ]);
+    }
+
+    const profile = await service.read({ destino: "profile" });
+    expect(profile).toMatchObject({
+      destino: "profile",
+      version: 3,
+      contenido: "# Perfil",
+    });
+  });
+
+  it("track inexistente y profile inexistente → not_found", async () => {
+    await expect(
+      service.read({ destino: "track", id: crypto.randomUUID() }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(service.read({ destino: "profile" })).rejects.toMatchObject({
+      code: "not_found",
+    });
+  });
+
+  it("read track sin id → validation", async () => {
+    await expect(service.read({ destino: "track" })).rejects.toMatchObject({
+      code: "validation",
+    });
+  });
+});

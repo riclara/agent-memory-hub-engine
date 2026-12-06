@@ -50,6 +50,12 @@ export function isValidTransition(from: RecordState, to: RecordState): boolean {
   return STATE_TRANSITIONS[from].includes(to);
 }
 
+export type RelationKind =
+  | "supports"
+  | "contradicts"
+  | "supersedes"
+  | "merged_into";
+
 export interface RecordRow {
   id: string;
   type: RecordType;
@@ -75,4 +81,94 @@ export interface RawEntryRow {
 /** Serializa un vector a literal pgvector. */
 export function vecToSql(v: Float32Array): string {
   return `[${Array.from(v).join(",")}]`;
+}
+
+// --- H4: lecturas (docs/mcp-contract.md §Lectura) ---
+
+/** Relación asociada a un hit de search (D9: la otra cara del gap). */
+export interface HitRelation {
+  kind: RelationKind;
+  id: string;
+  estado: RecordState;
+}
+
+/** Hit de `search` (capa records o raw). */
+export interface SearchHit {
+  id: string;
+  capa: "records" | "raw";
+  tipo: RecordType | null;
+  estado: RecordState | null;
+  score: number;
+  texto: string;
+  keywords: string[];
+  provenance: string[];
+  relaciones: HitRelation[];
+}
+
+export interface EvidenceItem {
+  rawId: string;
+  texto: string;
+  fuente: string | null;
+  fecha: Date;
+}
+
+export interface RelationItem {
+  kind: RelationKind;
+  id: string;
+  tipo: RecordType;
+  estado: RecordState;
+}
+
+export interface StateChangeItem {
+  de: RecordState | null;
+  a: RecordState;
+  actor: string;
+  fecha: Date;
+}
+
+export interface FeedbackSummary {
+  useful: number;
+  contradicts: number;
+}
+
+/** Output de `get`: record completo con provenance descendente. */
+export interface RecordDetail {
+  id: string;
+  tipo: RecordType;
+  estado: RecordState;
+  texto: string;
+  keywords: string[];
+  creadoPor: string | null;
+  creadoEn: Date;
+  actualizadoEn: Date;
+  evidencia: EvidenceItem[];
+  relaciones: RelationItem[];
+  historialEstados: StateChangeItem[];
+  feedbackResumen: FeedbackSummary;
+}
+
+export interface TrackSummary {
+  id: string;
+  titulo: string;
+  resumen: string;
+  actualizadoEn: Date;
+}
+
+export interface TrackEvidenceItem {
+  recordId: string;
+  tipo: RecordType;
+  estado: RecordState;
+}
+
+/** Output de `read` con destino track. */
+export interface TrackDetail extends TrackSummary {
+  narrativa: string;
+  evidencia: TrackEvidenceItem[];
+}
+
+/** Output de `read` con destino profile. */
+export interface ProfileView {
+  version: number;
+  contenido: string;
+  actualizadoEn: Date;
 }

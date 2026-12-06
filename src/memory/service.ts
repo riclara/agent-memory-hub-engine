@@ -2,8 +2,15 @@ import type { EmbeddingProvider } from "../embeddings/provider.js";
 import { ToolError } from "./errors.js";
 import type { MemoryRepository } from "./repository.js";
 import {
+  RECORD_STATES,
   RECORD_TYPES,
+  type ProfileView,
+  type RecordDetail,
+  type RecordState,
   type RecordType,
+  type SearchHit,
+  type TrackDetail,
+  type TrackSummary,
 } from "./types.js";
 
 /**
@@ -56,6 +63,29 @@ export interface UpdateRecordResult {
   updated_at: Date;
   changed: boolean;
 }
+
+/** Input de `search` (docs/mcp-contract.md). */
+export interface SearchInput {
+  query: string;
+  capa?: "records" | "raw" | "all";
+  tipos?: string[];
+  estados?: string[];
+  limite?: number;
+}
+
+export interface SearchResult {
+  hits: SearchHit[];
+}
+
+/** Input de `read`. */
+export interface ReadInput {
+  destino: "profile" | "track";
+  id?: string;
+}
+
+export type ReadResult =
+  | ({ destino: "profile" } & ProfileView)
+  | ({ destino: "track" } & TrackDetail);
 
 /** Identidad por defecto del contrato MCP. */
 const ANONYMOUS = "anonymous";
@@ -238,6 +268,182 @@ export class MemoryService {
         changed: true,
       };
     });
+  }
+
+  // --- H4: lecturas (docs/mcp-contract.md §Lectura) ---
+
+  /**
+   * `search`: híbrido pgvector + FTS con fusión RRF (k=60, D5).
+   * `debunked` excluido salvo filtro explícito; hit `disputed` trae la
+   * otra cara en `relaciones` (D9).
+   */
+  async search(input: SearchInput): Promise<SearchResult> {
+    return this.guard(async () => {
+      if (!input.query || !input.query.trim()) {
+        throw new ToolError("validation", "query vacía");
+      }
+      const capa = input.capa ?? "records";
+      if (!["records", "raw", "all"].includes(capa)) {
+        throw new ToolError(
+          "validation",
+          `capa inválida: ${capa}. Válidas: records, raw, all`,
+        );
+      }
+      const tipos = input.tipos ?? [];
+      for (const t of tipos) {
+        if (!RECORD_TYPES.includes(t as RecordType)) {
+          throw new ToolError(
+            "validation",
+            `tipo inválido: ${t}. Válidos: ${RECORD_TYPES.join(", ")}`,
+          );
+        }
+      }
+      const estados = input.estados ?? [];
+      for (const e of estados) {
+        if (!RECORD_STATES.includes(e as RecordState)) {
+          throw new ToolError(
+            "validation",
+            `estado inválido: ${e}. Válidos: ${RECORD_STATES.join(", ")}`,
+          );
+        }
+      }
+      const limite = input.limite ?? 10;
+      if (
+        !Number.isInteger(limite) ||
+        limite < 1 ||
+        limite > 50
+      ) {
+        throw new ToolError(
+          "validation",
+          `limite inválido: ${limite}. Debe ser entero entre 1 y 50`,
+        );
+      }
+
+      await this.assertEmbedding();
+      const [vec] = await this.provider.embed([input.query]);
+      const params = {
+        query: input.query,
+        embedding: vec,
+        tipos: tipos.length > 0 ? (tipos as RecordType[]) : undefined,
+        // Default: todos menos debunked (el repo lo aplica si no hay filtro).
+        estados: estados.length > 0 ? (estados as RecordState[]) : undefined,
+        limite,
+      };
+
+      const hits: SearchHit[] = [];
+      if (capa !== "raw") {
+        const rows = await this.repo.searchRecords(params);
+        for (const r of rows) {
+          const hit: SearchHit = {
+            id: r.id,
+            capa: "records",
+            tipo: r.type,
+            estado: r.state,
+            score: r.score,
+            texto: r.text,
+            keywords: r.keywords,
+            provenance: await this.repo.getProvenance(r.id),
+            relaciones: [],
+          };
+          // D9: un hit disputed muestra el gap, no se elige un bando.
+          if (r.state === "disputed") {
+            hit.relaciones = await this.repo.getRelations(r.id);
+          }
+          hits.push(hit);
+        }
+      }
+      if (capa !== "records") {
+        const rows = await this.repo.searchRaw(params);
+        for (const r of rows) {
+          hits.push({
+            id: r.id,
+            capa: "raw",
+            tipo: null,
+            estado: null,
+            score: r.score,
+            texto: r.text,
+            keywords: [],
+            provenance: [],
+            relaciones: [],
+          });
+        }
+      }
+      hits.sort((a, b) => b.score - a.score);
+      return { hits: hits.slice(0, limite) };
+    });
+  }
+
+  /** `get`: record completo con provenance descendente (NapMem). */
+  async get(id: string): Promise<RecordDetail> {
+    return this.guard(async () => {
+      const record = await this.repo.getRecord(id);
+      if (!record) {
+        throw new ToolError("not_found", `record ${id} inexistente`);
+      }
+      const [
+        evidencia,
+        relaciones,
+        historialEstados,
+        feedbackResumen,
+      ] = await Promise.all([
+        this.repo.getEvidence(id),
+        this.repo.getRelations(id),
+        this.repo.getStateHistory(id),
+        this.repo.getFeedbackSummary(id),
+      ]);
+      return {
+        id: record.id,
+        tipo: record.type,
+        estado: record.state,
+        texto: record.text,
+        keywords: record.keywords,
+        creadoPor: record.createdBy,
+        creadoEn: record.createdAt,
+        actualizadoEn: record.updatedAt,
+        evidencia,
+        relaciones,
+        historialEstados,
+        feedbackResumen,
+      };
+    });
+  }
+
+  /** `read`: capa narrativa alta (track o profile). */
+  async read(input: ReadInput): Promise<ReadResult> {
+    return this.guard(async () => {
+      if (input.destino === "profile") {
+        const profile = await this.repo.getProfile();
+        if (!profile) {
+          throw new ToolError(
+            "not_found",
+            "profile aún no existe (se crea con la primera corrida del curador)",
+          );
+        }
+        return { destino: "profile" as const, ...profile };
+      }
+      if (input.destino === "track") {
+        if (!input.id) {
+          throw new ToolError(
+            "validation",
+            "read destino=track requiere id del track",
+          );
+        }
+        const track = await this.repo.getTrack(input.id);
+        if (!track) {
+          throw new ToolError("not_found", `track ${input.id} inexistente`);
+        }
+        return { destino: "track" as const, ...track };
+      }
+      throw new ToolError(
+        "validation",
+        `destino inválido: ${String(input.destino)}. Válidos: profile, track`,
+      );
+    });
+  }
+
+  /** `list_tracks`: navegación de la capa 3. */
+  async listTracks(): Promise<{ tracks: TrackSummary[] }> {
+    return this.guard(async () => ({ tracks: await this.repo.listTracks() }));
   }
 
   /**
