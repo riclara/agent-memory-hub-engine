@@ -1,3 +1,6 @@
+// 3f: test de INTEGRACIÓN — usa el modelo real y cache compartido en
+// /tmp (la primera corrida descarga; requiere red). Para correr solo
+// los herméticos: `npm run test:hermetic`.
 import { describe, it, expect, beforeAll } from "vitest";
 import { readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";

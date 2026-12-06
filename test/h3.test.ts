@@ -1,3 +1,6 @@
+// 3f: test de INTEGRACIÓN — usa el modelo real y cache compartido en
+// /tmp (la primera corrida descarga; requiere red). Los tests
+// herméticos de las escrituras están en review-fixes.test.ts (fake).
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";

@@ -261,9 +261,22 @@ export class MemoryService {
       );
     }
     const meta = await this.repo.getIndexMeta();
+    if (!meta) {
+      // Residual A1: hay datos vectorizados sin sello de índice; sellar
+      // ahora mezclaría vectores de modelos distintos.
+      const n = await this.repo.countIndexedRows();
+      if (n > 0) {
+        throw new ToolError(
+          "embedding_mismatch",
+          `Hay ${n} filas vectorizadas sin sello de índice (index_meta ` +
+            "vacío). Reindexación explícita requerida antes de escribir (D4/A1).",
+        );
+      }
+      return; // DB vacía: la primera escritura sellará el índice.
+    }
     if (
-      meta &&
-      (meta.modelId !== this.provider.modelId || meta.dim !== this.provider.dim)
+      meta.modelId !== this.provider.modelId ||
+      meta.dim !== this.provider.dim
     ) {
       throw new ToolError(
         "embedding_mismatch",

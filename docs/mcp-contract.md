@@ -112,7 +112,6 @@ diffs (auditar ediciones de texto = fase 2).
 ```json
 { "id": "uuid", "updated_at": "timestamptz", "changed": true }
 ```
-```
 
 ### `set_state`
 Cambia el estado epistémico con justificación obligatoria.

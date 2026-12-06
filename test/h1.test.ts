@@ -45,6 +45,7 @@ describe("H1: store + migraciones", () => {
       "track_evidence",
       "profile",
       "profile_history",
+      "index_meta", // 3h: identidad del índice (A1)
     ]) {
       expect(names, `tabla ${expected}`).toContain(expected);
     }

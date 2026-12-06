@@ -27,6 +27,8 @@ export interface MemoryRepository {
   ): Promise<DuplicateCandidate[]>;
   getIndexMeta(): Promise<IndexMeta | null>;
   setIndexMeta(modelId: string, dim: number): Promise<void>;
+  /** Hay filas vectorizadas (records o raw) sin sello de índice. */
+  countIndexedRows(): Promise<number>;
   getConfigValue<T>(key: string): Promise<T | null>;
   insertStateChange(row: InsertStateChangeRow): Promise<void>;
   transaction<T>(fn: (tx: MemoryRepository) => Promise<T>): Promise<T>;
@@ -228,6 +230,13 @@ export class PgMemoryRepository implements MemoryRepository {
              updated_at = now()`,
       [modelId, dim],
     );
+  }
+
+  async countIndexedRows(): Promise<number> {
+    const res = await this.exec.query<{ n: number }>(
+      `SELECT (SELECT count(*) FROM records) + (SELECT count(*) FROM raw_entries) AS n`,
+    );
+    return Number(res.rows[0].n);
   }
 
   async getConfigValue<T>(key: string): Promise<T | null> {

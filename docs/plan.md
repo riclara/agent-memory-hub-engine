@@ -172,6 +172,31 @@ Hallazgos de la review externa (A1–A6, M1–M11). Estado:
 
 ---
 
+## Re-review H1–H3 — fixes aplicados (segunda pasada)
+
+- **A1 residual (P0)**: datos vectorizados SIN `index_meta` (DB previa a
+  la 002 o importados por SQL) ya no pasan: `validateConfig` y
+  `assertEmbedding` fallan loud ("sin sello de índice"); DB vacía no
+  falla (la primera escritura sella). Tests legacy agregados.
+- **Build idempotente (P1)**: `build` hace `rm -rf dist` primero; sin
+  anidación `migrations/migrations` ni `.js` huérfanos de la refactor
+  (`records.js`, `writes.js`) en el tarball.
+- **3a**: fence de más corregido en `mcp-contract.md` (`update_record`).
+- **3b**: `doctor` abre con `migrate: false`, detecta pendientes ANTES
+  de aplicarlas y luego aplica (data dir nuevo incluido).
+- **3c**: `fileURLToPath` en vez de `URL.pathname` (rutas con espacios/UTF-8).
+- **3d**: `runValidateJob` usa `crypto.randomUUID()` (convención del
+  schema) y marca el job `failed` si `validateConfig` lanza.
+- **3e**: `start` falla loud si el `model_id` del provider es
+  desconocido (error de config); solo un fallo de descarga (red) es
+  aviso no bloqueante.
+- **3f**: `test/h2` y `test/h3` etiquetados como integración (modelo
+  real); `npm run test:hermetic` corre solo los herméticos (fake).
+- **3g**: `vitest.config.ts` con `testTimeout: 30 s`, `hookTimeout: 120 s`.
+- **3h**: `index_meta` incluido en el test de schema de H1.
+
+---
+
 ## Estado
 
 | Hito | Estado |

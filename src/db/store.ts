@@ -88,6 +88,11 @@ async function releaseLock(dataDir: string): Promise<void> {
   }
 }
 
+export interface StoreOptions {
+  /** Si false, no aplica migraciones al abrir (modo diagnóstico). */
+  migrate?: boolean;
+}
+
 export interface Store {
   pg: PGlite;
   dataDir: string;
@@ -98,12 +103,17 @@ export interface Store {
  * Abre (o crea) el data dir de PGlite con pgvector, adquiere el lock de
  * dueño único y aplica migraciones pendientes.
  */
-export async function openStore(dataDir: string): Promise<Store> {
+export async function openStore(
+  dataDir: string,
+  options: StoreOptions = {},
+): Promise<Store> {
   await acquireLockSafe(dataDir);
   let pg: PGlite | undefined;
   try {
     pg = await PGlite.create({ dataDir, extensions: { vector } });
-    await migrate(pg);
+    if (options.migrate !== false) {
+      await migrate(pg);
+    }
   } catch (err) {
     await pg?.close().catch(() => {});
     await releaseLock(dataDir);

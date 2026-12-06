@@ -17,10 +17,11 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc && cp -r src/db/migrations dist/db/migrations",
+    "build": "rm -rf dist && tsc && cp -r src/db/migrations dist/db/migrations",
     "prepublishOnly": "npm run build",
     "dev": "tsx src/cli.ts",
     "test": "vitest run",
+    "test:hermetic": "vitest run --exclude 'test/h2.test.ts' --exclude 'test/h3.test.ts'",
     "test:watch": "vitest",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json"

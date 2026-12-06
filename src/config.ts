@@ -119,6 +119,20 @@ export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
           `${String(embedding.dim)}). Reindexación explícita requerida (D4).`,
       );
     }
+  } else {
+    // Residual A1: datos vectorizados SIN sello de índice (DB anterior a
+    // la migración 002 o importados por SQL). Sellarlo con el modelo
+    // actual mezclaría vectores de modelos distintos → fail loud.
+    const rows = await pg.query<{ n: number }>(
+      `SELECT (SELECT count(*) FROM records) + (SELECT count(*) FROM raw_entries) AS n`,
+    );
+    if (Number(rows.rows[0].n) > 0) {
+      errors.push(
+        `Hay ${rows.rows[0].n} filas vectorizadas sin sello de índice ` +
+          "(index_meta vacío). Reindexación explícita requerida antes de " +
+          "escribir (D4/A1).",
+      );
+    }
   }
 
   // La dimensión real de la data debe coincidir (cubre datos insertados

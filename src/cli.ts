@@ -3,6 +3,7 @@ import { Command } from "commander";
 import os from "node:os";
 import path from "node:path";
 import { existsSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { openStore, StoreLockedError } from "./db/store.js";
 import {
   ensureDefaults,
@@ -27,19 +28,29 @@ interface EmbeddingConfig {
 async function runValidateJob(
   store: Awaited<ReturnType<typeof openStore>>,
 ): Promise<{ ok: boolean; errors: string[] }> {
-  const job = await store.pg.query<{ id: string }>(
-    `INSERT INTO jobs (id, kind, status, started_at)
-     VALUES (gen_random_uuid(), 'validate', 'running', now())
-     RETURNING id`,
-  );
-  const jobId = job.rows[0].id;
-  const result = await validateConfig(store.pg);
+  const jobId = crypto.randomUUID();
   await store.pg.query(
-    `UPDATE jobs SET status = $2, finished_at = now(), error = $3
-     WHERE id = $1`,
-    [jobId, result.ok ? "done" : "failed", result.ok ? null : result.errors.join("; ")],
+    `INSERT INTO jobs (id, kind, status, started_at)
+     VALUES ($1, 'validate', 'running', now())`,
+    [jobId],
   );
-  return result;
+  try {
+    const result = await validateConfig(store.pg);
+    await store.pg.query(
+      `UPDATE jobs SET status = $2, finished_at = now(), error = $3
+       WHERE id = $1`,
+      [jobId, result.ok ? "done" : "failed", result.ok ? null : result.errors.join("; ")],
+    );
+    return result;
+  } catch (err) {
+    // 3d: si validateConfig lanza, el job no queda colgado en running.
+    await store.pg.query(
+      `UPDATE jobs SET status = 'failed', finished_at = now(), error = $2
+       WHERE id = $1`,
+      [jobId, String(err)],
+    );
+    return { ok: false, errors: [String(err)] };
+  }
 }
 
 const program = new Command();
@@ -96,13 +107,20 @@ program
       process.exit(1);
     }
     // Precalentar el provider para que la primera query no pague la carga
-    // en frío (M8).
+    // en frío (M8). 3e: un model_id desconocido es un error de config →
+    // fail loud; un fallo de descarga (red) es no bloqueante.
     try {
       const embedding = (await getConfig(store.pg, "embedding")) as EmbeddingConfig;
       const provider = createEmbeddingProvider(embedding, opts.dataDir);
       await provider.embed(["warmup"]);
-    } catch {
-      // No bloqueante: se reintenta en el primer embed.
+    } catch (err) {
+      const msg = String(err);
+      if (/desconocido/i.test(msg)) {
+        console.error(`✗ Provider de embeddings inválido: ${msg}`);
+        await store.close();
+        process.exit(1);
+      }
+      console.warn(`Aviso: precalentamiento omitido (${msg}).`);
     }
     console.log(`Hub listo en ${opts.dataDir} (esqueleto H1; MCP HTTP y UI llegan en H7/H8)`);
     console.log("Ctrl-C para salir.");
@@ -123,7 +141,9 @@ program
   .action(async (opts) => {
     let store;
     try {
-      store = await openStore(opts.dataDir);
+      // 3b: abrir SIN migrar para poder detectar migraciones pendientes
+      // antes de aplicarlas.
+      store = await openStore(opts.dataDir, { migrate: false });
     } catch (err) {
       if (err instanceof StoreLockedError) {
         console.error(`✗ ${err.message}`);
@@ -133,6 +153,35 @@ program
       process.exit(1);
     }
     try {
+      const { migrate } = await import("./db/store.js");
+
+      // 3b: detectar migraciones pendientes ANTES de aplicarlas. Si el
+      // schema ni siquiera existe (data dir recién creado), todo está
+      // pendiente.
+      const migDir = path.join(
+        path.dirname(fileURLToPath(import.meta.url)),
+        "db",
+        "migrations",
+      );
+      const disponibles = existsSync(migDir)
+        ? readdirSync(migDir).filter((f) => f.endsWith(".sql")).sort()
+        : [];
+      const tieneTabla = await store.pg.query<{ t: string | null }>(
+        "SELECT to_regclass('public.schema_migrations') AS t",
+      );
+      const aplicadas = tieneTabla.rows[0].t
+        ? await store.pg.query<{ name: string }>(
+            "SELECT name FROM schema_migrations",
+          )
+        : { rows: [] as { name: string }[] };
+      const pendientes = disponibles.filter(
+        (f) => !aplicadas.rows.some((r) => r.name === f),
+      );
+      if (pendientes.length > 0) {
+        console.log(`· Aplicando migraciones pendientes: ${pendientes.join(", ")}`);
+        await migrate(store.pg);
+      }
+
       const tables = await store.pg.query<{ tablename: string }>(
         `SELECT tablename FROM pg_tables
          WHERE schemaname = 'public' ORDER BY tablename`,
@@ -160,29 +209,9 @@ program
         process.exitCode = 1;
       }
 
-      // Migraciones pendientes (archivos disponibles vs schema_migrations).
-      const migDir = path.join(
-        path.dirname(new URL(import.meta.url).pathname),
-        "db",
-        "migrations",
-      );
-      const disponibles = existsSync(migDir)
-        ? readdirSync(migDir).filter((f) => f.endsWith(".sql")).sort()
-        : [];
-      const aplicadas = await store.pg.query<{ name: string }>(
-        "SELECT name FROM schema_migrations",
-      );
-      const pendientes = disponibles.filter(
-        (f) => !aplicadas.rows.some((r) => r.name === f),
-      );
-      if (pendientes.length > 0) {
-        console.error(
-          `✗ Migraciones pendientes: ${pendientes.join(", ")} (se aplican al reabrir el hub)`,
-        );
-        process.exitCode = 1;
-      } else {
-        console.log("✓ Migraciones al día");
-      }
+      // 3c: fileURLToPath en vez de URL.pathname (espacios/UTF-8 en ruta).
+      // (El chequeo de pendientes se hizo arriba, antes de migrar.)
+      console.log("✓ Migraciones al día");
 
       // Jobs: failed y queued/running atorados.
       const jobs = await store.pg.query<{

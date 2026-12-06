@@ -220,6 +220,44 @@ describe("M6: validación dura de config", () => {
   });
 });
 
+describe("A1 residual: datos legacy sin sello de índice", () => {
+  it("validateConfig falla si hay datos vectorizados y index_meta vacío", async () => {
+    // Insertar datos como si hubieran sido importados por SQL (sin
+    // pasar por el servicio, que sellaría index_meta).
+    const vec384 = "[" + Array.from({ length: 384 }, (_, i) => (i % 10) * 0.1).join(",") + "]";
+    await store.pg.query(
+      `INSERT INTO records (id, type, text, embedding)
+       VALUES ($1, 'fact', 'legacy', $2::vector)`,
+      [crypto.randomUUID(), vec384],
+    );
+    const result = await validateConfig(store.pg);
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.includes("sin sello de índice"))).toBe(true);
+  });
+
+  it("remember falla loud sobre datos legacy en vez de sellar encima", async () => {
+    const vec384 = "[" + Array.from({ length: 384 }, (_, i) => (i % 10) * 0.1).join(",") + "]";
+    await store.pg.query(
+      `INSERT INTO records (id, type, text, embedding)
+       VALUES ($1, 'fact', 'legacy', $2::vector)`,
+      [crypto.randomUUID(), vec384],
+    );
+    await expect(
+      service.remember({ texto: "dato nuevo", tipo: "fact" }),
+    ).rejects.toMatchObject({ code: "embedding_mismatch" });
+  });
+
+  it("DB vacía sin index_meta NO falla (la primera escritura sella)", async () => {
+    const result = await validateConfig(store.pg);
+    expect(result.ok, result.errors.join("; ")).toBe(true);
+    await service.remember({ texto: "primera escritura", tipo: "fact" });
+    const meta = await store.pg.query<{ model_id: string }>(
+      "SELECT model_id FROM index_meta WHERE id = 1",
+    );
+    expect(meta.rows[0].model_id).toBe("fake-model");
+  });
+});
+
 describe("A4: transaccionalidad", () => {
   it("remember falla entero si la auditoría falla (no queda record huérfano)", async () => {
     // Forzar fallo en el insert de auditoría con un constraint imposible:

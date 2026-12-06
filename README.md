@@ -41,7 +41,11 @@ Requiere Node >= 22 (probado en la LTS vigente).
 npm install
 npm run dev -- init --data-dir .data   # inicializar en dev
 npm run dev -- start --data-dir .data
-npm test                               # suite de tests
+npm test                               # suite completa (h2/h3 usan el
+                                       # modelo real; primera corrida
+                                       # descarga el modelo)
+npm run test:hermetic                  # solo tests sin red ni modelo
+                                       # (fake embeddings)
 npm run typecheck                      # tsc src + test
 npm run lint                           # eslint
 ```
