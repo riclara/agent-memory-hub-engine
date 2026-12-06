@@ -1,0 +1,264 @@
+# Schema SQL — Agent Memory Hub (borrador para revisión)
+
+> Materialización de `diseno.md`. Convenciones:
+> - IDs `uuid` generados en la app (no `gen_random_uuid()` para permitir
+>   inserciones offline/replays).
+> - Todo timestamp en `timestamptz`, UTC.
+> - Nada se borra físicamente: no hay `DELETE` en el flujo normal; `debunked`
+>   conserva el registro (D9).
+> - FTS con configuración `simple` (contenido mixto es/en; el stemming
+>   de `spanish`/`english` separados complica el índice único).
+
+## 1. Enums
+
+```sql
+CREATE TYPE record_type AS ENUM
+  ('fact', 'event', 'instruction', 'preference', 'decision', 'link');
+
+CREATE TYPE record_state AS ENUM
+  ('learning', 'backed', 'verified', 'disputed', 'debunked');
+
+CREATE TYPE job_kind AS ENUM ('curate', 'reindex', 'validate');
+CREATE TYPE job_status AS ENUM ('queued', 'running', 'done', 'failed');
+
+CREATE TYPE feedback_verdict AS ENUM ('useful', 'contradicts');
+
+CREATE TYPE relation_kind AS ENUM
+  ('supports', 'contradicts', 'supersedes', 'merged_into');
+```
+
+## 2. `config` — capa de configuración (D4, D6)
+
+```sql
+CREATE TABLE config (
+  key        text PRIMARY KEY,
+  value      jsonb NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+```
+
+Claves previstas (validadas al arrancar):
+
+| key | contenido |
+|---|---|
+| `embedding` | `{"model_id": "paraphrase-multilingual-MiniLM-L12-v2", "dim": 384}` |
+| `curator` | `{"url": "...", "model": "qwen-35b \| deepseek-flash-4.1"}` |
+| `schedule` | `{"cron": "0 3 * * *", "enabled": true}` |
+
+**Regla D4**: al arrancar, `embedding.model_id` + `dim` deben matchear
+con lo vectorizado en `records`/`raw_entries`; si no, fail loud.
+
+## 3. `jobs` — cola del curador (D6)
+
+```sql
+CREATE TABLE jobs (
+  id          uuid PRIMARY KEY,
+  kind        job_kind NOT NULL,
+  status      job_status NOT NULL DEFAULT 'queued',
+  payload     jsonb NOT NULL DEFAULT '{}',
+  attempts    int NOT NULL DEFAULT 0,
+  scheduled_at timestamptz NOT NULL DEFAULT now(),
+  started_at  timestamptz,
+  finished_at timestamptz,
+  error       text
+);
+CREATE INDEX jobs_pending_idx ON jobs (scheduled_at)
+  WHERE status = 'queued';
+```
+
+Idempotencia: un job `curate` procesa hasta un watermark de
+`raw_entries.id` guardado en `payload`; reintentos no re-procesan.
+
+## 4. Capa 1 — `raw_entries` (append-only, D7)
+
+```sql
+CREATE TABLE raw_entries (
+  id         uuid PRIMARY KEY,
+  agent_id   text,                      -- quién capturó (claude, pi, ...)
+  session_id text,
+  source     text,                      -- 'capture' | 'session' | 'manual'
+  text       text NOT NULL,
+  embedding  vector(384) NOT NULL,
+  tsv        tsvector GENERATED ALWAYS AS (to_tsvector('simple', text)) STORED,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX raw_vec_idx  ON raw_entries USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX raw_tsv_idx  ON raw_entries USING gin (tsv);
+```
+
+## 5. Capa 2 — `records` (D7, D8, D9)
+
+```sql
+CREATE TABLE records (
+  id         uuid PRIMARY KEY,
+  type       record_type NOT NULL,
+  state      record_state NOT NULL DEFAULT 'learning',
+  text       text NOT NULL,
+  keywords   text[] NOT NULL DEFAULT '{}',
+  embedding  vector(384) NOT NULL,
+  tsv        tsvector GENERATED ALWAYS AS (
+               to_tsvector('simple', text || ' ' || array_to_string(keywords, ' '))
+             ) STORED,
+  created_by text,                      -- agente/humano que lo escribió
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX rec_vec_idx ON records USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX rec_tsv_idx ON records USING gin (tsv);
+CREATE INDEX rec_state_idx ON records (state) WHERE state <> 'debunked';
+```
+
+Notas:
+- El search default excluye `debunked` (filtro de aplicación + índice
+  parcial).
+- `disputed` se resuelve vía `record_relations` (below), no con un flag:
+  las dos caras siguen siendo records independientes enlazados
+  `contradicts`.
+
+## 6. Provenance — grafo de relaciones (NapMem + Hex KE)
+
+```sql
+-- record <-> evidencia raw (many-to-many, preservada en update/merge)
+CREATE TABLE record_sources (
+  record_id  uuid NOT NULL REFERENCES records(id),
+  raw_id     uuid NOT NULL REFERENCES raw_entries(id),
+  PRIMARY KEY (record_id, raw_id)
+);
+
+-- relaciones entre records: supports / contradicts / supersedes /
+-- merged_into. Las relaciones track->record viven en track_evidence
+-- (sección 9), para evitar from/to polymorphic.
+CREATE TABLE record_relations (
+  id         uuid PRIMARY KEY,
+  from_id    uuid NOT NULL REFERENCES records(id),
+  to_id      uuid NOT NULL REFERENCES records(id),
+  kind       relation_kind NOT NULL,
+  note       text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX rel_to_idx ON record_relations (to_id, kind);
+CREATE INDEX rel_from_idx ON record_relations (from_id, kind);
+```
+
+`get(id)` arma la provenance descendente: record → `record_sources` →
+raw, y relations `supports`/`contradicts`/`supersedes` para el contexto
+epistémico (qué lo respalda, qué lo disputa, qué lo reemplaza).
+
+## 7. Historial de estados — auditoría (D9)
+
+```sql
+CREATE TABLE record_state_changes (
+  id         uuid PRIMARY KEY,
+  record_id  uuid NOT NULL REFERENCES records(id),
+  from_state record_state,
+  to_state   record_state NOT NULL,
+  actor      text NOT NULL,             -- 'curator' | agent_id | 'human:...'
+  justification text,                   -- obligatorio en set_state/feedback
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX rsc_record_idx ON record_state_changes (record_id, created_at);
+```
+
+Toda transición (curador, `set_state`, `feedback`) escribe acá. El
+estado actual vive en `records.state`; esto es el histórico inmutable.
+
+## 8. Feedback (D10, bucle de confianza)
+
+```sql
+CREATE TABLE feedback (
+  id         uuid PRIMARY KEY,
+  record_id  uuid NOT NULL REFERENCES records(id),
+  verdict    feedback_verdict NOT NULL,
+  note       text,
+  agent_id   text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX fb_record_idx ON feedback (record_id, created_at);
+```
+
+Efecto: `useful` cuenta corroboraciones (curador puede promover a
+`backed`/`verified` con umbral, p.ej. 2 feedbacks distintos);
+`contradicts` genera relation `contradicts` + transición a `disputed`.
+
+## 9. Capa 3 — `topic_tracks` (D7)
+
+```sql
+CREATE TABLE topic_tracks (
+  id         uuid PRIMARY KEY,
+  title      text NOT NULL,
+  summary    text NOT NULL,
+  narrative  text NOT NULL,
+  embedding  vector(384),               -- nullable: se vectoriza en fase 2
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+-- máximo ~20 tracks: enforce en aplicación (conteo al crear)
+```
+
+Evidencia track→record en tabla aparte (FKs limpias, sin polymorphic
+from/to):
+
+```sql
+CREATE TABLE track_evidence (
+  track_id uuid NOT NULL REFERENCES topic_tracks(id),
+  record_id uuid NOT NULL REFERENCES records(id),
+  PRIMARY KEY (track_id, record_id)
+);
+```
+
+## 10. Capa 4 — `profile` (D7)
+
+```sql
+CREATE TABLE profile (
+  id         int PRIMARY KEY DEFAULT 1 CHECK (id = 1),  -- singleton
+  content    text NOT NULL,
+  version    int NOT NULL DEFAULT 1,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE profile_history (
+  id         uuid PRIMARY KEY,
+  profile_id int NOT NULL REFERENCES profile(id),
+  content    text NOT NULL,
+  version    int NOT NULL,
+  valid      boolean NOT NULL,          -- false si falló validación
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+```
+
+Restore si la validación falla (D7): la corrida del curador escribe una
+nueva versión; si no valida, se marca `valid=false` y queda la anterior.
+
+## 11. Búsqueda híbrida (D5) — forma de la query
+
+RRF en SQL (k=60, como NapMem):
+
+```sql
+WITH vec AS (
+  SELECT id, row_number() OVER (ORDER BY embedding <=> $1) AS r
+  FROM records
+  WHERE state <> 'debunked' /* + filtros tipos/estados */
+  LIMIT 50
+),
+kw AS (
+  SELECT id, row_number() OVER (ORDER BY tsv_rank DESC) AS r
+  FROM records_ts_rank($1)  -- ts_rank sobre tsv
+  WHERE state <> 'debunked'
+  LIMIT 50
+)
+SELECT r.id, sum(1.0 / (60 + coalesce(v.r, 999) + coalesce(k.r, 999))) AS score
+FROM vec v FULL JOIN kw k USING (id)
+GROUP BY r.id ORDER BY score DESC LIMIT $2;
+```
+
+(El `LIMIT 50` por rama es recorte de canditados; se ajusta con datos.)
+
+## Pendientes de revisión
+
+1. **HNSW vs IVFFlat** en PGlite: con datos personales (miles, no
+   millones) ambos van; HNSW es más rápido de consulta pero más lento de
+   build y consume más RAM. Propuesta: HNSW, `m=16, ef_construction=64`.
+2. **Keywords**: ¿array libre o vocabulario controlado? Propuesta: libre
+   en v1, el curador puede normalizarlas después.
+3. ¿`agent_id`/`session_id` opcionales en raw? (propuesta: opcionales,
+   permiten replay de sesión sin identidad).
