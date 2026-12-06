@@ -195,6 +195,29 @@ el resto.
      canalizar su decisión.
 - Resolución (`accepted`/`dismissed`) queda histórica; nunca se borra.
 
+### D14. Stack y distribución
+- **Lenguaje: TypeScript sobre Node LTS 22.** Determinado por las
+  dependencias del diseño: PGlite (WASM/JS), transformers.js
+  (onnxruntime), SDK MCP (TS-first, transporte Streamable HTTP),
+  Hono + markdown-it para la UI.
+- **Paquete npm `agent-memory-hub`**, binario CLI **`amh`**:
+  - `amh init` — crea data dir
+    (`~/.local/share/agent-memory-hub/` por defecto) + config, baja y
+    cachea el modelo de embeddings (~250 MB, una vez), corre la
+    validación (`job validate`).
+  - `amh start` — corre el hub (MCP HTTP + UI).
+  - `amh install-service` — genera y habilita el unit de systemd
+    (también corre como proceso normal sin systemd).
+  - `amh doctor` — diagnostica (config, modelo, providers, jobs).
+- **Instalación** (de menor a mayor compromiso):
+  1. `npx agent-memory-hub` — cero instalación, para probar.
+  2. `npm install -g agent-memory-hub` — vía recomendada.
+  3. Docker opcional (contenedor único del hub, PGlite adentro; no es
+     la gestión de Postgres que dolió en la versión anterior).
+- **Salvedad**: onnxruntime-node trae binarios nativos por plataforma
+  (optional deps de npm). Sin single-binary portable en v1; Bun
+  compile / Node SEA = fase 2, no bloqueante.
+
 ## Fuera de alcance v1
 - Sincronización multi-máquina (data dir local).
 - Edición desde la interfaz web (la interfaz es solo lectura, D11).
