@@ -82,7 +82,7 @@ CREATE TABLE raw_entries (
   tsv        tsvector GENERATED ALWAYS AS (to_tsvector('simple', text)) STORED,
   created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX raw_vec_idx  ON raw_entries USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX raw_vec_idx  ON raw_entries USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
 CREATE INDEX raw_tsv_idx  ON raw_entries USING gin (tsv);
 ```
 
@@ -103,7 +103,7 @@ CREATE TABLE records (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX rec_vec_idx ON records USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX rec_vec_idx ON records USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
 CREATE INDEX rec_tsv_idx ON records USING gin (tsv);
 CREATE INDEX rec_state_idx ON records (state) WHERE state <> 'debunked';
 ```
@@ -253,12 +253,17 @@ GROUP BY r.id ORDER BY score DESC LIMIT $2;
 
 (El `LIMIT 50` por rama es recorte de canditados; se ajusta con datos.)
 
-## Pendientes de revisión
+## Decisiones de revisión (aceptadas)
 
-1. **HNSW vs IVFFlat** en PGlite: con datos personales (miles, no
-   millones) ambos van; HNSW es más rápido de consulta pero más lento de
-   build y consume más RAM. Propuesta: HNSW, `m=16, ef_construction=64`.
-2. **Keywords**: ¿array libre o vocabulario controlado? Propuesta: libre
-   en v1, el curador puede normalizarlas después.
-3. ¿`agent_id`/`session_id` opcionales en raw? (propuesta: opcionales,
-   permiten replay de sesión sin identidad).
+1. **Índice vectorial: HNSW** (`m=16, ef_construction=64`) sobre
+   `vector_cosine_ops` en `records` y `raw_entries`. (IVFFlat descartado.)
+2. **Keywords: array libre** de texto en v1; el curador puede
+   normalizarlas después (sin vocabulario controlado inicial).
+3. **`agent_id`/`session_id` opcionales** en `raw_entries` (permiten
+   replay de sesión sin identidad).
+
+## Pendientes menores
+
+- `records_ts_rank($1)`: pseudofunción del ejemplo de la sección 11;
+  en la implementación real va la expresión `ts_rank(tsv, ...)` inline
+  o una función SQL real.
