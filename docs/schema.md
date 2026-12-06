@@ -42,7 +42,8 @@ Claves previstas (validadas al arrancar):
 | key | contenido |
 |---|---|
 | `embedding` | `{"model_id": "paraphrase-multilingual-MiniLM-L12-v2", "dim": 384}` |
-| `curator` | `{"url": "...", "model": "qwen-35b \| deepseek-flash-4.1"}` |
+| `curator` | `{"url": "...", "model": "qwen-35b \| deepseek-flash-4.1"}` — LLM generativo (D12) |
+| `decision` | `{"provider": "jev", "url": "...", "thresholds": {...}}` — decisiones tipadas (D12) |
 | `schedule` | `{"cron": "0 3 * * *", "enabled": true}` |
 
 **Regla D4**: al arrancar, `embedding.model_id` + `dim` deben matchear

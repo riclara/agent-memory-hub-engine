@@ -148,6 +148,31 @@ Síntesis: **NapMem** aporta la navegación granular con provenance;
 - El export a vault MD / disco queda para fases posteriores (la vista
   lee siempre del schema, nunca se desincroniza).
 
+### D12. Curaduría en dos niveles: decisiones (Jev) + generación (LLM local)
+Patrón "System One" (typesafe.ai/Jev) aplicado a la curaduría (D6):
+
+1. **Embeddings in-process** (gratis): proponen candidatas — pares
+   raw↔record con similitud coseno alta (posible duplicado) o records
+   que podrían contradictirse.
+2. **`DecisionProvider`** (Jev o similar): dictamina cada candidata con
+   decisiones tipadas + confianza calibrada: ¿duplica? (store/skip/merge),
+   ¿contradice? (→ `disputed`), ¿corrobora? (→ `backed`/`verified`),
+   ¿qué tipo? Confianza alta → acción autónoma; baja → `disputed` o cola
+   de revisión (encaja con D9: nunca borrar, gap visible).
+3. **`CuratorLLMProvider`** (Qwen 35B / DeepSeek Flash 4.1, local,
+   OpenAI-compatible): SOLO tareas generativas — destilar raw→record,
+   escribir topic tracks, refrescar profile.
+
+Trade-off aceptado: las decisiones de curaduría pasan por API externa
+(Jev); el texto de las memorias no sale de la máquina (embedding y LLM
+generativo son locales/in-process).
+
+Regla anti-dependencia: ambos providers detrás de interfaces
+(`DecisionProvider`, `CuratorLLMProvider`) y configurables en `config`
+(D6). Si Jev no convence, se reemplaza por una alternativa local
+(modelo chico con structured output + confianza vía logprobs) sin tocar
+el resto.
+
 ## Fuera de alcance v1
 - Sincronización multi-máquina (data dir local).
 - Edición desde la interfaz web (la interfaz es solo lectura, D11).
