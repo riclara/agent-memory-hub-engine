@@ -29,11 +29,15 @@
   "dependencies": {
     "@electric-sql/pglite": "^0.6.1",
     "@electric-sql/pglite-pgvector": "^0.1.1",
+    "@hono/node-server": "^2.1.11",
     "@huggingface/transformers": "^4.3.2",
-    "commander": "^14.0.0"
+    "commander": "^14.0.0",
+    "hono": "^4.13.23",
+    "markdown-it": "^15.0.3"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@types/markdown-it": "^14.2.0",
     "@types/node": "^24.0.0",
     "eslint": "^10.16.0",
     "tsx": "^4.19.0",

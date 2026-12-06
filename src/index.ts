@@ -19,3 +19,5 @@ export * as embeddings from "./embeddings/index.js";
 // P2-7 (review H6): el curador es API pública del paquete, igual que
 // memory y embeddings (CLI y tests importaban la ruta interna).
 export * as curator from "./curator/index.js";
+// H7: la UI MD (solo lectura) es API pública del paquete.
+export * as ui from "./ui/index.js";

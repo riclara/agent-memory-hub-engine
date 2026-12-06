@@ -72,6 +72,12 @@ export interface MemoryRepository {
   listTracks(): Promise<TrackSummary[]>;
   getTrack(id: string): Promise<TrackDetail | null>;
   getProfile(): Promise<ProfileView | null>;
+  /** H7: listado filtrado de records (UI solo lectura). */
+  listRecords(filters: ListRecordsFilters): Promise<RecordRow[]>;
+  /** H7: records que citan un raw como evidencia (provenance inversa). */
+  getRecordsCitingRaw(rawId: string): Promise<RecordRow[]>;
+  /** H7: tracks que citan un record como evidencia (track_evidence inverso). */
+  getTracksForRecord(recordId: string): Promise<TrackSummary[]>;
   // --- H5: estados, feedback y revisión ---
   updateRecordState(id: string, state: RecordState): Promise<void>;
   /** H6: cambio de tipo (acción `retype` de review_items). */
@@ -183,6 +189,20 @@ export interface SearchParams {
   tipos?: RecordType[];
   /** Filtro por estado; default: todos menos debunked. */
   estados?: RecordState[];
+  limite: number;
+}
+
+/**
+ * H7 (UI solo lectura): filtros del listado de records (`/ui/records`).
+ * A diferencia de `SearchParams`, no vectoriza: es un listado filtrado
+ * (tipo/estado/q/orden) para navegar, no búsqueda híbrida.
+ */
+export interface ListRecordsFilters {
+  tipos?: RecordType[];
+  estados?: RecordState[];
+  /** Subcadena case-insensitive sobre `text` (ILIKE). */
+  q?: string;
+  orden?: "actualizado" | "creado";
   limite: number;
 }
 
@@ -705,6 +725,84 @@ export class PgMemoryRepository implements MemoryRepository {
     };
   }
 
+  /** H7: listado filtrado de records (UI solo lectura). No vectoriza. */
+  async listRecords(filters: ListRecordsFilters): Promise<RecordRow[]> {
+    // Defensa en profundidad (igual que searchRecords): los enums se
+    // validan contra las constantes del dominio antes de interpolarse.
+    for (const e of filters.estados ?? []) {
+      if (!RECORD_STATES.includes(e)) {
+        throw new Error(`estado inválido en ListRecordsFilters: ${String(e)}`);
+      }
+    }
+    for (const t of filters.tipos ?? []) {
+      if (!RECORD_TYPES.includes(t)) {
+        throw new Error(`tipo inválido en ListRecordsFilters: ${String(t)}`);
+      }
+    }
+    const conds: string[] = [];
+    const params: unknown[] = [];
+    if (filters.estados && filters.estados.length > 0) {
+      const list = filters.estados.map((e) => `'${e}'`).join(", ");
+      conds.push(`state IN (${list})`);
+    }
+    if (filters.tipos && filters.tipos.length > 0) {
+      const list = filters.tipos.map((t) => `'${t}'`).join(", ");
+      conds.push(`type IN (${list})`);
+    }
+    if (filters.q) {
+      // Subcadena case-insensitive: se escapan los comodines LIKE y el
+      // valor se bind-ea (la entrada del usuario nunca se interpola).
+      params.push(`%${escapeLike(filters.q)}%`);
+      conds.push(`text ILIKE $${params.length}`);
+    }
+    const where = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
+    const orderBy =
+      filters.orden === "creado" ? "created_at DESC" : "updated_at DESC";
+    params.push(filters.limite);
+    const res = await this.exec.query<RecordRow & Record<string, unknown>>(
+      `${RECORD_SELECT} FROM records ${where}
+       ORDER BY ${orderBy} LIMIT $${params.length}`,
+      params,
+    );
+    return res.rows.map(mapRecordRow);
+  }
+
+  /** H7: records que citan un raw como evidencia (provenance inversa). */
+  async getRecordsCitingRaw(rawId: string): Promise<RecordRow[]> {
+    const res = await this.exec.query<RecordRow & Record<string, unknown>>(
+      `${RECORD_SELECT}
+       FROM records
+       JOIN record_sources rs ON rs.record_id = records.id
+       WHERE rs.raw_id = $1
+       ORDER BY records.updated_at DESC`,
+      [rawId],
+    );
+    return res.rows.map(mapRecordRow);
+  }
+
+  /** H7: tracks que citan un record como evidencia (track_evidence inverso). */
+  async getTracksForRecord(recordId: string): Promise<TrackSummary[]> {
+    const res = await this.exec.query<{
+      id: string;
+      title: string;
+      summary: string;
+      updated_at: Date;
+    }>(
+      `SELECT tt.id, tt.title, tt.summary, tt.updated_at
+       FROM topic_tracks tt
+       JOIN track_evidence te ON te.track_id = tt.id
+       WHERE te.record_id = $1
+       ORDER BY tt.updated_at DESC`,
+      [recordId],
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      titulo: r.title,
+      resumen: r.summary,
+      actualizadoEn: r.updated_at,
+    }));
+  }
+
   // --- H5: estados, feedback y revisión ---
 
   async updateRecordState(id: string, state: RecordState): Promise<void> {
@@ -880,6 +978,11 @@ function mapReviewItem(row: ReviewItemDbRow): ReviewItemRow {
     resolvedBy: row.resolved_by,
     resolutionNote: row.resolution_note,
   };
+}
+
+/** Escapa los comodines de LIKE/ILIKE en texto de usuario (H7). */
+function escapeLike(s: string): string {
+  return s.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
 function mapRecordRow(row: Record<string, unknown>): RecordRow {

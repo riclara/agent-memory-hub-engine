@@ -303,12 +303,38 @@ atendidos en este commit (cada uno con test de regresión):
 markdown-it con `html:false`; badges de estado; sección de revisión en
 el inicio; token bearer si `server.token`.
 **Aceptación**:
-- [ ] Las 9 rutas responden 200 con datos de prueba
-- [ ] HTML escapado (no se renderiza HTML del contenido)
-- [ ] Badges de estado con los 5 colores del spec
-- [ ] Inicio muestra badge "Pendiente de revisión" con el conteo real
-- [ ] Con token configurado, `/ui` sin token redirige/pide auth
-- [ ] Funciona sin internet (CSS local, modelo cacheado)
+- [x] Las 9 rutas responden 200 con datos de prueba
+- [x] HTML escapado (no se renderiza HTML del contenido)
+- [x] Badges de estado con los 5 colores del spec
+- [x] Inicio muestra badge "Pendiente de revisión" con el conteo real
+- [x] Con token configurado, `/ui` sin token redirige/pide auth
+- [x] Funciona sin internet (CSS local, modelo cacheado)
+
+**H7 — implementación** (bounded context `src/ui/`, 23 tests
+herméticos vía `app.fetch` + smoke HTTP con `@hono/node-server`):
+- **Rutas** (`src/ui/server.ts`): las 9 de `ui-spec.md` bajo `/ui`
+  (inicio, records, record/:id, raw/:id, tracks, tracks/:id, profile,
+  search, review). Errores `ToolError` → página amigable con el status
+  del contrato (404/400/500).
+- **Render** (`src/ui/render.ts`, `src/ui/views.ts`, `src/ui/css.ts`):
+  server-rendered sin framework; markdown-it `html:false` + `esc()` en
+  todo valor dinámico; CSS único embebido (sin CDN, offline);
+  badges de estado con los 5 colores del spec (D9) + tipo neutro.
+- **Auth** (ui-spec §Auth): si `server.token`, exige header
+  `Authorization: Bearer`, cookie HttpOnly `amh_token`, o `?token=`
+  (que se recuerda en cookie al entrar); si no, 401 con página de
+  login. Sin token → libre (bind 127.0.0.1, D2).
+- **Datos**: todas las lecturas vía `MemoryService` (única vía de
+  acceso). Nuevos métodos de solo lectura (sin vectorizar):
+  `listRecords` (filtros tipo/estado/q/orden/limite), `getRaw`
+  (raw + records que lo citan) y `getTracksForRecord` (backlink de
+  track_evidence inverso), con sus queries en `MemoryRepository`.
+- **Servicio** (`src/cli.ts`): `amh start` monta la UI en
+  `config.server` (host/port/token) con `@hono/node-server`, mismo
+  proceso que el scheduler (D2). `src/index.ts` exporta `ui`.
+- **Notas**: la resolución de revisión es solo lectura en v1 (fase 2);
+  el search reutiliza la tool MCP `search` (RRF híbrido, D5) y muestra
+  las caras `disputed` juntas (D9).
 
 ## H8. Transporte MCP HTTP + empaquetado
 **Docs**: `mcp-contract.md` §Notas, `diseno.md` D2/D14.

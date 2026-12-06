@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 import { Command } from "commander";
+import { serve } from "@hono/node-server";
 import os from "node:os";
 import path from "node:path";
 import { existsSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { openStore, StoreLockedError } from "./db/store.js";
+import { MemoryService, PgMemoryRepository } from "./memory/index.js";
+import { createUiApp } from "./ui/index.js";
 import {
   ensureDefaults,
   validateConfig,
@@ -158,6 +161,34 @@ program
       }
     } catch (err) {
       console.warn(`Aviso: schedule del curador no arrancó (${String(err)}).`);
+    }
+    // H7: UI MD (solo lectura) en config.server (D2: mismo proceso que el
+    // MCP server, rutas bajo /ui). Auth bearer/cookie si server.token.
+    try {
+      const server = (await getConfig(store.pg, "server")) as {
+        host: string;
+        port: number;
+        token: string | null;
+      };
+      const service = new MemoryService(
+        PgMemoryRepository.fromStore(store.pg),
+        provider,
+        "ui",
+      );
+      const app = createUiApp(service, { token: server.token ?? null });
+      const nodeServer = serve({
+        fetch: app.fetch,
+        port: server.port,
+        hostname: server.host,
+      });
+      console.log(
+        `UI disponible en http://${server.host}:${server.port}/ui` +
+          (server.token ? " (requiere token)" : ""),
+      );
+      process.on("SIGINT", () => nodeServer.close());
+      process.on("SIGTERM", () => nodeServer.close());
+    } catch (err) {
+      console.warn(`Aviso: la UI no arrancó (${String(err)}).`);
     }
     console.log("Ctrl-C para salir.");
     const shutdown = async () => {

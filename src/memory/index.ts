@@ -44,6 +44,7 @@ export {
   type IndexMeta,
   type DuplicateCandidate,
   type SearchParams,
+  type ListRecordsFilters,
   type SearchHitRow,
 } from "./repository.js";
 export {

@@ -29,11 +29,17 @@ Docs completos en [`docs/`](docs/).
 ```sh
 npm install -g agent-memory-hub
 amh init      # crea data dir, aplica migraciones, cachea el modelo
-amh start     # arranca el hub
+amh start     # arranca el hub (UI en http://127.0.0.1:8787/ui)
 amh doctor    # diagnostica todo
 ```
 
 Requiere Node >= 22 (probado en la LTS vigente).
+
+La **interfaz web de solo lectura** (H7) se sirve en `/ui` desde el mismo
+proceso del hub (`amh start`): navegar records, raws, topic tracks,
+profile, búsqueda híbrida y la cola de revisión. Si `config.server.token`
+está definido, `/ui` lo exige (header `Authorization: Bearer`, cookie o
+`?token=`). La escritura y la resolución de revisión siguen vía MCP.
 
 ## Desarrollo
 
@@ -52,9 +58,10 @@ npm run lint                           # eslint
 
 ## Estado
 
-Fase inicial (H1–H6 + refactor de arquitectura cerrados; H7–H8 en
-curso). Ver [`docs/plan.md`](docs/plan.md) para el plan por hitos y
-[`docs/diseno.md`](docs/diseno.md) para las decisiones (D1–D14).
+Fase inicial (H1–H7 + refactor de arquitectura cerrados; H8 — transporte
+MCP HTTP + empaquetado — en curso). Ver [`docs/plan.md`](docs/plan.md)
+para el plan por hitos y [`docs/diseno.md`](docs/diseno.md) para las
+decisiones (D1–D14).
 
 ## Licencia
 

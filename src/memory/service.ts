@@ -20,7 +20,9 @@ import {
   RECORD_STATES,
   RECORD_TYPES,
   type ProfileView,
+  type RawEntryRow,
   type RecordDetail,
+  type RecordRow,
   type RecordState,
   type RecordType,
   type SearchHit,
@@ -496,6 +498,90 @@ export class MemoryService {
   /** `list_tracks`: navegación de la capa 3. */
   async listTracks(): Promise<{ tracks: TrackSummary[] }> {
     return this.guard(async () => ({ tracks: await this.repo.listTracks() }));
+  }
+
+  // --- H7: lecturas de la UI MD (solo lectura, sin vectorizar) ---
+
+  /**
+   * Listado filtrado de records (`/ui/records`). A diferencia de
+   * `search`, no vectoriza: navega por tipo/estado/q. Valida los
+   * filtros contra los enums del dominio.
+   */
+  async listRecords(input: {
+    tipos?: string[];
+    estados?: string[];
+    q?: string;
+    orden?: "actualizado" | "creado";
+    limite?: number;
+  }): Promise<RecordRow[]> {
+    return this.guard(async () => {
+      const tipos: RecordType[] = [];
+      for (const t of input.tipos ?? []) {
+        if (!RECORD_TYPES.includes(t as RecordType)) {
+          throw new ToolError(
+            "validation",
+            `tipo inválido: ${t}. Válidos: ${RECORD_TYPES.join(", ")}`,
+          );
+        }
+        tipos.push(t as RecordType);
+      }
+      const estados: RecordState[] = [];
+      for (const e of input.estados ?? []) {
+        if (!RECORD_STATES.includes(e as RecordState)) {
+          throw new ToolError(
+            "validation",
+            `estado inválido: ${e}. Válidos: ${RECORD_STATES.join(", ")}`,
+          );
+        }
+        estados.push(e as RecordState);
+      }
+      const limite = input.limite ?? 50;
+      if (!Number.isInteger(limite) || limite < 1 || limite > 200) {
+        throw new ToolError(
+          "validation",
+          `limite inválido: ${limite}. Debe ser entero entre 1 y 200`,
+        );
+      }
+      return this.repo.listRecords({
+        tipos: tipos.length > 0 ? tipos : undefined,
+        estados: estados.length > 0 ? estados : undefined,
+        q: input.q && input.q.trim() ? input.q.trim() : undefined,
+        orden: input.orden === "creado" ? "creado" : "actualizado",
+        limite,
+      });
+    });
+  }
+
+  /** Raw entry + records que la citan como evidencia (`/ui/raw/:id`). */
+  async getRaw(
+    id: string,
+  ): Promise<{ raw: RawEntryRow; citando: RecordRow[] }> {
+    return this.guard(async () => {
+      if (!isUuid(id)) {
+        throw new ToolError("validation", `id no es un uuid válido: ${id}`);
+      }
+      return this.repo.transaction(async (tx) => {
+        const raw = await tx.getRawEntry(id);
+        if (!raw) {
+          throw new ToolError("not_found", `raw entry ${id} inexistente`);
+        }
+        const citando = await tx.getRecordsCitingRaw(id);
+        return { raw, citando };
+      });
+    });
+  }
+
+  /** Tracks que citan un record como evidencia (`/ui/records/:id`). */
+  async getTracksForRecord(recordId: string): Promise<TrackSummary[]> {
+    return this.guard(async () => {
+      if (!isUuid(recordId)) {
+        throw new ToolError(
+          "validation",
+          `id no es un uuid válido: ${recordId}`,
+        );
+      }
+      return this.repo.getTracksForRecord(recordId);
+    });
   }
 
   // --- H5: delegación a los módulos aislados (states/feedback/reviews) ---
