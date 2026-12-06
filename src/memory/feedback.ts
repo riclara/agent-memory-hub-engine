@@ -6,8 +6,12 @@
 //   + transición a disputed del record fuente, todo auditado con
 //   actor='feedback'. El target NO cambia (lo reconcilia el curador).
 // - contradicts SIN target → fila + disputed + review_items
-//   (kind=contradiction) para que humano/curador enlace la otra cara
-//   (D13: nada se pierde).
+//   (kind=contradiction, deduplicado por record pendiente) para que
+//   humano/curador enlace la otra cara (D13: nada se pierde).
+//
+// Concurrencia (review H5, P0-1): record y target se leen DENTRO de la
+// transacción; la transición automática evalúa la matriz contra el
+// estado recién leído, no contra un snapshot viejo de afuera.
 import { ToolError } from "./errors.js";
 import { guard } from "./guard.js";
 import type { MemoryRepository } from "./repository.js";
@@ -16,6 +20,7 @@ import {
   isValidTransition,
   type FeedbackVerdict,
 } from "./types.js";
+import { isUuid } from "./uuid.js";
 
 export interface FeedbackInput {
   id: string;
@@ -29,31 +34,34 @@ export interface FeedbackResult {
   registrado: true;
 }
 
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export async function reportFeedback(
   repo: MemoryRepository,
   actor: string,
   input: FeedbackInput,
 ): Promise<FeedbackResult> {
   return guard(async () => {
+    if (!isUuid(input.id)) {
+      throw new ToolError("validation", `id no es un uuid válido: ${input.id}`);
+    }
     if (!FEEDBACK_VERDICTS.includes(input.veredicto as FeedbackVerdict)) {
       throw new ToolError(
         "validation",
         `veredicto inválido: ${input.veredicto}. Válidos: ${FEEDBACK_VERDICTS.join(", ")}`,
       );
     }
-    const record = await repo.getRecord(input.id);
-    if (!record) {
-      throw new ToolError("not_found", `record ${input.id} inexistente`);
+    const verdict = input.veredicto as FeedbackVerdict;
+
+    // P1-1: contradice_id solo tiene sentido con contradicts.
+    if (verdict !== "contradicts" && input.contradice_id !== undefined) {
+      throw new ToolError(
+        "validation",
+        "contradice_id solo aplica con veredicto=contradicts",
+      );
     }
 
-    const verdict = input.veredicto as FeedbackVerdict;
     let targetId: string | null = null;
-
     if (verdict === "contradicts" && input.contradice_id !== undefined) {
-      if (!UUID_RE.test(input.contradice_id)) {
+      if (!isUuid(input.contradice_id)) {
         throw new ToolError(
           "validation",
           `contradice_id no es un uuid válido: ${input.contradice_id}`,
@@ -65,20 +73,28 @@ export async function reportFeedback(
           "contradice_id no puede ser el mismo record",
         );
       }
-      const target = await repo.getRecord(input.contradice_id);
-      if (!target) {
-        throw new ToolError(
-          "not_found",
-          `record objetivo ${input.contradice_id} inexistente`,
-        );
-      }
-      targetId = target.id;
+      targetId = input.contradice_id;
     }
 
     const nota = input.nota?.trim() || null;
     const feedbackId = crypto.randomUUID();
 
     await repo.transaction(async (tx) => {
+      // Lecturas dentro de la tx (P0-1).
+      const record = await tx.getRecord(input.id);
+      if (!record) {
+        throw new ToolError("not_found", `record ${input.id} inexistente`);
+      }
+      if (targetId !== null) {
+        const target = await tx.getRecord(targetId);
+        if (!target) {
+          throw new ToolError(
+            "not_found",
+            `record objetivo ${targetId} inexistente`,
+          );
+        }
+      }
+
       await tx.insertFeedback({
         id: feedbackId,
         recordId: input.id,
@@ -103,20 +119,27 @@ export async function reportFeedback(
           });
         }
       } else {
-        // Sin target: nada se pierde (D13) — el curador/humano enlaza
-        // la otra cara desde la cola de revisión.
-        await tx.insertReviewItem({
-          id: crypto.randomUUID(),
-          kind: "contradiction",
-          recordIds: [input.id],
-          payload: {
-            resumen:
-              nota ??
-              `Feedback contradicts sin objetivo en ${input.id}: falta enlazar la otra cara`,
-            evidencia: { feedback_id: feedbackId, agent_id: actor },
-          },
-          confidence: null,
-        });
+        // Sin target: nada se pierde (D13). Dedupe (P2): si ya hay un
+        // item contradiction pendiente para este record, no se
+        // duplica — la señal repetida ya está en la fila de feedback.
+        const yaPendiente = await tx.hasPendingReviewItem(
+          input.id,
+          "contradiction",
+        );
+        if (!yaPendiente) {
+          await tx.insertReviewItem({
+            id: crypto.randomUUID(),
+            kind: "contradiction",
+            recordIds: [input.id],
+            payload: {
+              resumen:
+                nota ??
+                `Feedback contradicts sin objetivo en ${input.id}: falta enlazar la otra cara`,
+              evidencia: { feedback_id: feedbackId, agent_id: actor },
+            },
+            confidence: null,
+          });
+        }
       }
 
       // Transición automática a disputed (si la matriz lo permite y no

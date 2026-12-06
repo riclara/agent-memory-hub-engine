@@ -1,5 +1,11 @@
 // H5: `set_state` — transiciones epistémicas con matriz (D9) y
 // auditoría obligatoria. Aislado de MemoryService para no engordarlo.
+//
+// Concurrencia (review H5, P0-1): la lectura del record y TODA la
+// validación ocurren DENTRO de la transacción. PGlite serializa
+// queries, pero no el patrón read-modify-write del servicio: leyendo
+// afuera, dos transiciones concurrentes sobre el mismo record auditarían
+// ambas desde el estado viejo (auditoría inconsistente en H6/H8).
 import { ToolError } from "./errors.js";
 import { guard } from "./guard.js";
 import type { MemoryRepository } from "./repository.js";
@@ -8,6 +14,7 @@ import {
   RECORD_STATES,
   type RecordState,
 } from "./types.js";
+import { isUuid } from "./uuid.js";
 
 export interface SetStateInput {
   id: string;
@@ -23,12 +30,15 @@ export interface SetStateResult {
 
 /**
  * Reglas:
- * - record existe → `not_found`.
+ * - id con formato uuid → `validation` (si no, PG lanzaría error de
+ *   sintaxis que se mapearía a `internal`).
  * - estado destino válido → `validation`.
  * - justificación no vacía (obligatoria siempre; reactivar desde
  *   `debunked` la exige el contrato, y acá ya es universal).
- * - transición permitida por la matriz → si no, `invalid_transition`.
- * - actualizar estado + auditoría en una transacción.
+ * - record existe (leído dentro de la tx) → `not_found`.
+ * - transición permitida por la matriz, evaluada contra el estado
+ *   DENTRO de la tx → si no, `invalid_transition`.
+ * - actualizar estado + auditoría en la misma transacción.
  */
 export async function setState(
   repo: MemoryRepository,
@@ -36,9 +46,11 @@ export async function setState(
   input: SetStateInput,
 ): Promise<SetStateResult> {
   return guard(async () => {
-    const record = await repo.getRecord(input.id);
-    if (!record) {
-      throw new ToolError("not_found", `record ${input.id} inexistente`);
+    if (!isUuid(input.id)) {
+      throw new ToolError(
+        "validation",
+        `id no es un uuid válido: ${input.id}`,
+      );
     }
     if (!RECORD_STATES.includes(input.estado as RecordState)) {
       throw new ToolError(
@@ -53,13 +65,18 @@ export async function setState(
       );
     }
     const destino = input.estado as RecordState;
-    if (!isValidTransition(record.state, destino)) {
-      throw new ToolError(
-        "invalid_transition",
-        `transición ${record.state} → ${destino} no permitida por la matriz (D9)`,
-      );
-    }
-    await repo.transaction(async (tx) => {
+
+    return repo.transaction(async (tx) => {
+      const record = await tx.getRecord(input.id);
+      if (!record) {
+        throw new ToolError("not_found", `record ${input.id} inexistente`);
+      }
+      if (!isValidTransition(record.state, destino)) {
+        throw new ToolError(
+          "invalid_transition",
+          `transición ${record.state} → ${destino} no permitida por la matriz (D9)`,
+        );
+      }
       await tx.updateRecordState(input.id, destino);
       await tx.insertStateChange({
         id: crypto.randomUUID(),
@@ -69,11 +86,11 @@ export async function setState(
         actor,
         justification: input.justificacion.trim(),
       });
+      return {
+        id: input.id,
+        estado_anterior: record.state,
+        estado: destino,
+      };
     });
-    return {
-      id: input.id,
-      estado_anterior: record.state,
-      estado: destino,
-    };
   });
 }

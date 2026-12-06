@@ -79,6 +79,7 @@ export {
   type ProfileDTO,
   type TrackSummaryDTO,
 } from "./presenters.js";
+export { isUuid } from "./uuid.js";
 export {
   MemoryService,
   type CaptureInput,

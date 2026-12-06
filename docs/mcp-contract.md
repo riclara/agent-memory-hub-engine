@@ -150,21 +150,29 @@ Reporta uso real de un record (bucle de confianza, D10).
 { "id": "uuid", "registrado": true }
 ```
 
-Efectos (no bloqueantes, los consolidá el curador):
+Efectos inmediatos (síncronos y transaccionales; la consolidación
+posterior es del curador):
 - `useful` → fila en `feedback`; el curador puede promover a
   `backed`/`verified` según umbral de corroboraciones distintas.
+  `useful` con `contradice_id` → `validation` (no se descarta en
+  silencio).
 - `contradicts` **con** `contradice_id` → fila en `feedback` (con
   `target_record_id`) + relación `contradicts` (no se duplica si ya
   existe) + transición automática del record fuente a `disputed`
   (auditada, actor=`feedback`, justificación=`nota` o
   `feedback:contradicts`). El target NO cambia de estado: la
-  reconciliación la hace el curador. Todo en una transacción.
+  reconciliación la hace el curador. Todo en una transacción; el
+  estado de origen se lee DENTRO de la transacción (dos feedbacks
+  concurrentes no auditan desde un snapshot viejo).
 - `contradicts` **sin** `contradice_id` → fila en `feedback` +
   transición a `disputed` + item en `review_items` (`kind=
   "contradiction"`) para que el curador/humano enlace la otra cara
-  (D13: nada se pierde).
+  (D13: nada se pierde). Si ya existe un item `contradiction`
+  **pendiente** para el mismo record, no se duplica (dedupe).
 - Feedback repetido se permite (es señal); la relación `contradicts`
   no se duplica.
+- Ids (record, contradice_id, review item) con formato inválido →
+  `validation`, nunca `internal`.
 
 ---
 
@@ -364,6 +372,9 @@ Cierra un item de revisión (decisión del humano, canalizada por el agente).
   Documentado para que el acceptance no parezca incompleto.
 - Resolver un item ya resuelto → `validation` (no se sobrescribe una
   decisión humana sin explícitamente reabrir).
+- La resolución es **atómica**: `UPDATE ... WHERE status='pending'
+  RETURNING`; dos resoluciones concurrentes sobre el mismo item no
+  pueden ganar ambas (la segunda recibe `validation`).
 
 ---
 

@@ -146,6 +146,35 @@ automático (`contradicts` → relación + `disputed`); cola de revisión.
   `(from_id, to_id, kind)` en `record_relations`.
 - Test de H1 ya no hardcodea la cantidad de migraciones.
 
+**Fixes de la re-review H5** (commit posterior a `e8d6a03`):
+- **P0-1**: `setState` y `reportFeedback` leen record/target y
+  validan la matriz **dentro** de la transacción (PGlite serializa
+  queries pero no el read-modify-write del servicio). Tests de
+  concurrencia verifican cadena de auditoría consistente y una sola
+  transición a `disputed` con feedback concurrente.
+- **P0-2**: `resolve_review` atómico — `UPDATE ... WHERE
+  status='pending' RETURNING`; la segunda resolución concurrente
+  recibe `validation` tras discriminar inexistente vs ya resuelto.
+  Test con `Promise.allSettled`.
+- **P1-1**: `useful` + `contradice_id` → `validation` (antes se
+  ignoraba en silencio).
+- **P1-2**: helper compartido `isUuid` (`src/memory/uuid.ts`);
+  ids malformados → `validation` en set_state, feedback
+  (id+contradice_id), resolve_review y también get/read/update_record
+  (consistencia global).
+- **P2**: dedupe de review items `contradiction` pendientes por
+  record (`hasPendingReviewItem`); `review_queue` con queries
+  secuenciales; `payload.resumen` se fuerza string al serializar;
+  asserts de schema 003 en H1 (columnas + `fb_target_idx` +
+  `rel_pair_kind_uniq`); test de `presentUpdateRecord`; test de
+  matriz completa (los pares inválidos son exactamente los
+  self-pairs); orden `created_at DESC` y `limite=100` en
+  review_queue.
+- Pendiente no bloqueante: `rel_pair_kind_uniq` en 003 fallaría en
+  un upgrade con relaciones duplicadas manuales (H4 no insertaba
+  relaciones, improbable); si aparece datos importados, dedupe
+  previo en una migración 004.
+
 ## H6. Curador: pipeline + jobs + schedule
 **Docs**: `curator.md`, `diseno.md` D6/D12/D13, `schema.md` §3.
 **Entregable**: pipeline de 8 etapas con `DecisionProvider` (Jev, detrás

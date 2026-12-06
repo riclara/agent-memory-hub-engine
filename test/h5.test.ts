@@ -13,7 +13,13 @@ import {
   presentFeedback,
   presentReviewQueue,
   presentResolveReview,
+  presentUpdateRecord,
 } from "../src/memory/index.js";
+import {
+  STATE_TRANSITIONS,
+  RECORD_STATES,
+  type RecordState,
+} from "../src/memory/types.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
 
 let dataDir: string;
@@ -373,6 +379,203 @@ describe("H5: review_queue y resolve_review", () => {
     await expect(
       service.resolveReview({ id: await insertItem(), resolucion: "maybe" }),
     ).rejects.toMatchObject({ code: "validation" });
+  });
+});
+
+describe("H5: concurrencia y validación de inputs (review H5)", () => {
+  it("set_state concurrente: la matriz se evalúa contra el estado recién leído (P0-1)", async () => {
+    const id = await nuevoRecord();
+    // PGlite serializa queries; sin el fix (lectura fuera de la tx)
+    // ambas auditarían learning→X. Con el fix, la segunda ve el
+    // estado que dejó la primera.
+    const results = await Promise.allSettled([
+      service.setState({ id, estado: "backed", justificacion: "a" }),
+      service.setState({ id, estado: "verified", justificacion: "b" }),
+    ]);
+    const ok = results.filter((r) => r.status === "fulfilled");
+    expect(ok.length).toBe(2);
+
+    const hist = await store.pg.query<{
+      from_state: string | null;
+      to_state: string;
+    }>(
+      `SELECT from_state, to_state FROM record_state_changes
+       WHERE record_id = $1 AND from_state IS NOT NULL
+       ORDER BY created_at, id`,
+      [id],
+    );
+    // La cadena de auditoría es consistente: cada from_state es el
+    // to_state anterior (nunca dos desde 'learning').
+    expect(hist.rows).toHaveLength(2);
+    const froms = hist.rows.map((r) => r.from_state);
+    expect(new Set(froms).size).toBe(2); // p.ej. learning y backed
+    // El segundo desde_state debe ser el primer to_state.
+    expect(hist.rows[1].from_state).toBe(hist.rows[0].to_state);
+  });
+
+  it("feedback concurrente: una sola transición a disputed auditada (P0-1)", async () => {
+    const fuente = await nuevoRecord();
+    const t1 = await nuevoRecord("cara 1");
+    const t2 = await nuevoRecord("cara 2");
+    const results = await Promise.allSettled([
+      service.feedback({ id: fuente, veredicto: "contradicts", contradice_id: t1 }),
+      service.feedback({ id: fuente, veredicto: "contradicts", contradice_id: t2 }),
+    ]);
+    expect(results.every((r) => r.status === "fulfilled")).toBe(true);
+
+    const audit = await store.pg.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM record_state_changes
+       WHERE record_id = $1 AND to_state = 'disputed'`,
+      [fuente],
+    );
+    // Solo una transición learning→disputed: la segunda ve disputed y
+    // la matriz no permite disputed→disputed.
+    expect(Number(audit.rows[0].n)).toBe(1);
+    // Pero las dos señales de feedback y las dos relaciones quedan.
+    const fb = await store.pg.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM feedback WHERE record_id = $1",
+      [fuente],
+    );
+    expect(Number(fb.rows[0].n)).toBe(2);
+    const rel = await store.pg.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM record_relations
+       WHERE from_id = $1 AND kind = 'contradicts'`,
+      [fuente],
+    );
+    expect(Number(rel.rows[0].n)).toBe(2);
+  });
+
+  it("resolve_review concurrente: solo una resolución gana (P0-2)", async () => {
+    const itemId = crypto.randomUUID();
+    await store.pg.query(
+      `INSERT INTO review_items (id, kind, record_ids, payload)
+       VALUES ($1, 'promotion', $2, $3::jsonb)`,
+      [itemId, [], JSON.stringify({ resumen: "x" })],
+    );
+    const results = await Promise.allSettled([
+      service.resolveReview({ id: itemId, resolucion: "accepted", nota: "uno" }),
+      service.resolveReview({ id: itemId, resolucion: "dismissed", nota: "dos" }),
+    ]);
+    const ok = results.filter((r) => r.status === "fulfilled");
+    const bad = results.filter((r) => r.status === "rejected");
+    expect(ok).toHaveLength(1);
+    expect(bad).toHaveLength(1);
+    // La decisión ganadora es la única persistida.
+    const row = await store.pg.query<{
+      status: string;
+      resolution_note: string;
+    }>(`SELECT status, resolution_note FROM review_items WHERE id = $1`, [
+      itemId,
+    ]);
+    expect(row.rows[0].status).toBe(
+      (ok[0] as PromiseFulfilledResult<{ resolucion: string }>).value.resolucion,
+    );
+  });
+
+  it("useful + contradice_id → validation, no se descarta en silencio (P1-1)", async () => {
+    const id = await nuevoRecord();
+    const target = await nuevoRecord();
+    await expect(
+      service.feedback({ id, veredicto: "useful", contradice_id: target }),
+    ).rejects.toMatchObject({ code: "validation" });
+    const fb = await store.pg.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM feedback",
+    );
+    expect(Number(fb.rows[0].n)).toBe(0);
+  });
+
+  it("uuid malformado → validation en set_state/feedback/resolve_review/get/read/update_record (P1-2)", async () => {
+    await expect(
+      service.setState({ id: "abc", estado: "backed", justificacion: "x" }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      service.feedback({ id: "abc", veredicto: "useful" }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      service.resolveReview({ id: "abc", resolucion: "accepted" }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(service.get("abc")).rejects.toMatchObject({
+      code: "validation",
+    });
+    await expect(
+      service.read({ destino: "track", id: "abc" }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      service.updateRecord({ id: "abc", texto: "x" }),
+    ).rejects.toMatchObject({ code: "validation" });
+  });
+
+  it("feedback sin target repetido: un solo review item pendiente (P2 dedupe)", async () => {
+    const id = await nuevoRecord();
+    await service.feedback({ id, veredicto: "contradicts", nota: "primera" });
+    await service.feedback({ id, veredicto: "contradicts", nota: "segunda" });
+    const items = await store.pg.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM review_items
+       WHERE kind = 'contradiction' AND status = 'pending'
+         AND $1 = ANY(record_ids)`,
+      [id],
+    );
+    expect(Number(items.rows[0].n)).toBe(1);
+    // Las dos señales de feedback sí quedan.
+    const fb = await store.pg.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM feedback WHERE record_id = $1",
+      [id],
+    );
+    expect(Number(fb.rows[0].n)).toBe(2);
+  });
+
+  it("matriz completa: todos los pares inválidos son self-transitions → invalid_transition", async () => {
+    // STATE_TRANSITIONS permite todo par from≠to; los inválidos son
+    // exactamente los 5 self-pairs.
+    const id = await nuevoRecord();
+    for (const from of RECORD_STATES) {
+      // Llevar el record a `from` (todas las transiciones cross son
+      // válidas desde learning, salvo debunked→debunked que no existe).
+      if (from !== "learning") {
+        await service.setState({
+          id,
+          estado: from,
+          justificacion: "setup",
+        });
+      }
+      await expect(
+        service.setState({ id, estado: from, justificacion: "self" }),
+      ).rejects.toMatchObject({ code: "invalid_transition" });
+      // Sanity: la matriz coincide con la regla (solo self es inválido).
+      for (const to of RECORD_STATES) {
+        const esperada = from === to ? false : true;
+        expect(
+          STATE_TRANSITIONS[from as RecordState].includes(to as RecordState),
+        ).toBe(esperada);
+      }
+    }
+  });
+
+  it("review_queue: orden created_at DESC y limite=100", async () => {
+    const base = new Date("2026-01-01T00:00:00Z");
+    for (let i = 0; i < 3; i++) {
+      const when = new Date(base.getTime() + i * 60_000).toISOString();
+      await store.pg.query(
+        `INSERT INTO review_items (id, kind, record_ids, payload, created_at)
+         VALUES ($1, 'promotion', $2, $3::jsonb, $4)`,
+        [crypto.randomUUID(), [], JSON.stringify({ resumen: `item ${i}` }), when],
+      );
+    }
+    const res = await service.reviewQueue({ limite: 100 });
+    expect(res.items).toHaveLength(3);
+    // DESC: el más reciente primero.
+    const fechas = res.items.map((i) => i.creado_en);
+    expect(fechas).toEqual([...fechas].sort().reverse());
+  });
+
+  it("presentUpdateRecord: claves exactas y fecha ISO", async () => {
+    const id = await nuevoRecord();
+    const dto = presentUpdateRecord(
+      await service.updateRecord({ id, texto: "texto actualizado" }),
+    );
+    expect(Object.keys(dto).sort()).toEqual(["changed", "id", "updated_at"]);
+    expect(dto.changed).toBe(true);
+    expect(dto.updated_at).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/);
   });
 });
 

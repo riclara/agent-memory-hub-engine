@@ -66,10 +66,16 @@ export interface MemoryRepository {
   hasRelation(fromId: string, toId: string, kind: RelationKind): Promise<boolean>;
   insertFeedback(row: InsertFeedbackRow): Promise<void>;
   insertReviewItem(row: InsertReviewItemRow): Promise<void>;
+  /** true si ya hay un item pendiente de ese kind para el record. */
+  hasPendingReviewItem(recordId: string, kind: ReviewKind): Promise<boolean>;
   getReviewItem(id: string): Promise<ReviewItemRow | null>;
   listReviewItems(status: ReviewStatus, limit: number): Promise<ReviewItemRow[]>;
   countReviewItems(status: ReviewStatus): Promise<number>;
-  resolveReviewItem(row: ResolveReviewItemRow): Promise<void>;
+  /**
+   * UPDATE condicional atómico (review H5, P0-2): solo actualiza si el
+   * item sigue `pending`; devuelve si encontró fila.
+   */
+  resolveReviewItemIfPending(row: ResolveReviewItemRow): Promise<boolean>;
   transaction<T>(fn: (tx: MemoryRepository) => Promise<T>): Promise<T>;
 }
 
@@ -737,13 +743,29 @@ export class PgMemoryRepository implements MemoryRepository {
     return Number(res.rows[0].n);
   }
 
-  async resolveReviewItem(row: ResolveReviewItemRow): Promise<void> {
-    await this.exec.query(
+  async hasPendingReviewItem(
+    recordId: string,
+    kind: ReviewKind,
+  ): Promise<boolean> {
+    const res = await this.exec.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM review_items
+       WHERE kind = $1 AND status = 'pending' AND $2 = ANY(record_ids)`,
+      [kind, recordId],
+    );
+    return Number(res.rows[0].n) > 0;
+  }
+
+  async resolveReviewItemIfPending(
+    row: ResolveReviewItemRow,
+  ): Promise<boolean> {
+    const res = await this.exec.query<{ id: string }>(
       `UPDATE review_items
        SET status = $2, resolved_at = now(), resolved_by = $3, resolution_note = $4
-       WHERE id = $1`,
+       WHERE id = $1 AND status = 'pending'
+       RETURNING id`,
       [row.id, row.status, row.resolvedBy, row.note],
     );
+    return (res.rows[0]?.id ?? null) !== null;
   }
 
   async transaction<T>(fn: (tx: MemoryRepository) => Promise<T>): Promise<T> {

@@ -27,6 +27,7 @@ import {
   type TrackDetail,
   type TrackSummary,
 } from "./types.js";
+import { isUuid } from "./uuid.js";
 
 /**
  * Servicio de memoria (P2): reglas de negocio, identidad, validaciones
@@ -229,6 +230,9 @@ export class MemoryService {
    */
   async updateRecord(input: UpdateRecordInput): Promise<UpdateRecordResult> {
     return this.guard(async () => {
+      if (!isUuid(input.id)) {
+        throw new ToolError("validation", `id no es un uuid válido: ${input.id}`);
+      }
       const actual = await this.repo.getRecord(input.id);
       if (!actual) {
         throw new ToolError("not_found", `record ${input.id} inexistente`);
@@ -420,6 +424,9 @@ export class MemoryService {
    * su historial no pueden divergir por una escritura entremedio). */
   async get(id: string): Promise<RecordDetail> {
     return this.guard(async () => {
+      if (!isUuid(id)) {
+        throw new ToolError("validation", `id no es un uuid válido: ${id}`);
+      }
       return this.repo.transaction(async (tx) => {
         const record = await tx.getRecord(id);
         if (!record) {
@@ -465,6 +472,12 @@ export class MemoryService {
           throw new ToolError(
             "validation",
             "read destino=track requiere id del track",
+          );
+        }
+        if (!isUuid(input.id)) {
+          throw new ToolError(
+            "validation",
+            `id de track no es un uuid válido: ${input.id}`,
           );
         }
         const track = await this.repo.getTrack(input.id);

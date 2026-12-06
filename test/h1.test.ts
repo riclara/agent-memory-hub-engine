@@ -76,9 +76,28 @@ describe("H1: store + migraciones", () => {
       `SELECT indexname FROM pg_indexes WHERE schemaname = 'public'`,
     );
     const idx = indexes.rows.map((r) => r.indexname);
-    for (const expected of ["raw_vec_idx", "rec_vec_idx", "raw_tsv_idx", "rec_tsv_idx", "rec_state_idx"]) {
+    for (const expected of [
+      "raw_vec_idx",
+      "rec_vec_idx",
+      "raw_tsv_idx",
+      "rec_tsv_idx",
+      "rec_state_idx",
+      "fb_target_idx", // 003: feedback.target_record_id
+      "rel_pair_kind_uniq", // 003: unicidad (from,to,kind)
+    ]) {
       expect(idx, `índice ${expected}`).toContain(expected);
     }
+
+    // Columnas de la migración 003 (review H5).
+    const cols = await store.pg.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND ((table_name = 'feedback' AND column_name = 'target_record_id')
+          OR (table_name = 'review_items' AND column_name = 'resolution_note'))`,
+    );
+    const colNames = cols.rows.map((r) => r.column_name);
+    expect(colNames).toContain("target_record_id");
+    expect(colNames).toContain("resolution_note");
 
     // Migración registrada e idempotente: una fila por archivo .sql
     // (dinámico: no hardcodear la cantidad de migraciones).

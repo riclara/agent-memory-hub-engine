@@ -9,6 +9,7 @@ import {
   type ReviewItemRow,
   type ReviewStatus,
 } from "./types.js";
+import { isUuid } from "./uuid.js";
 
 export interface ReviewQueueInput {
   estado?: string;
@@ -62,11 +63,12 @@ export async function reviewQueue(
       );
     }
 
-    const [rows, pendientesTotal] = await Promise.all([
-      repo.listReviewItems(estado, limite),
-      // independientes del filtro: conteo real de pendientes.
-      repo.countReviewItems("pending"),
-    ]);
+    // Secuencial (no Promise.all): PGlite serializa sobre una sola
+    // conexión y así items/total quedan más cerca de un mismo
+    // snapshot (P2 de la review H5).
+    const rows = await repo.listReviewItems(estado, limite);
+    // independientes del filtro: conteo real de pendientes.
+    const pendientesTotal = await repo.countReviewItems("pending");
     return {
       items: rows.map((r) => toItemDTO(r)),
       pendientes_total: pendientesTotal,
@@ -75,12 +77,16 @@ export async function reviewQueue(
 }
 
 function toItemDTO(r: ReviewItemRow): ReviewQueueItemDTO {
+  // P2: el contrato exige resumen string; un payload legacy con
+  // resumen no-string se degrada a "" en vez de romper la forma.
+  const resumen =
+    typeof r.payload?.resumen === "string" ? r.payload.resumen : "";
   return {
     id: r.id,
     kind: r.kind,
     record_ids: r.recordIds,
-    confidence: r.confidence,
-    resumen: r.payload?.resumen ?? "",
+    confidence: typeof r.confidence === "number" ? r.confidence : null,
+    resumen,
     creado_en: r.createdAt.toISOString(),
   };
 }
@@ -91,32 +97,36 @@ export async function resolveReview(
   input: ResolveReviewInput,
 ): Promise<ResolveReviewResult> {
   return guard(async () => {
-    if (
-      input.resolucion !== "accepted" &&
-      input.resolucion !== "dismissed"
-    ) {
+    if (!isUuid(input.id)) {
+      throw new ToolError("validation", `id no es un uuid válido: ${input.id}`);
+    }
+    if (input.resolucion !== "accepted" && input.resolucion !== "dismissed") {
       throw new ToolError(
         "validation",
         `resolucion inválida: ${input.resolucion}. Válidas: accepted, dismissed`,
       );
     }
-    const item = await repo.getReviewItem(input.id);
-    if (!item) {
-      throw new ToolError("not_found", `review item ${input.id} inexistente`);
-    }
-    if (item.status !== "pending") {
-      // No se sobrescribe una decisión humana sin reapertura explícita.
-      throw new ToolError(
-        "validation",
-        `review item ${input.id} ya está resuelto (${item.status})`,
-      );
-    }
-    await repo.resolveReviewItem({
+
+    // Atómico (P0-2): UPDATE condicional sobre status='pending' con
+    // RETURNING. Dos resoluciones concurrentes no pueden ganar ambas:
+    // la segunda no encuentra fila pendiente y se discrimina contra
+    // una segunda lectura (inexistente vs ya resuelto).
+    const updated = await repo.resolveReviewItemIfPending({
       id: input.id,
       status: input.resolucion,
       resolvedBy: actor,
       note: input.nota?.trim() || null,
     });
+    if (!updated) {
+      const item = await repo.getReviewItem(input.id);
+      if (!item) {
+        throw new ToolError("not_found", `review item ${input.id} inexistente`);
+      }
+      throw new ToolError(
+        "validation",
+        `review item ${input.id} ya está resuelto (${item.status})`,
+      );
+    }
     return { id: input.id, resolucion: input.resolucion };
   });
 }
