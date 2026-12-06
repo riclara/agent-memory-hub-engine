@@ -1,0 +1,37 @@
+export {
+  type DecisionProvider,
+  type CuratorLLMProvider,
+  type DecisionQuestion,
+  type Decision,
+  type DuplicateAction,
+  type DistilledRecord,
+  type TrackProposal,
+  type DecisionThresholds,
+  type CuratorSummary,
+  type CuratorTask,
+  CURATOR_TASKS,
+} from "./types.js";
+export { HttpDecisionProvider, OpenAICompatibleLLM } from "./providers.js";
+export {
+  runCurator,
+  type CuratorDeps,
+  type RunCuratorOptions,
+  type RunCuratorResult,
+  MAX_TRACKS,
+  PROFILE_MAX_CHARS,
+} from "./pipeline.js";
+export { CuratorStore, type TrackRow, type RecordLiteRow } from "./store.js";
+export {
+  parseCron,
+  cronMatches,
+  startScheduler,
+  type CronExpr,
+  type Scheduler,
+  type ScheduleOptions,
+} from "./schedule.js";
+export {
+  buildCuratorDeps,
+  runCuratorTool,
+  type RunCuratorInput,
+  type RunCuratorOutput,
+} from "./service.js";

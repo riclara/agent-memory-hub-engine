@@ -367,9 +367,13 @@ Cierra un item de revisión (decisión del humano, canalizada por el agente).
 - `accepted`/`dismissed` marca el item (`resolved_at`,
   `resolved_by` = actor de la conexión, `resolution_note` = nota).
   Nunca se borra el item.
-- **Alcance H5**: solo se marca la resolución; la *ejecución* de
-  `payload.accion_sugerida` (p.ej. aplicar la promoción) es de H6.
-  Documentado para que el acceptance no parezca incompleto.
+- **Ejecución (H6)**: si la resolución es `accepted` y el item trae
+  `payload.accion_sugerida`, la acción se ejecuta **en la misma
+  transacción** que la resolución (`promotion` valida la matriz D9 y
+  audita con actor=`review:<actor>`; `link` crea relación `supports`;
+  `merge` crea `merged_into`; `retype` exige `tipo_destino`). Si la
+  acción falla, la resolución se revierte completa (el item sigue
+  `pending`).
 - Resolver un item ya resuelto → `validation` (no se sobrescribe una
   decisión humana sin explícitamente reabrir).
 - La resolución es **atómica**: `UPDATE ... WHERE status='pending'

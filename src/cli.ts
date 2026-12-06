@@ -11,6 +11,13 @@ import {
   getConfig,
 } from "./config.js";
 import { createEmbeddingProvider } from "./embeddings/index.js";
+import {
+  buildCuratorDeps,
+  runCurator,
+  startScheduler,
+  CURATOR_TASKS,
+  type CuratorTask,
+} from "./curator/index.js";
 
 const DEFAULT_DATA_DIR = path.join(
   os.homedir(),
@@ -123,6 +130,38 @@ program
       console.warn(`Aviso: precalentamiento omitido (${msg}).`);
     }
     console.log(`Hub listo en ${opts.dataDir} (esqueleto H1; MCP HTTP y UI llegan en H7/H8)`);
+    // H6: schedule del curador si está habilitado en config.
+    try {
+      const schedule = (await getConfig(store.pg, "schedule")) as {
+        cron: string;
+        enabled: boolean;
+      } | null;
+      if (schedule?.enabled) {
+        const scheduler = startScheduler({
+          cron: schedule.cron,
+          enabled: true,
+          run: async () => {
+            const embeddingCfg = (await getConfig(
+              store.pg,
+              "embedding",
+            )) as EmbeddingConfig;
+            const provider = createEmbeddingProvider(
+              embeddingCfg,
+              opts.dataDir,
+            );
+            const deps = await buildCuratorDeps(store.pg, provider);
+            const { resumen } = await runCurator(deps);
+            console.log(
+              `[amh] corrida del curador: ${JSON.stringify(resumen)}`,
+            );
+          },
+        });
+        process.on("SIGINT", () => scheduler.stop());
+        console.log(`Schedule del curador activo: ${schedule.cron}`);
+      }
+    } catch (err) {
+      console.warn(`Aviso: schedule del curador no arrancó (${String(err)}).`);
+    }
     console.log("Ctrl-C para salir.");
     const shutdown = async () => {
       await store.close();
@@ -132,6 +171,41 @@ program
     process.on("SIGTERM", shutdown);
     // Mantener el proceso vivo.
     setInterval(() => {}, 1 << 30);
+  });
+
+program
+  .command("curate")
+  .description("Dispara una corrida manual del curador (run_curator del contrato MCP)")
+  .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
+  .option(
+    "--tareas <lista>",
+    `etapas separadas por coma (${CURATOR_TASKS.join(",")})`,
+  )
+  .option("--batch-size <n>", "tamaño de lote de raws", "20")
+  .action(async (opts) => {
+    const store = await openStore(opts.dataDir);
+    try {
+      const tareas = opts.tareas
+        ? (opts.tareas
+            .split(",")
+            .map((t: string) => t.trim())
+            .filter(Boolean) as CuratorTask[])
+        : undefined;
+      const embeddingCfg = (await getConfig(
+        store.pg,
+        "embedding",
+      )) as EmbeddingConfig;
+      const provider = createEmbeddingProvider(embeddingCfg, opts.dataDir);
+      const deps = await buildCuratorDeps(store.pg, provider);
+      const { jobId, resumen } = await runCurator(deps, {
+        tareas,
+        batchSize: Number(opts.batchSize),
+      });
+      console.log(`job ${jobId}:`);
+      console.log(JSON.stringify(resumen, null, 2));
+    } finally {
+      await store.close();
+    }
   });
 
 program

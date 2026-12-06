@@ -61,6 +61,8 @@ export interface MemoryRepository {
   getProfile(): Promise<ProfileView | null>;
   // --- H5: estados, feedback y revisión ---
   updateRecordState(id: string, state: RecordState): Promise<void>;
+  /** H6: cambio de tipo (acción `retype` de review_items). */
+  updateRecordType(id: string, type: RecordType): Promise<void>;
   insertRelation(row: InsertRelationRow): Promise<void>;
   /** true si ya existe la relación (idempotencia de feedback). */
   hasRelation(fromId: string, toId: string, kind: RelationKind): Promise<boolean>;
@@ -661,6 +663,16 @@ export class PgMemoryRepository implements MemoryRepository {
     await this.exec.query(
       `UPDATE records SET state = $2, updated_at = now() WHERE id = $1`,
       [id, state],
+    );
+  }
+
+  async updateRecordType(id: string, type: RecordType): Promise<void> {
+    if (!RECORD_TYPES.includes(type)) {
+      throw new Error(`tipo inválido: ${type}`);
+    }
+    await this.exec.query(
+      `UPDATE records SET type = $2, updated_at = now() WHERE id = $1`,
+      [id, type],
     );
   }
 

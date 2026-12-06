@@ -182,12 +182,40 @@ de interface + mock para testes) y `CuratorLLMProvider` (OpenAI-compatible,
 mock para testes); tabla `jobs` con watermark; schedule cron +
 `run_curator`.
 **Aceptación**:
-- [ ] Con mocks: corrida destila raw → records con provenance obligatoria
-- [ ] Dictámenes de confianza media/baja crean `review_items` (nada se pierde)
-- [ ] Confianza alta aplica acción y audita (actor=`curator:decision`)
-- [ ] Reintentar un job `curate` fallido no re-procesa (watermark)
-- [ ] Provider caído → job `failed` con error, data consistente
-- [ ] Tracks ≤ 20; profile con budget + restore si no valida
+- [x] Con mocks: corrida destila raw → records con provenance obligatoria
+      (`record_sources` validada contra el lote; sin provenance real →
+      `review_items`, nunca se inserta).
+- [x] Dictámenes de confianza media crean `review_items` con evidencia
+      y `accion_sugerida` (nada se pierde; baja ignora el par pero
+      igual pregunta contradicción si hay candidata similar).
+- [x] Confianza alta aplica acción y audita (actor=`curator:decision`
+      en contradicciones con relación + ambos a `disputed`).
+- [x] Reintentar un job `curate` fallido no re-procesa (watermark
+      compuesto `(created_at, id)` en `curator_state`, migración 004;
+      se avanza dentro de la misma tx que consolida el lote).
+- [x] Provider caído → job `failed` con error, data consistente (el
+      lote revierte completo; lo commiteado conserva su watermark).
+- [x] Tracks ≤ 20 (budget duro `MAX_TRACKS`); profile con budget
+      (`PROFILE_MAX_CHARS`) + restore si no valida
+      (`profile_history.valid=false`, se conserva la versión anterior).
+
+**Notas de implementación**:
+- Módulo nuevo `src/curator/` (types/providers/pipeline/store/schedule/
+  service) — no engorda `MemoryService`/`MemoryRepository`.
+- `DecisionProvider` + `CuratorLLMProvider` detrás de interfaces
+  (D12); implementaciones HTTP OpenAI-compatible + mocks en tests
+  (`test/helpers/curator-mocks.ts`). Sin red en `test:hermetic`.
+- Etapas 7–8 con trigger estilo NapMem evaluado en batch
+  (`countRecordsSince` desde `last_tracks_at`/`last_profile_at`).
+- `resolve_review` accepted ejecuta `payload.accion_sugerida` EN LA
+  MISMA transacción (promotion/link/merge/retype); si la acción falla
+  (p.ej. matriz D9), la resolución se revierte. Actor de auditoría:
+  `review:<actor>`.
+- Schedule cron mínimo propio (5 campos, sin dependencia externa);
+  `amh start` lo arranca si `config.schedule.enabled`; CLI nueva
+  `amh curate --tareas ... --batch-size ...`.
+- `updateRecordType` agregado al puerto (acción retype).
+- 18 tests nuevos hermetic (105/105 totales, hermetic 87/87).
 
 ## H7. UI MD (solo lectura)
 **Docs**: `ui-spec.md`, `diseno.md` D11/D13.
@@ -302,6 +330,6 @@ Hallazgos de la review externa (A1–A6, M1–M11). Estado:
 | H3 Escrituras | [x] |
 | H4 Lecturas | [x] |
 | H5 Estados/feedback | [x] |
-| H6 Curador | [ ] |
+| H6 Curador | [x] |
 | H7 UI MD | [ ] |
 | H8 MCP HTTP + empaquetado | [ ] |

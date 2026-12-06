@@ -4,6 +4,7 @@
 import { ToolError } from "./errors.js";
 import { guard } from "./guard.js";
 import type { MemoryRepository } from "./repository.js";
+import { applyAccionSugerida } from "./review-actions.js";
 import {
   REVIEW_STATUSES,
   type ReviewItemRow,
@@ -111,22 +112,37 @@ export async function resolveReview(
     // RETURNING. Dos resoluciones concurrentes no pueden ganar ambas:
     // la segunda no encuentra fila pendiente y se discrimina contra
     // una segunda lectura (inexistente vs ya resuelto).
-    const updated = await repo.resolveReviewItemIfPending({
-      id: input.id,
-      status: input.resolucion,
-      resolvedBy: actor,
-      note: input.nota?.trim() || null,
-    });
-    if (!updated) {
-      const item = await repo.getReviewItem(input.id);
-      if (!item) {
-        throw new ToolError("not_found", `review item ${input.id} inexistente`);
+    //
+    // H6: si la resolución es `accepted` y el item trae
+    // `accion_sugerida`, la acción se ejecuta EN LA MISMA transacción:
+    // si falla (p.ej. matriz D9), la resolución se revierte completa.
+    await repo.transaction(async (tx) => {
+      const updated = await tx.resolveReviewItemIfPending({
+        id: input.id,
+        status: input.resolucion as ReviewStatus,
+        resolvedBy: actor,
+        note: input.nota?.trim() || null,
+      });
+      if (!updated) {
+        const item = await tx.getReviewItem(input.id);
+        if (!item) {
+          throw new ToolError(
+            "not_found",
+            `review item ${input.id} inexistente`,
+          );
+        }
+        throw new ToolError(
+          "validation",
+          `review item ${input.id} ya está resuelto (${item.status})`,
+        );
       }
-      throw new ToolError(
-        "validation",
-        `review item ${input.id} ya está resuelto (${item.status})`,
-      );
-    }
+      if (input.resolucion === "accepted") {
+        const item = await tx.getReviewItem(input.id);
+        if (item) {
+          await applyAccionSugerida(tx, item, `review:${actor}`);
+        }
+      }
+    });
     return { id: input.id, resolucion: input.resolucion };
   });
 }

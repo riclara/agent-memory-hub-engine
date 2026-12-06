@@ -1,0 +1,70 @@
+// H6: mocks de los providers del curador (sin red).
+import type {
+  CuratorLLMProvider,
+  Decision,
+  DecisionProvider,
+  DecisionQuestion,
+  DistilledRecord,
+  TrackProposal,
+} from "../../src/curator/types.js";
+import type { RecordType } from "../../src/memory/types.js";
+
+/** DecisionProvider programable: una respuesta por pregunta (cola). */
+export class MockDecisionProvider implements DecisionProvider {
+  readonly id = "mock-decision";
+  private queue: Decision[] = [];
+  readonly calls: DecisionQuestion[] = [];
+
+  /** Encola una respuesta; si se agota, devuelve low-confidence no. */
+  script(...decisions: Decision[]): this {
+    this.queue.push(...decisions);
+    return this;
+  }
+
+  async decide(question: DecisionQuestion): Promise<Decision> {
+    this.calls.push(question);
+    return (
+      this.queue.shift() ?? {
+        yes: false,
+        confidence: 0.1,
+        reason: "mock agotado",
+      }
+    );
+  }
+}
+
+/** CuratorLLMProvider programable. */
+export class MockCuratorLLM implements CuratorLLMProvider {
+  readonly id = "mock-llm";
+  distilled: DistilledRecord[] = [];
+  trackProposals: TrackProposal[] = [];
+  profileText = "profile mock";
+  /** Si se define, distill() lanza (simula provider caído). */
+  failDistill = false;
+  distillCalls = 0;
+
+  async distill(batch: { id: string; text: string }[]): Promise<DistilledRecord[]> {
+    this.distillCalls += 1;
+    if (this.failDistill) {
+      throw new Error("provider caído (mock)");
+    }
+    // Por defecto: un record por raw con provenance real.
+    if (this.distilled.length > 0) return this.distilled;
+    return batch.map((r) => ({
+      texto: `destilado de: ${r.text}`,
+      tipo: "fact" as RecordType,
+      keywords: [],
+      raw_ids: [r.id],
+      accion: "store" as const,
+      target_id: null,
+    }));
+  }
+
+  async consolidateTracks(): Promise<TrackProposal[]> {
+    return this.trackProposals;
+  }
+
+  async refreshProfile(): Promise<string> {
+    return this.profileText;
+  }
+}

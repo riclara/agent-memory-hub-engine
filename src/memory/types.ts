@@ -97,6 +97,8 @@ export interface ReviewPayload {
     tipo: "promotion" | "link" | "merge" | "retype";
     record_id?: string;
     estado?: RecordState;
+    /** Destino de una acción `retype` (H6). */
+    tipo_destino?: RecordType;
   };
 }
 
