@@ -19,6 +19,7 @@ import {
 import {
   RECORD_STATES,
   RECORD_TYPES,
+  type FeedbackNote,
   type ProfileView,
   type RawEntryRow,
   type RecordDetail,
@@ -581,6 +582,26 @@ export class MemoryService {
         );
       }
       return this.repo.getTracksForRecord(recordId);
+    });
+  }
+
+  /**
+   * Notas de feedback más recientes de un record (ui-spec: “últimas
+   * notas”). `limite` acotado (1–20) para no descargar el detalle.
+   */
+  async getRecentFeedback(
+    recordId: string,
+    limite = 5,
+  ): Promise<FeedbackNote[]> {
+    return this.guard(async () => {
+      if (!isUuid(recordId)) {
+        throw new ToolError(
+          "validation",
+          `id no es un uuid válido: ${recordId}`,
+        );
+      }
+      const lim = Number.isInteger(limite) ? Math.min(Math.max(limite, 1), 20) : 5;
+      return this.repo.getRecentFeedback(recordId, lim);
     });
   }
 

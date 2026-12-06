@@ -56,23 +56,11 @@ export function truncate(text: string, max = 160): string {
 }
 
 /** Construye un querystring omitiendo valores vacíos/undefined. */
-export function buildQuery(
-  params: Record<string, string | number | string[] | null | undefined>,
-): string {
-  const sp = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v === null || v === undefined || v === "") continue;
-    if (Array.isArray(v)) {
-      for (const item of v) if (item !== "") sp.append(k, item);
-    } else {
-      sp.set(k, String(v));
-    }
-  }
-  const s = sp.toString();
-  return s ? `?${s}` : "";
-}
-
-/** Parsea una cabecera Cookie simple a un objeto clave→valor. */
+/**
+ * Parsea una cabecera Cookie simple a un objeto clave→valor. Un valor
+ * malformado (p. ej. `amh_token=%`) se descarta en vez de propagar un
+ * `URIError` → 500 (robustez, P2 review H7).
+ */
 export function parseCookie(header: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   if (!header) return out;
@@ -81,7 +69,12 @@ export function parseCookie(header: string | undefined): Record<string, string> 
     if (idx === -1) continue;
     const k = part.slice(0, idx).trim();
     const v = part.slice(idx + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      // Cookie malformada: se ignora el par (no se tira la request).
+    }
   }
   return out;
 }

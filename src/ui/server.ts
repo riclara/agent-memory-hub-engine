@@ -31,6 +31,21 @@ export interface UiAppOptions {
 
 const TOKEN_COOKIE = "amh_token";
 const RECORD_TYPES = ["fact", "event", "instruction", "preference", "decision", "link"];
+const RECORD_STATES = ["learning", "backed", "verified", "disputed", "debunked"];
+
+/**
+ * Encabezados de endurecimiento (P2 review H7). La app no emite JS
+ * (default-src 'none'); el CSS va embebido (style-src 'unsafe-inline');
+ * las imágenes solo same-origin/data → el contenido MD no puede generar
+ * requests remotos (offline estricto). Anti-sniffing y anti-frame.
+ */
+const SECURITY_HEADERS: Record<string, string> = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "Content-Security-Policy":
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'self'",
+};
 
 function statusForCode(code: string): 400 | 404 | 500 {
   if (code === "not_found") return 404;
@@ -62,12 +77,18 @@ async function renderPage(
 function makeAuth(token: string | null) {
   return async (c: Context, next: Next): Promise<Response | void> => {
     if (!token) return next();
+    // El esquema del header es case-insensitive (RFC 9110); el valor del
+    // token se compara exacto (P2 review H7: aceptar `bearer` también).
     const auth = c.req.header("Authorization");
-    if (auth === `Bearer ${token}`) return next();
+    const m = auth ? /^bearer\s+(.+)$/i.exec(auth) : null;
+    if (m && m[1] === token) return next();
     const cookie = parseCookie(c.req.header("Cookie"));
     if (cookie[TOKEN_COOKIE] === token) return next();
     const qtoken = c.req.query("token");
     if (qtoken === token) {
+      // Nota: la cookie no lleva `Secure` porque la UI corre sobre HTTP
+      // local (bind loopback sin token, o LAN con token). Bajo HTTPS
+      // convendría agregar `Secure; SameSite=Strict` (deuda documentada).
       c.header(
         "Set-Cookie",
         `${TOKEN_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Strict`,
@@ -109,6 +130,12 @@ export function createUiApp(
   const app = new Hono();
   const auth = makeAuth(opts.token);
 
+  // Encabezados de seguridad en todas las respuestas (incl. errores).
+  app.use("*", async (c, next) => {
+    await next();
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) c.header(k, v);
+  });
+
   // 1. Inicio (D13: badge de revisión + profile + tracks + recientes).
   app.get("/ui", auth, (c) =>
     renderPage(c, async () => {
@@ -149,7 +176,11 @@ export function createUiApp(
       const tipo = c.req.query("tipo") ?? "";
       const f: RecordsFilters = {
         tipo: RECORD_TYPES.includes(tipo) ? tipo : "",
-        estado: (c.req.queries("estado") ?? []).filter(Boolean),
+        // Valores de estado inválidos se ignoran (UX tolerante) en vez de
+        // propagar un 400 del servicio (P2 review H7).
+        estado: (c.req.queries("estado") ?? []).filter((e) =>
+          RECORD_STATES.includes(e),
+        ),
         q: c.req.query("q") ?? "",
         orden: c.req.query("orden") === "creado" ? "creado" : "actualizado",
         limite: clampInt(c.req.query("limite"), 50, 1, 200),
@@ -171,7 +202,8 @@ export function createUiApp(
       const id = reqParam(c, "id");
       const detail = await service.get(id);
       const tracks = await service.getTracksForRecord(id);
-      return recordDetailView(detail, tracks);
+      const feedback = await service.getRecentFeedback(id, 5);
+      return recordDetailView(detail, tracks, feedback);
     }),
   );
 
@@ -227,7 +259,11 @@ export function createUiApp(
           ? capaRaw
           : "records") as SearchFilters["capa"],
         tipos: (c.req.queries("tipo") ?? []).filter((t) => RECORD_TYPES.includes(t)),
-        estados: c.req.queries("estado") ?? [],
+        // Validar contra el enum antes de llamar al servicio: un
+        // `?estado=basura` se ignora en vez de devolver 400 (P2 review H7).
+        estados: (c.req.queries("estado") ?? []).filter((e) =>
+          RECORD_STATES.includes(e),
+        ),
         limite: clampInt(c.req.query("limite"), 10, 1, 50),
       };
       if (!q.trim()) {

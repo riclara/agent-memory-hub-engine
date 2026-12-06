@@ -79,6 +79,53 @@ function isFiniteNumber(x: unknown): x is number {
  * Fail loud: si hay datos vectorizados y la config de embeddings no
  * matchea, el hub no debe arrancar.
  */
+/** Hosts que cuentan como loopback (bind local sin exposición de red). */
+function isLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+}
+
+export interface UiBind {
+  host: string;
+  port: number;
+  /** Token normalizado: `""`/espacios → `null` (sin auth). */
+  token: string | null;
+}
+
+/**
+ * Resuelve el bind de la UI / servidor (P1 review H7, D2). Dos garantías:
+ * 1. Normaliza el token: string vacío o solo espacios → `null` (sin auth).
+ * 2. Sin token **fuerza** el bind a loopback: `/ui` nunca queda expuesto en
+ *    la red sin autenticación, aunque `server.host` sea `0.0.0.0`. Con token,
+ *    respeta el host configurado (la auth protege la exposición).
+ */
+export function resolveUiBind(
+  server: unknown,
+  fallback: { host: string; port: number },
+): UiBind {
+  const s = (server ?? {}) as {
+    host?: unknown;
+    port?: unknown;
+    token?: unknown;
+  };
+  const rawToken = typeof s.token === "string" ? s.token.trim() : "";
+  const token = rawToken.length > 0 ? rawToken : null;
+  const hostRaw =
+    typeof s.host === "string" && s.host.trim().length > 0
+      ? s.host.trim()
+      : fallback.host;
+  const host =
+    token === null && !isLoopbackHost(hostRaw) ? "127.0.0.1" : hostRaw;
+  const port =
+    typeof s.port === "number" &&
+    Number.isInteger(s.port) &&
+    s.port >= 1 &&
+    s.port <= 65535
+      ? s.port
+      : fallback.port;
+  return { host, port, token };
+}
+
 export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
   const errors: string[] = [];
 

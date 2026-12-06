@@ -12,6 +12,7 @@ import {
   ensureDefaults,
   validateConfig,
   getConfig,
+  resolveUiBind,
 } from "./config.js";
 import { createEmbeddingProvider } from "./embeddings/index.js";
 import {
@@ -164,26 +165,25 @@ program
     }
     // H7: UI MD (solo lectura) en config.server (D2: mismo proceso que el
     // MCP server, rutas bajo /ui). Auth bearer/cookie si server.token.
+    // resolveUiBind normaliza el token (""→null) y, sin token, fuerza el
+    // bind a loopback: /ui nunca queda expuesto en la red sin auth (P1).
     try {
-      const server = (await getConfig(store.pg, "server")) as {
-        host: string;
-        port: number;
-        token: string | null;
-      };
+      const serverRaw = await getConfig(store.pg, "server");
+      const bind = resolveUiBind(serverRaw, { host: "127.0.0.1", port: 8787 });
       const service = new MemoryService(
         PgMemoryRepository.fromStore(store.pg),
         provider,
         "ui",
       );
-      const app = createUiApp(service, { token: server.token ?? null });
+      const app = createUiApp(service, { token: bind.token });
       const nodeServer = serve({
         fetch: app.fetch,
-        port: server.port,
-        hostname: server.host,
+        port: bind.port,
+        hostname: bind.host,
       });
       console.log(
-        `UI disponible en http://${server.host}:${server.port}/ui` +
-          (server.token ? " (requiere token)" : ""),
+        `UI disponible en http://${bind.host}:${bind.port}/ui` +
+          (bind.token ? " (requiere token)" : " (sin token: bind loopback)"),
       );
       process.on("SIGINT", () => nodeServer.close());
       process.on("SIGTERM", () => nodeServer.close());

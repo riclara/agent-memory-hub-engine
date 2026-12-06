@@ -310,8 +310,8 @@ el inicio; token bearer si `server.token`.
 - [x] Con token configurado, `/ui` sin token redirige/pide auth
 - [x] Funciona sin internet (CSS local, modelo cacheado)
 
-**H7 — implementación** (bounded context `src/ui/`, 23 tests
-herméticos vía `app.fetch` + smoke HTTP con `@hono/node-server`):
+**H7 — implementación** (bounded context `src/ui/`, 45 tests
+herméticos vía `app.fetch` + smoke HTTP real con `@hono/node-server`):
 - **Rutas** (`src/ui/server.ts`): las 9 de `ui-spec.md` bajo `/ui`
   (inicio, records, record/:id, raw/:id, tracks, tracks/:id, profile,
   search, review). Errores `ToolError` → página amigable con el status
@@ -321,20 +321,63 @@ herméticos vía `app.fetch` + smoke HTTP con `@hono/node-server`):
   todo valor dinámico; CSS único embebido (sin CDN, offline);
   badges de estado con los 5 colores del spec (D9) + tipo neutro.
 - **Auth** (ui-spec §Auth): si `server.token`, exige header
-  `Authorization: Bearer`, cookie HttpOnly `amh_token`, o `?token=`
-  (que se recuerda en cookie al entrar); si no, 401 con página de
-  login. Sin token → libre (bind 127.0.0.1, D2).
+  `Authorization: Bearer` (esquema case-insensitive), cookie HttpOnly
+  `amh_token`, o `?token=` (que se recuerda en cookie al entrar); si no,
+  401 con página de login. **Sin token → bind forzado a loopback**
+  (`resolveUiBind` en `config.ts`: normaliza `token:""`→`null` y, si no
+  hay token, fuerza `127.0.0.1` aunque `server.host` sea `0.0.0.0`; D2).
 - **Datos**: todas las lecturas vía `MemoryService` (única vía de
   acceso). Nuevos métodos de solo lectura (sin vectorizar):
-  `listRecords` (filtros tipo/estado/q/orden/limite), `getRaw`
-  (raw + records que lo citan) y `getTracksForRecord` (backlink de
-  track_evidence inverso), con sus queries en `MemoryRepository`.
+  `listRecords` (filtros tipo/estado/q/orden/limite; `debunked` excluido
+  por defecto), `getRaw` (raw + records que lo citan),
+  `getTracksForRecord` (backlink de track_evidence inverso) y
+  `getRecentFeedback` (últimas notas), con sus queries en
+  `MemoryRepository`. `TrackSummary` lleva `evidenciaCount` y
+  `StateChangeItem` la `justificacion` (D9).
 - **Servicio** (`src/cli.ts`): `amh start` monta la UI en
   `config.server` (host/port/token) con `@hono/node-server`, mismo
   proceso que el scheduler (D2). `src/index.ts` exporta `ui`.
 - **Notas**: la resolución de revisión es solo lectura en v1 (fase 2);
   el search reutiliza la tool MCP `search` (RRF híbrido, D5) y muestra
   las caras `disputed` juntas (D9).
+
+**Re-review H7 post-fix (commit `f8a394a`) — veredicto: H7 usable y
+alineado a `ui-spec.md`.** Cada hallazgo con test de regresión
+(`test/h7.test.ts`, +22):
+- **P1-1 bind sin token**: `resolveUiBind` normaliza el token (`""`/espacios
+  → `null`) y **fuerza bind loopback** sin token (aunque `server.host`
+  sea `0.0.0.0`). `amh start` lo usa. Cierra también el acceptance de H8
+  “sin token: bind solo 127.0.0.1”.
+- **P1-2 `debunked` por defecto**: `listRecords` sin filtro de estado
+  agrega `state <> 'debunked'` (ui-spec: solo con filtro explícito);
+  afecta a `/ui/records` y al inicio. Con `?estado=debunked` explícito sí
+  se muestra.
+- **P2-1 historial**: `StateChangeItem.justificacion` (columna
+  `justification`) seleccionada y renderizada en la tabla de historial.
+- **P2-2 feedback**: `getRecentFeedback` (nuevo) + sección “Últimas
+  notas” en el detalle del record (fecha, agente, veredicto, nota).
+- **P2-3 tracks**: `TrackSummary.evidenciaCount` (subquery `count` sobre
+  `track_evidence`) mostrado en `/ui/tracks`.
+- **P2-4 search**: el form agrega checkboxes de `tipo` y `estado`; la
+  ruta valida contra los enums antes de llamar al servicio (un
+  `?estado=basura` se ignora, no 400). Ídem `estado` en `/ui/records`
+  (UX tolerante).
+- **P2-5 cookie malformada**: `parseCookie` envuelve `decodeURIComponent`
+  en try/catch y descarta el par inválido (antes `amh_token=%` → 500).
+- **P2-6 smoke HTTP real**: test de integración con `serve({port:0})`
+  + request real + cierre (antes solo `app.fetch`).
+- **Menores**: esquema `Bearer` case-insensitive; encabezados de
+  endurecimiento (`X-Content-Type-Options`, `X-Frame-Options`,
+  `Referrer-Policy`, CSP `default-src 'none'` + `img-src 'self' data:` →
+  el contenido MD no genera requests remotos, offline estricto);
+  contador de `/ui/review?estado=accepted` refleja el listado; muerto
+  `buildQuery` eliminado; nota de `ILIKE` sin índice y cookie sin
+  `Secure` documentadas en código.
+- **Deuda estructural anotada (no bloqueante)**: `MemoryService` /
+  `MemoryRepository` siguieron creciendo con métodos específicos de la
+  UI; a futuro conviene un `UiReadService` / read-model separado (ver
+  también la deuda de H4). El contrato MCP no cambió (los presenters
+  mapean campos explícitos).
 
 ## H8. Transporte MCP HTTP + empaquetado
 **Docs**: `mcp-contract.md` §Notas, `diseno.md` D2/D14.

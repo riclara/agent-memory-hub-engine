@@ -183,11 +183,21 @@ export interface StateChangeItem {
   a: RecordState;
   actor: string;
   fecha: Date;
+  /** Justificación auditada de la transición (D9); null si no hay. */
+  justificacion: string | null;
 }
 
 export interface FeedbackSummary {
   useful: number;
   contradicts: number;
+}
+
+/** Nota de feedback reciente (ui-spec: “últimas notas” del record). */
+export interface FeedbackNote {
+  fecha: Date;
+  agente: string;
+  veredicto: "useful" | "contradicts";
+  nota: string | null;
 }
 
 /** Output de `get`: record completo con provenance descendente. */
@@ -211,6 +221,8 @@ export interface TrackSummary {
   titulo: string;
   resumen: string;
   actualizadoEn: Date;
+  /** Cantidad de records citados como evidencia (track_evidence). */
+  evidenciaCount: number;
 }
 
 export interface TrackEvidenceItem {

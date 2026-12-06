@@ -89,15 +89,22 @@ Filtros siempre por querystring (links, sin JS):
   suave). Badges de tipo en tono neutro.
 - CSS único embebido o `public/ui.css`; sin fuentes externas ni CDN
   (el hub puede correr offline).
+- Endurecimiento: encabezados `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` y CSP
+  `default-src 'none'` (sin JS) + `img-src 'self' data:` — el contenido
+  MD **no puede generar requests remotos** (offline estricto; las
+  imágenes remotas se bloquean).
 - Accesibilidad básica: HTML semántico, contraste de badges, links
   navegables con teclado.
 
 ## Auth
 
 - Si `config.server.token` existe, `/ui` exige el mismo token
-  (header `Authorization: Bearer` o cookie de sesión simplest:
-  query param `?token=` recordado en cookie HttpOnly al entrar).
-- Sin token: bind 127.0.0.1 (D2), la UI queda local.
+  (header `Authorization: Bearer` —esquema case-insensitive—, cookie
+  HttpOnly, o query param `?token=` recordado en cookie al entrar).
+- Sin token (o `token: ""`, que se normaliza a `null`): **el bind se
+  fuerza a `127.0.0.1`** aunque `server.host` sea `0.0.0.0` (`resolveUiBind`,
+  D2). La UI nunca queda expuesta en la red sin autenticación.
 
 ## Fuera de alcance (fase 2+)
 

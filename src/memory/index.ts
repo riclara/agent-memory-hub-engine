@@ -25,6 +25,7 @@ export {
   type RelationItem,
   type StateChangeItem,
   type FeedbackSummary,
+  type FeedbackNote,
   type TrackSummary,
   type TrackDetail,
   type TrackEvidenceItem,

@@ -7,8 +7,9 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { serve } from "@hono/node-server";
 import { openStore, type Store } from "../src/db/store.js";
-import { ensureDefaults, setConfig } from "../src/config.js";
+import { ensureDefaults, setConfig, resolveUiBind } from "../src/config.js";
 import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
 import { createUiApp, estadoBadge } from "../src/ui/index.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
@@ -332,5 +333,250 @@ describe("H7: auth con token (ui-spec §Auth)", () => {
     await seed();
     const res = await get("/ui");
     expect(res.status).toBe(200);
+  });
+
+  it("esquema Bearer case-insensitive (`bearer` minúscula) → 200", async () => {
+    await seed();
+    const appToken = createUiApp(service, { token: "secret123" });
+    const res = await appToken.fetch(
+      new Request("http://localhost/ui", {
+        headers: { Authorization: "bearer secret123" },
+      }),
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("cookie malformada no produce 500 (se descarta el par)", async () => {
+    await seed();
+    const appToken = createUiApp(service, { token: "secret123" });
+    const res = await appToken.fetch(
+      new Request("http://localhost/ui", {
+        headers: { Cookie: "amh_token=%; otro=valor" },
+      }),
+    );
+    // Cookie inválida → no autentica → 401 (nunca 500 por URIError).
+    expect(res.status).toBe(401);
+  });
+
+  it("respuestas llevan encabezados de endurecimiento", async () => {
+    await seed();
+    const res = await get("/ui");
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    expect(res.headers.get("content-security-policy")).toContain(
+      "default-src 'none'",
+    );
+  });
+});
+
+// --- Review post-fix de H7 (commit f8a394a) --------------------------
+
+describe("H7 post-fix P1-1: bind sin token fuerza loopback", () => {
+  const fb = { host: "127.0.0.1", port: 8787 };
+
+  it("token null + host 0.0.0.0 → fuerza 127.0.0.1", () => {
+    const bind = resolveUiBind(
+      { host: "0.0.0.0", port: 8787, token: null },
+      fb,
+    );
+    expect(bind.host).toBe("127.0.0.1");
+    expect(bind.token).toBeNull();
+  });
+
+  it("token string vacío se normaliza a null y fuerza loopback", () => {
+    const bind = resolveUiBind(
+      { host: "0.0.0.0", port: 8787, token: "" },
+      fb,
+    );
+    expect(bind.token).toBeNull();
+    expect(bind.host).toBe("127.0.0.1");
+  });
+
+  it("token solo espacios se normaliza a null", () => {
+    const bind = resolveUiBind(
+      { host: "192.168.1.5", port: 8787, token: "   " },
+      fb,
+    );
+    expect(bind.token).toBeNull();
+    expect(bind.host).toBe("127.0.0.1");
+  });
+
+  it("con token respeta el host configurado (la auth protege)", () => {
+    const bind = resolveUiBind(
+      { host: "0.0.0.0", port: 9000, token: "abc" },
+      fb,
+    );
+    expect(bind.host).toBe("0.0.0.0");
+    expect(bind.port).toBe(9000);
+    expect(bind.token).toBe("abc");
+  });
+
+  it("host loopback con token null se conserva", () => {
+    const bind = resolveUiBind(
+      { host: "127.0.0.1", port: 8787, token: null },
+      fb,
+    );
+    expect(bind.host).toBe("127.0.0.1");
+  });
+
+  it("config ausente → usa el fallback", () => {
+    const bind = resolveUiBind(null, fb);
+    expect(bind).toEqual({ host: "127.0.0.1", port: 8787, token: null });
+  });
+
+  it("token con espacios se recorta", () => {
+    const bind = resolveUiBind(
+      { host: "0.0.0.0", port: 8787, token: "  mi-token  " },
+      fb,
+    );
+    expect(bind.token).toBe("mi-token");
+    expect(bind.host).toBe("0.0.0.0");
+  });
+});
+
+describe("H7 post-fix P1-2: debunked excluido por defecto", () => {
+  it("listRecords sin filtro de estado excluye debunked", async () => {
+    const s = await seed();
+    await service.setState({
+      id: s.r2,
+      estado: "debunked",
+      justificacion: "refutado en test",
+    });
+    const all = await service.listRecords({ limite: 50 });
+    expect(all.map((r) => r.id)).toContain(s.r1); // learning
+    expect(all.map((r) => r.id)).not.toContain(s.r2); // debunked oculto
+  });
+
+  it("listRecords con estado=debunked explícito lo incluye", async () => {
+    const s = await seed();
+    await service.setState({
+      id: s.r2,
+      estado: "debunked",
+      justificacion: "refutado en test",
+    });
+    const only = await service.listRecords({
+      estados: ["debunked"],
+      limite: 50,
+    });
+    expect(only.map((r) => r.id)).toContain(s.r2);
+  });
+
+  it("/ui/records sin filtro no muestra debunked; con ?estado=debunked sí", async () => {
+    const s = await seed();
+    await service.setState({
+      id: s.r2,
+      estado: "debunked",
+      justificacion: "refutado en test",
+    });
+    const def = await get("/ui/records");
+    const defHtml = await def.text();
+    expect(defHtml).not.toContain(`/ui/records/${s.r2}`);
+
+    const expl = await get("/ui/records?estado=debunked");
+    const explHtml = await expl.text();
+    expect(explHtml).toContain(`/ui/records/${s.r2}`);
+  });
+
+  it("el inicio (records recientes) tampoco muestra debunked", async () => {
+    const s = await seed();
+    await service.setState({
+      id: s.r2,
+      estado: "debunked",
+      justificacion: "refutado en test",
+    });
+    const res = await get("/ui");
+    const html = await res.text();
+    expect(html).not.toContain(`/ui/records/${s.r2}`);
+  });
+});
+
+describe("H7 post-fix P2: vistas alineadas a ui-spec", () => {
+  it("el historial del record muestra la justificación (D9)", async () => {
+    const s = await seed();
+    await service.setState({
+      id: s.r1,
+      estado: "verified",
+      justificacion: "confirmado por dos fuentes",
+    });
+    const res = await get(`/ui/records/${s.r1}`);
+    const html = await res.text();
+    expect(html).toContain("justificación");
+    expect(html).toContain("confirmado por dos fuentes");
+  });
+
+  it("el record muestra las últimas notas de feedback", async () => {
+    const s = await seed();
+    await service.feedback({
+      id: s.r1,
+      veredicto: "useful",
+      nota: "me resolvió la duda",
+    });
+    const res = await get(`/ui/records/${s.r1}`);
+    const html = await res.text();
+    expect(html).toContain("Últimas notas");
+    expect(html).toContain("me resolvió la duda");
+  });
+
+  it("/ui/tracks muestra el conteo de evidencia por track", async () => {
+    await seed(); // el track de prueba cita 1 record (r1)
+    const res = await get("/ui/tracks");
+    const html = await res.text();
+    expect(html).toContain("1 evidencia(s)");
+  });
+
+  it("el form de search tiene controles de tipo y estado", async () => {
+    await seed();
+    const res = await get("/ui/search?q=x");
+    const html = await res.text();
+    expect(html).toContain('name="tipo"');
+    expect(html).toContain('name="estado"');
+  });
+
+  it("estado inválido en search/records se ignora (no 400)", async () => {
+    await seed();
+    const search = await get("/ui/search?q=capital&estado=basura");
+    expect(search.status).toBe(200);
+    const records = await get("/ui/records?estado=basura");
+    expect(records.status).toBe(200);
+  });
+
+  it("/ui/review?estado=accepted refleja el listado en el encabezado", async () => {
+    await seed();
+    const res = await get("/ui/review?estado=accepted");
+    const html = await res.text();
+    expect(html).toContain("Revisión (accepted)");
+  });
+});
+
+describe("H7 post-fix P2-6: smoke HTTP real (@hono/node-server)", () => {
+  it("serve en puerto efímero responde por HTTP real y cierra", async () => {
+    await seed();
+    const server = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" });
+    await new Promise((r) => setTimeout(r, 300));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    expect(port).toBeGreaterThan(0);
+    const res = await fetch(`http://127.0.0.1:${port}/ui`);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("<!doctype html>");
+    expect(html).toContain("Pendiente de revisión");
+    server.close();
+  });
+
+  it("el bind resuelto sin token es loopback (reachable en 127.0.0.1)", async () => {
+    await seed();
+    const bind = resolveUiBind(
+      { host: "0.0.0.0", port: 0, token: null },
+      { host: "127.0.0.1", port: 8787 },
+    );
+    expect(bind.host).toBe("127.0.0.1");
+    const server = serve({ fetch: app.fetch, port: 0, hostname: bind.host });
+    await new Promise((r) => setTimeout(r, 300));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const res = await fetch(`http://127.0.0.1:${port}/ui`);
+    expect(res.status).toBe(200);
+    server.close();
   });
 });

@@ -4,6 +4,7 @@
 
 import type { ReviewQueueItemDTO } from "../memory/reviews.js";
 import type {
+  FeedbackNote,
   ProfileView,
   RawEntryRow,
   RecordDetail,
@@ -180,7 +181,11 @@ export function recordsListView(records: RecordRow[], f: RecordsFilters): string
 
 // --- Record completo ---------------------------------------------------
 
-export function recordDetailView(d: RecordDetail, tracks: TrackSummary[]): string {
+export function recordDetailView(
+  d: RecordDetail,
+  tracks: TrackSummary[],
+  feedback: FeedbackNote[] = [],
+): string {
   const disputedBanner =
     d.estado === "disputed"
       ? `<div class="banner"><strong>Estado disputed (D9):</strong> este record tiene una contradicción abierta. Las dos caras se muestran juntas, sin elegir bando:
@@ -224,7 +229,7 @@ export function recordDetailView(d: RecordDetail, tracks: TrackSummary[]): strin
   const historial =
     d.historialEstados.length === 0
       ? `<p class="muted">Sin cambios de estado.</p>`
-      : `<table class="data"><thead><tr><th>de</th><th>a</th><th>actor</th><th>fecha</th></tr></thead><tbody>
+      : `<table class="data"><thead><tr><th>de</th><th>a</th><th>actor</th><th>fecha</th><th>justificación</th></tr></thead><tbody>
         ${d.historialEstados
           .map(
             (h) => `<tr>
@@ -232,10 +237,26 @@ export function recordDetailView(d: RecordDetail, tracks: TrackSummary[]): strin
           <td>${estadoBadge(h.a)}</td>
           <td>${esc(h.actor)}</td>
           <td class="small">${fmtDateTime(h.fecha)}</td>
+          <td class="small">${h.justificacion ? esc(h.justificacion) : "<span class='muted'>—</span>"}</td>
         </tr>`,
           )
           .join("")}
         </tbody></table>`;
+
+  // ui-spec: “conteo useful/contradicts + últimas notas” (P2 review H7).
+  const notas =
+    feedback.length === 0
+      ? `<p class="muted small">Sin notas de feedback todavía.</p>`
+      : `<ul class="plain">${feedback
+          .map(
+            (f) => `<li>
+          <span class="badge badge-estado-${f.veredicto === "useful" ? "verified" : "disputed"}">${esc(f.veredicto)}</span>
+          <span class="muted small">${esc(f.agente)}</span>
+          <span class="muted small">${fmtDateTime(f.fecha)}</span>
+          ${f.nota ? `<div class="small">${esc(f.nota)}</div>` : ""}
+        </li>`,
+          )
+          .join("\n        ")}</ul>`;
 
   const tracksSection =
     tracks.length === 0
@@ -262,6 +283,8 @@ export function recordDetailView(d: RecordDetail, tracks: TrackSummary[]): strin
     <h2>Feedback</h2>
     <p><span class="badge badge-estado-verified">useful ${d.feedbackResumen.useful}</span>
        <span class="badge badge-estado-disputed">contradicts ${d.feedbackResumen.contradicts}</span></p>
+    <h3>Últimas notas</h3>
+    ${notas}
     <h2>Evidencia (provenance)</h2>
     ${evidencia}
     <h2>Relaciones</h2>
@@ -307,9 +330,11 @@ export function tracksListView(tracks: TrackSummary[]): string {
       : tracks
           .map(
             (t) => `<div class="card">
-        <h3><a href="/ui/tracks/${esc(t.id)}">${esc(t.titulo)}</a></h3>
+        <h3><a href="/ui/tracks/${esc(t.id)}">${esc(t.titulo)}</a>
+          <span class="count-pill${t.evidenciaCount === 0 ? " cero" : ""}">${t.evidenciaCount}</span>
+        </h3>
         <div class="muted small">${esc(truncate(t.resumen, 200))}</div>
-        <div class="muted small">actualizado ${fmtDate(t.actualizadoEn)}</div>
+        <div class="muted small">actualizado ${fmtDate(t.actualizadoEn)} · ${t.evidenciaCount} evidencia(s)</div>
       </div>`,
           )
           .join("\n      ");
@@ -372,6 +397,24 @@ function searchForm(q: string, f: SearchFilters): string {
         ${["records", "raw", "all"].map((c) => `<option value="${c}"${f.capa === c ? " selected" : ""}>${c}</option>`).join("")}
       </select>
     </label>
+    <fieldset style="border:none;margin:0;padding:0;display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+      <span class="small muted">tipos:</span>
+      ${["fact", "event", "instruction", "preference", "decision", "link"]
+        .map(
+          (t) =>
+            `<label class="small"><input type="checkbox" name="tipo" value="${t}"${f.tipos.includes(t) ? " checked" : ""}> ${t}</label>`,
+        )
+        .join("")}
+    </fieldset>
+    <fieldset style="border:none;margin:0;padding:0;display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+      <span class="small muted">estados:</span>
+      ${["learning", "backed", "verified", "disputed", "debunked"]
+        .map(
+          (e) =>
+            `<label class="small"><input type="checkbox" name="estado" value="${e}"${f.estados.includes(e) ? " checked" : ""}> ${e}</label>`,
+        )
+        .join("")}
+    </fieldset>
     <label>límite
       <select name="limite">
         ${[5, 10, 20, 50].map((n) => `<option value="${n}"${f.limite === n ? " selected" : ""}>${n}</option>`).join("")}
@@ -435,6 +478,11 @@ export function reviewView(
   pendientesTotal: number,
   estado: string,
 ): string {
+  // El contador refleja lo que se está viendo: pendientes (cola viva) o
+  // el listado accepted/dismissed (P2 review H7: no confundir).
+  const mostrado = estado === "pending" ? pendientesTotal : items.length;
+  const etiqueta =
+    estado === "pending" ? "Cola de revisión" : `Revisión (${estado})`;
   const list =
     items.length === 0
       ? `<p class="muted">No hay items ${esc(estado)}.</p>`
@@ -459,7 +507,7 @@ export function reviewView(
           )
           .join("\n        ")}</ul>`;
   return layout(
-    `<h1>Cola de revisión <span class="count-pill${pendientesTotal === 0 ? " cero" : ""}">${pendientesTotal}</span></h1>
+    `<h1>${etiqueta} <span class="count-pill${mostrado === 0 ? " cero" : ""}">${mostrado}</span></h1>
     <p class="muted small">Solo lectura en v1: la resolución (<code>accepted</code>/<code>dismissed</code>) se hace vía MCP (<code>resolve_review</code>).</p>
     <form class="filtros" method="GET" action="/ui/review">
       <label>estado

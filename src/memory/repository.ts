@@ -4,6 +4,7 @@ import {
   RECORD_TYPES,
   vecToSql,
   type EvidenceItem,
+  type FeedbackNote,
   type FeedbackSummary,
   type FeedbackVerdict,
   type RawEntryRow,
@@ -69,6 +70,8 @@ export interface MemoryRepository {
   getRelations(recordId: string): Promise<RelationItem[]>;
   getStateHistory(recordId: string): Promise<StateChangeItem[]>;
   getFeedbackSummary(recordId: string): Promise<FeedbackSummary>;
+  /** H7: notas de feedback más recientes (ui-spec: “últimas notas”). */
+  getRecentFeedback(recordId: string, limite: number): Promise<FeedbackNote[]>;
   listTracks(): Promise<TrackSummary[]>;
   getTrack(id: string): Promise<TrackDetail | null>;
   getProfile(): Promise<ProfileView | null>;
@@ -623,8 +626,9 @@ export class PgMemoryRepository implements MemoryRepository {
       to_state: RecordState;
       actor: string;
       created_at: Date;
+      justification: string | null;
     }>(
-      `SELECT from_state, to_state, actor, created_at
+      `SELECT from_state, to_state, actor, created_at, justification
        FROM record_state_changes
        WHERE record_id = $1
        ORDER BY created_at, id`,
@@ -635,6 +639,7 @@ export class PgMemoryRepository implements MemoryRepository {
       a: r.to_state,
       actor: r.actor,
       fecha: r.created_at,
+      justificacion: r.justification,
     }));
   }
 
@@ -653,21 +658,50 @@ export class PgMemoryRepository implements MemoryRepository {
     return summary;
   }
 
+  /** H7: notas de feedback más recientes (ui-spec: “últimas notas”). */
+  async getRecentFeedback(
+    recordId: string,
+    limite: number,
+  ): Promise<FeedbackNote[]> {
+    const res = await this.exec.query<{
+      verdict: FeedbackVerdict;
+      note: string | null;
+      agent_id: string;
+      created_at: Date;
+    }>(
+      `SELECT verdict, note, agent_id, created_at
+       FROM feedback WHERE record_id = $1
+       ORDER BY created_at DESC, id DESC
+       LIMIT $2`,
+      [recordId, limite],
+    );
+    return res.rows.map((r) => ({
+      fecha: r.created_at,
+      agente: r.agent_id,
+      veredicto: r.verdict,
+      nota: r.note,
+    }));
+  }
+
   async listTracks(): Promise<TrackSummary[]> {
     const res = await this.exec.query<{
       id: string;
       title: string;
       summary: string;
       updated_at: Date;
+      evidencia_count: number;
     }>(
-      `SELECT id, title, summary, updated_at
-       FROM topic_tracks ORDER BY updated_at DESC`,
+      `SELECT tt.id, tt.title, tt.summary, tt.updated_at,
+              (SELECT count(*)::int FROM track_evidence te
+                WHERE te.track_id = tt.id) AS evidencia_count
+       FROM topic_tracks tt ORDER BY tt.updated_at DESC`,
     );
     return res.rows.map((r) => ({
       id: r.id,
       titulo: r.title,
       resumen: r.summary,
       actualizadoEn: r.updated_at,
+      evidenciaCount: Number(r.evidencia_count),
     }));
   }
 
@@ -701,6 +735,7 @@ export class PgMemoryRepository implements MemoryRepository {
       titulo: row.title,
       resumen: row.summary,
       actualizadoEn: row.updated_at,
+      evidenciaCount: ev.rows.length,
       narrativa: row.narrative,
       evidencia: ev.rows.map((r) => ({
         recordId: r.record_id,
@@ -744,6 +779,10 @@ export class PgMemoryRepository implements MemoryRepository {
     if (filters.estados && filters.estados.length > 0) {
       const list = filters.estados.map((e) => `'${e}'`).join(", ");
       conds.push(`state IN (${list})`);
+    } else {
+      // ui-spec: `debunked` solo se muestra con filtro explícito. Sin el
+      // filtro de estado, se excluye por defecto (P1 review H7).
+      conds.push(`state <> 'debunked'`);
     }
     if (filters.tipos && filters.tipos.length > 0) {
       const list = filters.tipos.map((t) => `'${t}'`).join(", ");
@@ -752,6 +791,8 @@ export class PgMemoryRepository implements MemoryRepository {
     if (filters.q) {
       // Subcadena case-insensitive: se escapan los comodines LIKE y el
       // valor se bind-ea (la entrada del usuario nunca se interpola).
+      // Nota: ILIKE '%…%' no usa índice de texto; aceptable al tamaño de
+      // v1 (la búsqueda seria es la híbrida RRF de `search`).
       params.push(`%${escapeLike(filters.q)}%`);
       conds.push(`text ILIKE $${params.length}`);
     }
@@ -787,8 +828,11 @@ export class PgMemoryRepository implements MemoryRepository {
       title: string;
       summary: string;
       updated_at: Date;
+      evidencia_count: number;
     }>(
-      `SELECT tt.id, tt.title, tt.summary, tt.updated_at
+      `SELECT tt.id, tt.title, tt.summary, tt.updated_at,
+              (SELECT count(*)::int FROM track_evidence te2
+                WHERE te2.track_id = tt.id) AS evidencia_count
        FROM topic_tracks tt
        JOIN track_evidence te ON te.track_id = tt.id
        WHERE te.record_id = $1
@@ -800,6 +844,7 @@ export class PgMemoryRepository implements MemoryRepository {
       titulo: r.title,
       resumen: r.summary,
       actualizadoEn: r.updated_at,
+      evidenciaCount: Number(r.evidencia_count),
     }));
   }
 
