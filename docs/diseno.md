@@ -1,0 +1,146 @@
+# Agent Memory Hub — Diseño (v1)
+
+> Basado en la propuesta NapMem ("Navigate over Pyramid Memory", arXiv 2607.05794),
+> adaptada a un hub de memoria personal para agentes.
+
+## Propósito
+
+Hub central de memoria a largo plazo para los agentes del usuario (Claude, pi,
+orca workers, etc.). Los agentes consultan y escriben memorias vía MCP.
+
+## Decisiones tomadas
+
+### D1. Storage: PGlite (embebido)
+- PGlite (Postgres WASM en Node) con extensión **pgvector**
+  (`@electric-sql/pglite-pgvector`).
+- FTS (`tsvector`) del core de Postgres para keywords.
+- Cero Docker / cero Postgres gestionado (dolor de la versión anterior:
+  ~170 intervenciones de permisos setgid, ~160 dumps de logs).
+
+### D2. Topología: hub único, un proceso dueño del data dir
+- PGlite permite **un solo proceso** por directorio de datos (sin red,
+  sin acceso concurrente multi-proceso).
+- El hub es un proceso long-running (servidor MCP). Todos los agentes
+  se conectan por MCP.
+- Dev: PGlite local, data dir dentro del proyecto.
+- Multi-máquina: affair aparte (fase 2: hub en un host + MCP por HTTP,
+  o respaldo del data dir). No resolver en v1.
+
+### D3. Embeddings in-process
+- Modelo: **`paraphrase-multilingual-MiniLM-L12-v2`** (384 dims),
+  contenido mixto español/inglés.
+- Runtime: `@huggingface/transformers` (transformers.js, ONNX). Sin
+  Python/CUDA/APIs externas. Modelo cacheado tras la primera descarga.
+- Latencia esperada: ~50–150 ms por embed en CPU — aceptable para
+  vectorizar la query en cada búsqueda.
+- Se descarta el modelo del paper (Qwen3-Embedding-0.6B): inviable
+  in-process para búsqueda interactiva (1–3 s por embed en CPU).
+
+### D4. Reglas anti-corrupción
+1. Interface `EmbeddingProvider`: `embed(texts[]) => float32[][]`.
+   Cambiar de modelo no toca el resto del sistema.
+2. Tabla `config` en PGlite con `model_id` + `dimensión`. Al arrancar,
+   validar que el modelo configurado == modelo con el que se vectorizó
+   la data. Si no matchean: fail loud + re-indexación explícita.
+   **Nunca** mezclar vectores de modelos distintos en un mismo índice.
+
+### D5. Retrieval híbrido
+- Búsqueda = pgvector (similitud coseno) + FTS (keywords), combinadas
+  con **RRF** (reciprocal rank fusion), siguiendo a NapMem.
+- Cada entrada de conocimiento tiene texto + keywords explícitas.
+
+### D6. Capa de configuración con agente curador LLM externo (resuelve P1/P4)
+- El hub NO trae LLM propio: tiene una **capa de configuración** con la
+  URL del agente, protocolo **compatible OpenAI** (`/v1/chat/completions`).
+- Modelos previstos: **Qwen 35B** o **DeepSeek Flash 4.1** (modelos
+  grandes: el curador hace tareas de juicio — reconciliar, resumir —).
+- El curador cumple el rol de NapMem/Hex Knowledge Engine: destilar
+  records desde raw, reconciliar (store/skip/update/merge), escribir topic
+  tracks y refrescar el profile.
+- **Corre por horario** (schedule tipo cron, ej. nocturno), como el
+  Curator Agent de Hex — no en el camino de una búsqueda. Además de un
+  trigger manual vía herramienta MCP (`run_curator`).
+- Los trabajos del schedule se encolan en PGlite (tabla de jobs) para
+  idempotencia y reintentos.
+
+### D7. Pirámide completa — 4 capas (resuelve P2)
+1. **Raw entries** — append-only, fuente de evidencia (JSONL-like en SQL).
+2. **Records** — unidades semánticas tipadas con estado (ver D8/D9).
+3. **Topic tracks** — narrativas de mediano plazo (máx ~20), con links a
+   records de evidencia.
+4. **Profile** — resumen de atributos/preferencias estables, presupuesto
+   de largo, con restore del anterior si la validación falla.
+- Capas 3 y 4 las escribe el agente curador (D6), no los agentes clientes.
+
+### D8. Tipos de record (resuelve P3)
+`fact` | `event` | `instruction` | `preference` | `decision` | `link`
+(decision y link agregadas sobre la lista de NapMem).
+
+### D9. Estado epistémico del record (concepto Knowledge Engine, hex.tech)
+Cada record lleva un **estado** que expresa su nivel de confianza:
+
+| Estado | Significado |
+|---|---|
+| `learning` | Apprendido de una fuente única; default al insertar |
+| `backed` | Corroborado por evidencia adicional / múltiples fuentes |
+| `verified` | Validado (por el curador o por un humano) |
+| `disputed` | Evidencia contradictoria detectada; se conservan ambas caras |
+| `debunked` | Refutado; se conserva pero sale del retrieval por defecto |
+
+- **Transiciones**: las setea el curador (en su corrida de schedule) al
+  reconciliar (ej: nueva evidencia contradictoria → `disputed`), y los
+  agentes/humanos vía herramienta MCP (`set_state` con justificación +
+  provenance).
+- **Nunca borrar**: `debunked` se conserva (provenance e histórico);
+  el retrieval por defecto excluye `debunked` e incluye los demás.
+- **Disputed es visible**: si un search devuelve records `disputed`, se
+  retornan ambas versiones marcadas, para que el agente sepa del gap en
+  vez de elegir un bando en silencio (idea central de Hex KE).
+- Opcional fase 2: tracking de uso (cuándo/cuánto se retrievió cada record)
+  como señal de confianza, igual que Hex.
+
+### D10. Superficie de herramientas MCP (resuelve P5)
+Síntesis: **NapMem** aporta la navegación granular con provenance;
+**Hex KE** aporta captura barata + curador programado + bucle de feedback.
+
+**Escritura — dos vías:**
+- `capture(texto, fuente?)` → raw entry. Barato, sin juicio, append-only;
+  el curador lo destila en su corrida (como el Curator Agent de Hex).
+- `remember(texto, tipo, keywords[])` → record directo, estado
+  `learning`. Para cuando el agente ya destiló.
+
+**Mantenimiento:**
+- `update_record(id, texto?, tipo?, keywords?)`
+- `set_state(id, estado, justificacion)` — agentes/humanos.
+- `feedback(id, "useful" | "contradicts", nota?)` — el agente reporta el
+  uso real de una memoria: `useful` empuja hacia `backed`/`verified`,
+  `contradicts` marca `disputed`. Los estados los mueve tanto el curador
+  en batch como el uso real (bucle de confianza de Hex).
+
+**Lectura — navegación descendente:**
+- `search(query, {tipos, estados, layer: records|raw|all, limit})` →
+  híbrido RRF; excluye `debunked` por defecto; `disputed` retorna ambas
+  caras marcadas. Cada hit trae `id, tipo, estado, texto, keywords,
+  refs_provenance`.
+- `get(id)` → record completo + evidencia raw enlazada (provenance).
+- `read(track_id | "profile")` → capa narrativa alta.
+- Fallback estilo Hex: si `search` sobre records no da nada, el agente
+  puede buscar en raw (`layer=raw`) — el grafo primero, la evidencia
+  cruda solo para descubrir algo nuevo.
+
+**Ops:**
+- `run_curator` — trigger manual del schedule (D6).
+
+## Fuera de alcance v1
+- Sincronización multi-máquina (data dir local).
+- Consola web (la versión anterior la tenía desde el arranque; prematuro).
+- Señales de confianza automáticas por frecuencia de uso (fase 2; el
+  feedback explícito sí está en v1, ver D10).
+
+## Próximos pasos (diseño, sin código)
+1. Schema SQL de PGlite: tablas `raw_entries`, `records`, `topic_tracks`,
+   `profile`, `config`, `jobs`, índices pgvector + tsvector, constraints
+   de enums (tipo, estado) y FKs de provenance.
+2. Contrato de cada herramienta MCP (entradas/salidas, errores).
+3. Prompt/contrato del curador (tareas: destilar, reconciliar,
+   actualizar tracks, refrescar profile, transiciones de estado).
