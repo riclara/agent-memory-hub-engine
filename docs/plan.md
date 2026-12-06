@@ -17,12 +17,13 @@ enums + 12 tablas + índices, capa `config` (get/set/validate), CLI
 `amh init`/`amh start` mínimo (arranca PGlite, corre migración y
 `job validate`).
 **Aceptación**:
-- [ ] `amh init` crea data dir + config por defecto y corre la migración sin errores
-- [ ] Las tablas y enums existen con los índices HNSW/tsvector/GIN del schema
-- [ ] `config` guarda y recupera claves jsonb; `validate` falla ruidoso si
+- [x] `amh init` crea data dir + config por defecto y corre la migración sin errores
+- [x] Las tablas y enums existen con los índices HNSW/tsvector/GIN del schema
+- [x] `config` guarda y recupera claves jsonb; `validate` falla ruidoso si
       `embedding.model_id`/`dim` no matchean la data indexada
-- [ ] Test: abrir el data dir dos veces en procesos distintos falla o se
-      detecta (dueño único, D2)
+- [x] Test: abrir el data dir dos veces en procesos distintos falla o se
+      detecta (dueño único, D2) — lockfile `hub.lock` + detección de pid
+      vivo; probado también end-to-end con `amh start` + `amh doctor`.
 
 ## H2. Embeddings in-process
 **Docs**: `diseno.md` D3/D4.
@@ -119,7 +120,7 @@ unit systemd generado, README de instalación.
 
 | Hito | Estado |
 |---|---|
-| H1 Esqueleto + schema | [ ] |
+| H1 Esqueleto + schema | [x] |
 | H2 Embeddings | [ ] |
 | H3 Escrituras | [ ] |
 | H4 Lecturas | [ ] |

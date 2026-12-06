@@ -1,0 +1,150 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { openStore, StoreLockedError, type Store } from "../src/db/store.js";
+import {
+  ensureDefaults,
+  validateConfig,
+  setConfig,
+  getConfig,
+} from "../src/config.js";
+
+let dataDir: string;
+let store: Store | undefined;
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(path.join(tmpdir(), "amh-test-"));
+});
+
+afterEach(async () => {
+  await store?.close();
+  store = undefined;
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+describe("H1: store + migraciones", () => {
+  it("crea el data dir, aplica la migración y deja el schema completo", async () => {
+    store = await openStore(dataDir);
+
+    const tables = await store.pg.query<{ tablename: string }>(
+      `SELECT tablename FROM pg_tables WHERE schemaname = 'public'`,
+    );
+    const names = tables.rows.map((r) => r.tablename).sort();
+    for (const expected of [
+      "config",
+      "jobs",
+      "raw_entries",
+      "records",
+      "record_sources",
+      "record_relations",
+      "record_state_changes",
+      "feedback",
+      "review_items",
+      "topic_tracks",
+      "track_evidence",
+      "profile",
+      "profile_history",
+    ]) {
+      expect(names, `tabla ${expected}`).toContain(expected);
+    }
+
+    // Enums del contrato
+    const enums = await store.pg.query<{ typname: string }>(
+      `SELECT t.typname FROM pg_type t JOIN pg_namespace n
+       ON n.oid = t.typnamespace WHERE n.nspname = 'public' AND t.typtype = 'e'`,
+    );
+    const enumNames = enums.rows.map((r) => r.typname);
+    for (const expected of [
+      "record_type",
+      "record_state",
+      "job_kind",
+      "job_status",
+      "feedback_verdict",
+      "relation_kind",
+      "review_kind",
+      "review_status",
+    ]) {
+      expect(enumNames, `enum ${expected}`).toContain(expected);
+    }
+
+    // Índices clave: HNSW vectoriales y GIN de FTS
+    const indexes = await store.pg.query<{ indexname: string }>(
+      `SELECT indexname FROM pg_indexes WHERE schemaname = 'public'`,
+    );
+    const idx = indexes.rows.map((r) => r.indexname);
+    for (const expected of ["raw_vec_idx", "rec_vec_idx", "raw_tsv_idx", "rec_tsv_idx", "rec_state_idx"]) {
+      expect(idx, `índice ${expected}`).toContain(expected);
+    }
+
+    // Migración registrada e idempotente
+    const mig = await store.pg.query<{ count: string }>(
+      "SELECT count(*)::text AS count FROM schema_migrations",
+    );
+    expect(mig.rows[0].count).toBe("1");
+  });
+
+  it("detecta un data dir ocupado por otro proceso vivo (lock, D2)", async () => {
+    // Simular lock con el pid actual (vivo).
+    await writeFile(path.join(dataDir, "hub.lock"), String(process.pid));
+    await expect(openStore(dataDir)).rejects.toThrow(StoreLockedError);
+  });
+
+  it("reclama un lock huérfano (pid muerto)", async () => {
+    // Un pid muy alto casi seguro muerto.
+    await writeFile(path.join(dataDir, "hub.lock"), "4294967");
+    store = await openStore(dataDir);
+    expect(store).toBeDefined();
+  });
+});
+
+describe("H1: config (D4)", () => {
+  it("ensureDefaults siembra las 6 claves sin pisar existentes", async () => {
+    store = await openStore(dataDir);
+    await setConfig(store.pg, "server", { host: "0.0.0.0", port: 9999, token: "t" });
+    await ensureDefaults(store.pg);
+
+    const server = await getConfig(store.pg, "server");
+    expect(server).toEqual({ host: "0.0.0.0", port: 9999, token: "t" });
+    const embedding = await getConfig(store.pg, "embedding");
+    expect(embedding).toMatchObject({ dim: 384 });
+  });
+
+  it("validateConfig pasa con defaults", async () => {
+    store = await openStore(dataDir);
+    await ensureDefaults(store.pg);
+    const result = await validateConfig(store.pg);
+    expect(result.ok, result.errors.join("; ")).toBe(true);
+  });
+
+  it("validateConfig falla ruidoso si falta config.embedding", async () => {
+    store = await openStore(dataDir);
+    await ensureDefaults(store.pg);
+    await store.pg.query("DELETE FROM config WHERE key = 'embedding'");
+    const result = await validateConfig(store.pg);
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.includes("embedding"))).toBe(true);
+  });
+
+  it("validateConfig falla si la data vectorizada no matchea la dim de config (D4)", async () => {
+    store = await openStore(dataDir);
+    await ensureDefaults(store.pg);
+
+    // Insertar un record con vector válido de 384 dims.
+    const vec384 = "[" + Array.from({ length: 384 }, (_, i) => (i % 10) * 0.1).join(",") + "]";
+    await store.pg.query(
+      `INSERT INTO records (id, type, text, embedding)
+       VALUES (gen_random_uuid(), 'fact', 'x', $1::vector)`,
+      [vec384],
+    );
+
+    // Config pasa a declarar otra dimensión (como tras cambiar de modelo).
+    await setConfig(store.pg, "embedding", {
+      model_id: "otro-modelo",
+      dim: 768,
+    });
+    const result = await validateConfig(store.pg);
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.includes("reindexación"))).toBe(true);
+  });
+});

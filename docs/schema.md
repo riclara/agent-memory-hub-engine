@@ -82,7 +82,7 @@ CREATE TABLE raw_entries (
   source     text,                      -- 'capture' | 'session' | 'manual'
   text       text NOT NULL,
   embedding  vector(384) NOT NULL,
-  tsv        tsvector GENERATED ALWAYS AS (to_tsvector('simple', text)) STORED,
+  tsv        tsvector GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, text)) STORED,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX raw_vec_idx  ON raw_entries USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
@@ -100,7 +100,7 @@ CREATE TABLE records (
   keywords   text[] NOT NULL DEFAULT '{}',
   embedding  vector(384) NOT NULL,
   tsv        tsvector GENERATED ALWAYS AS (
-               to_tsvector('simple', text || ' ' || array_to_string(keywords, ' '))
+               to_tsvector('simple'::regconfig, text || ' ' || amh_join_keywords(keywords))
              ) STORED,
   created_by text,                      -- agente/humano que lo escribió
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -288,6 +288,12 @@ GROUP BY r.id ORDER BY score DESC LIMIT $2;
 
 ## Decisiones de revisión (aceptadas)
 
+0. **Detalle de implementación (descubierto en H1)**: el literal
+   `'simple'` resuelve a la overload *stable* de `to_tsvector` y
+   `array_to_string` también es *stable* (collation); para columnas
+   generadas hace falta `'simple'::regconfig` y un wrapper
+   `amh_join_keywords(text[])` declarado `IMMUTABLE` (seguro: solo
+   concatena con separador fijo).
 1. **Índice vectorial: HNSW** (`m=16, ef_construction=64`) sobre
    `vector_cosine_ops` en `records` y `raw_entries`. (IVFFlat descartado.)
 2. **Keywords: array libre** de texto en v1; el curador puede
