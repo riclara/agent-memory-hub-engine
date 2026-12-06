@@ -155,15 +155,20 @@ Hallazgos de la review externa (A1–A6, M1–M11). Estado:
 - M11 tests herméticos con `FakeEmbeddingProvider` (sin red); tests
   incluidos en el typecheck (`tsconfig.test.json`).
 
-**P2 (parcial — hecho el refactor de arquitectura; el resto queda)**:
+**P2 (higiene cerrada)**:
 - [x] `MemoryRepository` (puerto) + `PgMemoryRepository` (adaptador
       PGlite, depende solo de `SqlExecutor`) + `MemoryService`
       (reglas, identidad, transacciones, mapeo de errores DB →
       `internal`). El dominio (`types.ts`) no depende de infra:
       incluye `STATE_TRANSITIONS` como dato para H5.
+- [x] README + LICENSE (MIT) + ESLint (`npm run lint`) + CI GitHub
+      Actions (Node 22 y 24: lint, typecheck, test, build, `npm pack`).
+- [x] `amh doctor` completo: data dir, tablas, índice de embeddings,
+      config, migraciones pendientes, jobs failed/queued, modelo
+      cacheado y estado de providers (curador/decision).
+- [x] Medición de latencia documentada (criterio H2) — ver
+      `bench.md`: cold ~3.6 s, warm ~1.8 ms/texto, modelo ~130 MB.
 - [ ] Matriz de transiciones consumida por `set_state` (H5).
-- README/LICENSE/CI/lint; `doctor` completo (providers/jobs).
-- Medición de latencia documentada (criterio H2).
 
 ---
 

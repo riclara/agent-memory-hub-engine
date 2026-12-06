@@ -2,12 +2,12 @@
 import { Command } from "commander";
 import os from "node:os";
 import path from "node:path";
+import { existsSync, readdirSync } from "node:fs";
 import { openStore, StoreLockedError } from "./db/store.js";
 import {
   ensureDefaults,
   validateConfig,
   getConfig,
-  CONFIG_KEYS,
 } from "./config.js";
 import { createEmbeddingProvider } from "./embeddings/index.js";
 
@@ -159,6 +159,87 @@ program
         for (const e of result.errors) console.error(`  - ${e}`);
         process.exitCode = 1;
       }
+
+      // Migraciones pendientes (archivos disponibles vs schema_migrations).
+      const migDir = path.join(
+        path.dirname(new URL(import.meta.url).pathname),
+        "db",
+        "migrations",
+      );
+      const disponibles = existsSync(migDir)
+        ? readdirSync(migDir).filter((f) => f.endsWith(".sql")).sort()
+        : [];
+      const aplicadas = await store.pg.query<{ name: string }>(
+        "SELECT name FROM schema_migrations",
+      );
+      const pendientes = disponibles.filter(
+        (f) => !aplicadas.rows.some((r) => r.name === f),
+      );
+      if (pendientes.length > 0) {
+        console.error(
+          `✗ Migraciones pendientes: ${pendientes.join(", ")} (se aplican al reabrir el hub)`,
+        );
+        process.exitCode = 1;
+      } else {
+        console.log("✓ Migraciones al día");
+      }
+
+      // Jobs: failed y queued/running atorados.
+      const jobs = await store.pg.query<{
+        kind: string;
+        status: string;
+        n: string;
+        oldest: Date | null;
+      }>(
+        `SELECT kind, status, count(*)::text AS n, min(scheduled_at) AS oldest
+         FROM jobs WHERE status IN ('failed', 'queued', 'running')
+         GROUP BY kind, status`,
+      );
+      if (jobs.rows.length === 0) {
+        console.log("✓ Jobs: sin pendientes ni fallidos");
+      } else {
+        for (const j of jobs.rows) {
+          const icon = j.status === "failed" ? "✗" : "·";
+          console.log(
+            `${icon} Jobs ${j.kind}/${j.status}: ${j.n}` +
+              (j.oldest ? ` (más viejo: ${j.oldest.toISOString()})` : ""),
+          );
+          if (j.status === "failed") process.exitCode = 1;
+        }
+      }
+
+      // Modelo de embeddings cacheado.
+      const embedding = (await getConfig(store.pg, "embedding")) as EmbeddingConfig;
+      const modelsDir = path.join(opts.dataDir, "models");
+      const cacheado = existsSync(modelsDir) && readdirSync(modelsDir).length > 0;
+      if (cacheado) {
+        console.log(`✓ Modelo ${embedding.model_id} cacheado en ${modelsDir}`);
+      } else {
+        console.warn(
+          `· Modelo ${embedding.model_id} sin cachear: la primera escritura ` +
+            "descargará el modelo (requiere red). Corré `amh init` para cachearlo.",
+        );
+      }
+
+      // Providers configurados (no se pinguean: solo se reporta el estado).
+      const curator = (await getConfig(store.pg, "curator")) as {
+        url?: string;
+        model?: string;
+      } | null;
+      const decision = (await getConfig(store.pg, "decision")) as {
+        url?: string;
+        provider?: string;
+      } | null;
+      console.log(
+        curator?.url
+          ? `✓ Curador configurado: ${curator.url} (${curator.model ?? "sin modelo"})`
+          : "· Curador sin configurar (el schedule del curador no correrá)",
+      );
+      console.log(
+        decision?.url
+          ? `✓ Decision provider configurado: ${decision.url} (${decision.provider ?? "?"})`
+          : "· Decision provider sin configurar (la curaduría de decisiones no correrá)",
+      );
     } finally {
       await store.close();
     }

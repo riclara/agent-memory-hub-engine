@@ -126,7 +126,7 @@ export class MemoryService {
 
       const [vec] = await this.provider.embed([input.texto]);
 
-      let duplicados: DuplicateHit[] = [];
+      const duplicados: DuplicateHit[] = [];
       if (keywords.length > 0) {
         const candidatos = await this.repo.findDuplicateCandidates(
           vec,
