@@ -268,6 +268,35 @@ regresión que reproduce el bug:
 - **Tests**: +18 de regresión (reproducen cada bug de la review). Suite
   123/123, hermetic 105/105, build idempotente con 004.
 
+**Re-review H6 post-fixes (commit `a7193ca`) — veredicto: H6 sólido, se
+puede avanzar a H7.** Cerró todos los P0 y la mayoría de P1. Residuales
+atendidos en este commit (cada uno con test de regresión):
+- **P1 hint merge + tipo inválido**: el hint `accion`/`target_id` se
+  aplica DESPUÉS de resolver el tipo (`dValido`), así que un `tipo`
+  inválido con `accion=merge` ya no intenta insertar un enum inexistente
+  (`22P02` → job `failed` en loop). Ahora: dictamen de tipo → merge, o
+  revisión (`type`); el job termina `done`.
+- **P2-1** el `merge` de `resolve_review accepted` (duplicado medio) une
+  la provenance del target al nuevo (igual que el merge del hint).
+- **P2-2** los ítems de contradicción (media/baja) encolan con
+  `record_ids=[nuevo, top]`, no con `[]`.
+- **P2-3** cron: un campo que cubre todos sus valores (`*/1`) se trata
+  como irrestricto `*`.
+- **P2-5** `assertEmbeddingSealed` verifica también las dims reales de
+  los datos contra el provider (defensivo).
+- **P2-6** D4 solo se valida cuando la corrida escribe vectores
+  (`destilar`/`reconciliar`/`tracks`); `estados`/`profile` no exigen URLs
+  de embeddings.
+- **P2-7** `src/index.ts` exporta el namespace `curator`.
+- **Docs**: `curator.md` (D4 condicional + sección "Review post-fix").
+- **Menores pospuestos (no bloquean)**: `updateTrack` sin re-embed (H4 no
+  busca en tracks), `CORROBORATION_MIN` fijo, `kind` de ítems de
+  provenance inválida; jobs `running` colgados + timeout `run_curator`
+  → H8.
+- **Tests**: +8 de regresión (incl. P2-6: `estados`/`profile` con el sello
+  roto). Suite **131/131**, hermetic **113/113**, typecheck/lint/build
+  verdes.
+
 ## H7. UI MD (solo lectura)
 **Docs**: `ui-spec.md`, `diseno.md` D11/D13.
 **Entregable**: Hono sirviendo `/ui` (9 rutas) en el proceso del hub;

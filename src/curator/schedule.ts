@@ -74,14 +74,18 @@ export function parseCron(expr: string): CronExpr {
   if (parts.length !== 5) {
     throw new Error(`cron de 5 campos esperado, recibido: "${expr}"`);
   }
+  const dom = parseField(parts[2], 1, 31);
+  const dow = parseField(parts[4], 0, 6);
   return {
     minute: parseField(parts[0], 0, 59),
     hour: parseField(parts[1], 0, 23),
-    dom: parseField(parts[2], 1, 31),
+    dom,
     month: parseField(parts[3], 1, 12),
-    dow: parseField(parts[4], 0, 6),
-    domAll: parts[2].trim() === "*",
-    dowAll: parts[4].trim() === "*",
+    dow,
+    // P2-3: "sin restringir" no es solo `*`: también `*/1` (o cualquier
+    // campo que cubra todo el rango) cuenta como dom/dow irrestricto.
+    domAll: parts[2].trim() === "*" || dom.size === 31,
+    dowAll: parts[4].trim() === "*" || dow.size === 7,
   };
 }
 

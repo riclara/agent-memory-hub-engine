@@ -162,9 +162,15 @@ async function runCuratorInner(
     throw new ToolError("validation", "batchSize inválido");
   }
 
-  // P0-2 (D4): fail-loud ANTES de escribir cualquier embedding. Si el
-  // provider/config/index_meta no matchean, no se procesa nada.
-  await assertEmbeddingSealed(deps.pg as unknown as EmbeddingPg, deps.embeddings);
+  // P0-2 (D4): fail-loud ANTES de escribir cualquier embedding. Solo se
+  // valida si la corrida escribe vectores (destilar/reconciliar/tracks);
+  // estados/profile solo leen records y no deben fallar por un índice
+  // legacy sin sellar (P2-6, decisión documentada en curator.md).
+  const escribeEmbeddings =
+    tareas.has("destilar") || tareas.has("reconciliar") || tareas.has("tracks");
+  if (escribeEmbeddings) {
+    await assertEmbeddingSealed(deps.pg as unknown as EmbeddingPg, deps.embeddings);
+  }
 
   const root = new CuratorStore(deps.pg as unknown as SqlExecutor);
   const jobId = await root.createJob("curate");
@@ -300,49 +306,10 @@ async function applyDistilled(
     return;
   }
 
-  // P1-1: `accion`/`target_id` de la destilación como hint validado.
-  // Si el LLM pidió update/merge sobre un target existente y válido, se
-  // aplica directamente (sin depender de la similitud vectorial).
-  if (
-    (d.accion === "update" || d.accion === "merge") &&
-    d.target_id &&
-    isUuid(d.target_id)
-  ) {
-    const target = await mem.getRecord(d.target_id);
-    if (target) {
-      const [vecHint] = await deps.embeddings.embed([d.texto]);
-      if (d.accion === "update") {
-        await mem.updateRecordFields(d.target_id, {
-          text: d.texto,
-          keywords: d.keywords ?? [],
-          embedding: vecHint,
-        });
-        for (const rawId of rawIds) {
-          await cur.insertRecordSource(d.target_id, rawId);
-        }
-        resumen.records_actualizados += 1;
-      } else {
-        // merge: el contenido destilado entra como record nuevo fusionado
-        // en el target (merged_into) y se UNE la provenance (P1-2).
-        const id = await insertRecord(mem, cur, d, vecHint, rawIds);
-        await mem.insertRelation({
-          id: crypto.randomUUID(),
-          fromId: id,
-          toId: d.target_id,
-          kind: "merged_into",
-          note: "merge guiado por la destilación (accion=merge)",
-        });
-        await unionProvenance(cur, d.target_id, id);
-        resumen.records_creados += 1;
-      }
-      return;
-    }
-    // target inexistente → cae al dictamen por similitud (más abajo).
-  }
-
-  // Tipo: si el LLM dio un tipo inválido, se pregunta al DecisionProvider
-  // (P1-6). Si devuelve un tipo válido con confianza alta, se usa; si
-  // no, el record va a revisión.
+  // Tipo (P1-6): se resuelve/valida ANTES del hint de accion/target para
+  // que un tipo inválido nunca llegue a insertRecord (review H6: el hint
+  // de merge salteaba la validación de tipo y reventaba el enum con un
+  // error 22P02 que dejaba el job failed y bloqueaba el reintento).
   let tipo = d.tipo;
   if (!RECORD_TYPES.includes(tipo)) {
     const decision = requireDecision(deps);
@@ -366,6 +333,47 @@ async function applyDistilled(
     }
   }
   const dValido: DistilledRecord = { ...d, tipo };
+
+  // P1-1: `accion`/`target_id` de la destilación como hint validado.
+  // Si el LLM pidió update/merge sobre un target existente y válido, se
+  // aplica directamente (sin depender de la similitud vectorial). Usa
+  // dValido (tipo ya resuelto) para no insertar un enum inválido.
+  if (
+    (dValido.accion === "update" || dValido.accion === "merge") &&
+    dValido.target_id &&
+    isUuid(dValido.target_id)
+  ) {
+    const target = await mem.getRecord(dValido.target_id);
+    if (target) {
+      const [vecHint] = await deps.embeddings.embed([dValido.texto]);
+      if (dValido.accion === "update") {
+        await mem.updateRecordFields(dValido.target_id, {
+          text: dValido.texto,
+          keywords: dValido.keywords ?? [],
+          embedding: vecHint,
+        });
+        for (const rawId of rawIds) {
+          await cur.insertRecordSource(dValido.target_id, rawId);
+        }
+        resumen.records_actualizados += 1;
+      } else {
+        // merge: el contenido destilado entra como record nuevo fusionado
+        // en el target (merged_into) y se UNE la provenance (P1-2).
+        const id = await insertRecord(mem, cur, dValido, vecHint, rawIds);
+        await mem.insertRelation({
+          id: crypto.randomUUID(),
+          fromId: id,
+          toId: dValido.target_id,
+          kind: "merged_into",
+          note: "merge guiado por la destilación (accion=merge)",
+        });
+        await unionProvenance(cur, dValido.target_id, id);
+        resumen.records_creados += 1;
+      }
+      return;
+    }
+    // target inexistente → cae al dictamen por similitud (más abajo).
+  }
 
   const [vec] = await deps.embeddings.embed([d.texto]);
   // P0-4: candidatos por similitud pura (sin exigir keywords solapadas).
@@ -500,11 +508,12 @@ async function applyDistilled(
 
     if (resCon === "mid") {
       // Confianza media: se conserva el record (nada se pierde) y va a
-      // revisión con la evidencia.
-      await insertRecord(mem, cur, dValido, vec, rawIds);
+      // revisión con la evidencia. P2-2: el item lleva [nuevo, top] para
+      // que la UI/agente pueda navegar desde el item a los records.
+      const idCon = await insertRecord(mem, cur, dValido, vec, rawIds);
       await queueReview(mem, {
         kind: "contradiction",
-        recordIds: [],
+        recordIds: [idCon, top.id],
         resumen: `Posible contradicción (confianza ${con.confidence.toFixed(2)}): ${dValido.texto.slice(0, 120)}`,
         evidencia: {
           candidato: { id: top.id, text: top.text },
@@ -522,10 +531,10 @@ async function applyDistilled(
       // P1-3: contradicción de confianza baja TAMBIÉN va a revisión
       // (curator.md: "preferimos ruido revisable a perder una
       // contradicción"). El record se conserva como learning.
-      await insertRecord(mem, cur, dValido, vec, rawIds);
+      const idCon = await insertRecord(mem, cur, dValido, vec, rawIds);
       await queueReview(mem, {
         kind: "low_confidence",
-        recordIds: [],
+        recordIds: [idCon, top.id],
         resumen: `Posible contradicción de baja confianza (${con.confidence.toFixed(2)}): ${dValido.texto.slice(0, 120)}`,
         evidencia: {
           candidato: { id: top.id, text: top.text },

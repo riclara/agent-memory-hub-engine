@@ -44,6 +44,25 @@ export async function assertEmbeddingSealed(
         `requerida (D4).`,
     );
   }
+  // P2-5: además del sello (index_meta), verificar las dimensiones
+  // REALES de la data vectorizada. Un import manual con dims distintas y
+  // un index_meta existente podría pasar el chequeo de arriba.
+  const dimsRes = await pg.query<{ dim: number }>(
+    `SELECT DISTINCT vector_dims(embedding) AS dim FROM records
+      WHERE embedding IS NOT NULL
+     UNION
+     SELECT DISTINCT vector_dims(embedding) FROM raw_entries
+      WHERE embedding IS NOT NULL`,
+  );
+  for (const row of dimsRes.rows) {
+    if (row.dim !== provider.dim) {
+      throw new ToolError(
+        "embedding_mismatch",
+        `La data usa vectores de dim ${row.dim} pero el provider es ` +
+          `${provider.dim}d (D4). Reindexá o corregí el import.`,
+      );
+    }
+  }
   const metaRes = await pg.query<{ model_id: string; dim: number }>(
     "SELECT model_id, dim FROM index_meta WHERE id = 1",
   );

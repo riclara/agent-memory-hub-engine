@@ -61,6 +61,8 @@ export interface MemoryRepository {
   searchRecords(params: SearchParams): Promise<SearchHitRow[]>;
   searchRaw(params: SearchParams): Promise<SearchHitRow[]>;
   getProvenance(recordId: string): Promise<string[]>;
+  /** H6 review (P2-1): inserta una fuente de provenance record→raw. */
+  insertRecordSource(recordId: string, rawId: string): Promise<void>;
   /** M4: provenance de varios records en una sola query. */
   getProvenanceBatch(recordIds: string[]): Promise<Map<string, string[]>>;
   getEvidence(recordId: string): Promise<EvidenceItem[]>;
@@ -524,6 +526,14 @@ export class PgMemoryRepository implements MemoryRepository {
       [recordId],
     );
     return res.rows.map((r) => r.raw_id);
+  }
+
+  async insertRecordSource(recordId: string, rawId: string): Promise<void> {
+    await this.exec.query(
+      `INSERT INTO record_sources (record_id, raw_id) VALUES ($1, $2)
+       ON CONFLICT DO NOTHING`,
+      [recordId, rawId],
+    );
   }
 
   async getProvenanceBatch(recordIds: string[]): Promise<Map<string, string[]>> {

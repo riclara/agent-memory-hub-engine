@@ -122,6 +122,14 @@ export async function applyAccionSugerida(
           note: `merge aceptado en review item ${item.id}`,
         });
       }
+      // P2-1 (review H6): el merge de resolve_review TAMBIÉN une la
+      // provenance — copia las fuentes del target al record del item,
+      // consistente con el merge del pipeline (curator.md). Corre en la
+      // misma tx que la resolución.
+      const fuentes = await repo.getProvenance(target);
+      for (const rawId of fuentes) {
+        await repo.insertRecordSource(recordId, rawId);
+      }
       return;
     }
     case "retype": {

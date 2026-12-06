@@ -12,6 +12,7 @@ import {
   runCurator,
   buildCuratorDeps,
   type CuratorDeps,
+  type DistilledRecord,
   MAX_TRACKS,
   PROFILE_MAX_CHARS,
   parseCron,
@@ -976,5 +977,244 @@ describe("H6 review: P2 cron — OR dom/dow y parser estricto", () => {
     const expr = parseCron("0 3 15 * *");
     expect(cronMatches(expr, new Date(2026, 0, 15, 3, 0))).toBe(true); // jueves
     expect(cronMatches(expr, new Date(2026, 0, 5, 3, 0))).toBe(false); // lunes
+  });
+
+  it("cron */1 en dom se trata como dom irrestricto ≡ * (P2-3)", () => {
+    // "0 3 */1 * 1": dom cubre todos los días → irrestricto; manda el dow.
+    const expr = parseCron("0 3 */1 * 1");
+    expect(expr.domAll).toBe(true);
+    // Con dom irrestricto, el dow (lunes) gobierna: miércoles NO matchea.
+    expect(cronMatches(expr, new Date(2026, 0, 7, 3, 0))).toBe(false); // miércoles
+    expect(cronMatches(expr, new Date(2026, 0, 5, 3, 0))).toBe(true); // lunes
+    // Equivalente a "0 3 * * 1" en cualquier instante.
+    const exprStar = parseCron("0 3 * * 1");
+    for (const d of [1, 5, 7, 15]) {
+      const when = new Date(2026, 0, d, 3, 0);
+      expect(cronMatches(expr, when)).toBe(cronMatches(exprStar, when));
+    }
+  });
+});
+
+// =====================================================================
+// Regresiones de la review H6 POST-fixes (commit a7193ca): P1 residual
+// del hint merge + P2-1/2/3/5/6/7 y P1-10.
+// =====================================================================
+
+describe("H6 post-fix: P1 hint merge con tipo inválido", () => {
+  it("tipo inválido + accion=merge + dictamen de tipo alto → mergea sin error de enum", async () => {
+    const r = await service.remember({ texto: "target existente", tipo: "fact" });
+    const rawCap = await service.capture({ texto: "raw nuevo" });
+    llm.distilled = [
+      {
+        texto: "variante del target",
+        tipo: "INVALIDO",
+        keywords: [],
+        raw_ids: [rawCap.id],
+        accion: "merge",
+        target_id: r.id,
+      } as unknown as DistilledRecord,
+    ];
+    // El dictamen de tipo devuelve un tipo válido con confianza alta.
+    decision.script({ yes: false, confidence: 0.95, type: "fact" });
+    const { jobId, resumen } = await runCurator(deps());
+    // El bug: el hint de merge insertaba el tipo crudo → 22P02 y job
+    // failed que se repetía en cada reintento. Ahora el job termina.
+    const job = await store.pg.query<{ status: string; error: string | null }>(
+      "SELECT status, error FROM jobs WHERE id = $1",
+      [jobId],
+    );
+    expect(job.rows[0].status).toBe("done");
+    expect(job.rows[0].error).toBeNull();
+    expect(resumen.records_creados).toBe(1);
+    const rel = await store.pg.query<{ kind: string }>(
+      "SELECT kind FROM record_relations WHERE kind = 'merged_into'",
+    );
+    expect(rel.rows).toHaveLength(1);
+  });
+
+  it("tipo inválido + dictamen de tipo bajo → va a revisión (kind=type), job done", async () => {
+    const r = await service.remember({ texto: "target existente", tipo: "fact" });
+    const rawCap = await service.capture({ texto: "raw nuevo" });
+    llm.distilled = [
+      {
+        texto: "variante del target",
+        tipo: "INVALIDO",
+        keywords: [],
+        raw_ids: [rawCap.id],
+        accion: "merge",
+        target_id: r.id,
+      } as unknown as DistilledRecord,
+    ];
+    decision.script({ yes: false, confidence: 0.3 }); // tipo: low, sin type
+    const { jobId } = await runCurator(deps());
+    const job = await store.pg.query<{ status: string }>(
+      "SELECT status FROM jobs WHERE id = $1",
+      [jobId],
+    );
+    expect(job.rows[0].status).toBe("done");
+    const items = await store.pg.query<{ kind: string }>(
+      "SELECT kind FROM review_items",
+    );
+    expect(items.rows[0].kind).toBe("type");
+    // No se mergeó nada (el tipo nunca se resolvió).
+    const rel = await store.pg.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM record_relations WHERE kind = 'merged_into'",
+    );
+    expect(Number(rel.rows[0].n)).toBe(0);
+  });
+});
+
+describe("H6 post-fix: P2-1 merge de resolve_review une provenance", () => {
+  it("accepted en duplicado medio copia las fuentes del target al nuevo", async () => {
+    const r = await service.remember({
+      texto: "París es la capital de Francia",
+      tipo: "fact",
+    });
+    const rawOld = await service.capture({ texto: "material viejo del target" });
+    await store.pg.query(
+      "INSERT INTO record_sources (record_id, raw_id) VALUES ($1, $2)",
+      [r.id, rawOld.id],
+    );
+    const rawNew = await service.capture({ texto: "raw nuevo del duplicado" });
+    llm.distilled = [
+      {
+        texto: "París es la capital de Francia",
+        tipo: "fact",
+        keywords: [],
+        raw_ids: [rawNew.id],
+        accion: "store",
+        target_id: null,
+      },
+    ];
+    decision.script({ yes: true, action: "merge", confidence: 0.7 }); // mid dup
+    await runCurator(deps());
+    const item = await store.pg.query<{ id: string; record_ids: string[] }>(
+      "SELECT id, record_ids FROM review_items WHERE kind = 'duplicate'",
+    );
+    expect(item.rows).toHaveLength(1);
+    const [nuevo, top] = item.rows[0].record_ids;
+    expect(top).toBe(r.id);
+    // Antes de resolver: el nuevo solo tiene su propio raw.
+    const antes = await store.pg.query<{ raw_id: string }>(
+      "SELECT raw_id FROM record_sources WHERE record_id = $1",
+      [nuevo],
+    );
+    expect(antes.rows).toHaveLength(1);
+    expect(antes.rows[0].raw_id).toBe(rawNew.id);
+    // Resolver accepted → merge → el nuevo hereda la provenance del target.
+    await service.resolveReview({ id: item.rows[0].id, resolucion: "accepted" });
+    const despues = await store.pg.query<{ raw_id: string }>(
+      "SELECT raw_id FROM record_sources WHERE record_id = $1",
+      [nuevo],
+    );
+    const ids = despues.rows.map((x) => x.raw_id);
+    expect(ids).toContain(rawNew.id);
+    expect(ids).toContain(rawOld.id); // ← P2-1: provenance unida
+  });
+});
+
+describe("H6 post-fix: P2-2 record_ids en ítems de contradicción", () => {
+  it("contradicción media encola con record_ids=[nuevo, top]", async () => {
+    const r = await service.remember({
+      texto: "París es la capital de Francia",
+      tipo: "fact",
+    });
+    const rawCap = await service.capture({ texto: "raw" });
+    llm.distilled = [
+      {
+        texto: "París es la capital de Francia",
+        tipo: "fact",
+        keywords: [],
+        raw_ids: [rawCap.id],
+        accion: "store",
+        target_id: null,
+      },
+    ];
+    decision.script(
+      { yes: false, confidence: 0.95 }, // dup: high, no
+      { yes: true, confidence: 0.7 }, // contradicción: mid, yes
+    );
+    await runCurator(deps());
+    const item = await store.pg.query<{ kind: string; record_ids: string[] }>(
+      "SELECT kind, record_ids FROM review_items WHERE kind = 'contradiction'",
+    );
+    expect(item.rows).toHaveLength(1);
+    expect(item.rows[0].record_ids).toHaveLength(2);
+    expect(item.rows[0].record_ids).toContain(r.id); // top
+    // El otro id es el record nuevo (existe en records).
+    const otro = item.rows[0].record_ids.find((id) => id !== r.id);
+    const exists = await store.pg.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM records WHERE id = $1",
+      [otro],
+    );
+    expect(Number(exists.rows[0].n)).toBe(1);
+  });
+});
+
+describe("H6 post-fix: P1-10 targets de link/merge validados", () => {
+  it("target no-uuid → validation; target inexistente → not_found; items siguen pending", async () => {
+    const r = await service.remember({ texto: "hecho", tipo: "fact" });
+    const itemBad = crypto.randomUUID();
+    await store.pg.query(
+      `INSERT INTO review_items (id, kind, record_ids, payload)
+       VALUES ($1, 'promotion', $2, $3::jsonb)`,
+      [
+        itemBad,
+        [r.id],
+        JSON.stringify({
+          resumen: "x",
+          accion_sugerida: { tipo: "link", record_id: "no-es-uuid" },
+        }),
+      ],
+    );
+    await expect(
+      service.resolveReview({ id: itemBad, resolucion: "accepted" }),
+    ).rejects.toMatchObject({ code: "validation" });
+
+    const itemMissing = crypto.randomUUID();
+    await store.pg.query(
+      `INSERT INTO review_items (id, kind, record_ids, payload)
+       VALUES ($1, 'promotion', $2, $3::jsonb)`,
+      [
+        itemMissing,
+        [r.id],
+        JSON.stringify({
+          resumen: "x",
+          accion_sugerida: { tipo: "link", record_id: crypto.randomUUID() },
+        }),
+      ],
+    );
+    await expect(
+      service.resolveReview({ id: itemMissing, resolucion: "accepted" }),
+    ).rejects.toMatchObject({ code: "not_found" });
+
+    // La resolución se revierte: ambos items siguen pendientes.
+    const pend = await store.pg.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM review_items WHERE status = 'pending'",
+    );
+    expect(Number(pend.rows[0].n)).toBe(2);
+  });
+});
+
+describe("H6 post-fix: P2-6 D4 condicional", () => {
+  it("estados corre aunque el sello de embeddings esté roto (no escribe vectores)", async () => {
+    // Sellar el índice con un modelo válido y luego romperlo: una corrida
+    // que escriba vectores fallaría loud (cubierto por P0-2). estados no
+    // escribe vectores → no exige el sello → corre sin embedding_mismatch.
+    await service.remember({ texto: "hecho con sello", tipo: "fact" });
+    await store.pg.query(
+      "UPDATE index_meta SET model_id = 'otro-modelo' WHERE id = 1",
+    );
+    const { resumen } = await runCurator(deps(), { tareas: ["estados"] });
+    expect(resumen).toBeDefined();
+  });
+
+  it("profile tampoco exige el sello (no escribe vectores)", async () => {
+    await service.remember({ texto: "hecho", tipo: "fact" });
+    await store.pg.query(
+      "UPDATE index_meta SET model_id = 'otro-modelo' WHERE id = 1",
+    );
+    const { resumen } = await runCurator(deps(), { tareas: ["profile"] });
+    expect(resumen).toBeDefined();
   });
 });

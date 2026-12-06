@@ -133,10 +133,13 @@ de insertarse (misma ronda o la siguiente).
   serializa corridas con un mutex in-process. Scheduler, CLI (`amh
   curate`) y MCP (`run_curator`) pasan por el mismo camino, así que dos
   corridas concurrentes no procesan el mismo raw dos veces.
-- **D4 (P0-2):** toda corrida valida `config.embedding` + `index_meta` +
-  provider ANTES de escribir (`assertEmbeddingSealed`) y sella el índice
-  en la misma tx que escribe el primer embedding. Un mismatch de modelo
-  falla loud (`embedding_mismatch`) sin escribir nada.
+- **D4 (P0-2):** toda corrida que escribe vectores (`destilar`,
+  `reconciliar`, `tracks`) valida `config.embedding` + `index_meta` +
+  provider + **dims reales de los datos** ANTES de escribir
+  (`assertEmbeddingSealed`) y sella el índice en la misma tx que escribe
+  el primer embedding. Un mismatch de modelo o de dimensión falla loud
+  (`embedding_mismatch`) sin escribir nada. Las tareas que no escriben
+  vectores (`estados`, `profile`) no exigen el sello (P2-6).
 - **Operación pendiente (H8):** recuperar jobs `running` colgados si el
   proceso muere a mitad de corrida (hoy quedan `running` hasta reinicio).
 
@@ -171,6 +174,42 @@ de insertarse (misma ronda o la siguiente).
 - **Provenance estricta (P1-4):** si algún `raw_id` destilado no
   pertenece al lote, el record completo se rechaza (va a revisión); no se
   filtran los inválidos y se sigue.
+
+## Review post-fix (commit a7193ca)
+
+La re-review de H6 cerró todos los P0 y la mayoría de P1. Quedaron estos
+residuales, ahora atendidos:
+
+- **P1 (hint merge + tipo inválido):** el hint `accion`/`target_id` de la
+  destilación se aplica DESPUÉS de resolver/validar el tipo, así que un
+  `tipo` inválido con `accion=merge` ya no intenta insertar un valor de
+  enum inexistente (el bug `22P02` que dejaba el job `failed` en loop).
+  El tipo se resuelve por dictamen (`dValido`); si no se resuelve, el
+  record va a revisión y el job termina `done`.
+- **P2-1 (merge de `resolve_review` une provenance):** el `merge` que se
+  ejecuta al resolver un review item `accepted` (duplicado medio) ahora
+  copia los `record_sources` del target al nuevo, igual que el merge del
+  hint. Antes se perdía la provenance del target.
+- **P2-2 (`record_ids` en contradicción):** los review items de
+  contradicción (media y baja) encolan con `record_ids=[nuevo, top]`, no
+  con `[]`. El humano ve ambos records en la bandeja.
+- **P2-3 (cron `*/1`):** un campo que cubre todos sus valores (`*/1`,
+  `0-31`, `0-6`) se trata como irrestricto (`*`), consistente con la
+  semántica dom/dow.
+- **P2-5 (dims en D4):** `assertEmbeddingSealed` verifica además las
+  dims reales de `records`/`raw_entries` contra el provider (defensivo;
+  la columna `vector(384)` ya lo acota en el schema actual).
+- **P2-6 (D4 condicional):** solo se valida el sello cuando la corrida
+  escribe vectores; `estados`/`profile` corren sin exigir URLs de
+  embeddings.
+- **P2-7 (export público):** `src/index.ts` exporta el namespace
+  `curator`.
+
+Menores aceptados/pospuestos (no bloquean): `updateTrack` no re-embedded
+(H4 no busca en tracks), `CORROBORATION_MIN` fijo en 2, el `kind` de los
+ítems de provenance inválida (`duplicate`, no hay un kind perfecto en el
+enum actual), y la recuperación de jobs `running` colgados + timeout de
+`run_curator` configurable (H8).
 
 ## Mapeo con `run_curator` (D10)
 
