@@ -155,6 +155,7 @@ Síntesis: **NapMem** aporta la navegación granular con provenance;
   sin framework frontend.
 - El export a vault MD / disco queda para fases posteriores (la vista
   lee siempre del schema, nunca se desincroniza).
+- Especificación completa de rutas/vistas/render: ver `ui-spec.md`.
 
 ### D12. Curaduría en dos niveles: decisiones (Jev) + generación (LLM local)
 Patrón "System One" (typesafe.ai/Jev) aplicado a la curaduría (D6):
@@ -204,5 +205,8 @@ el resto.
 ## Próximos pasos (diseño, sin código)
 1. Schema SQL de PGlite: ver `schema.md` (aprobado).
 2. Contrato de cada herramienta MCP: ver `mcp-contract.md` (aprobado).
-3. Prompt/contrato del curador: ver `curator.md`.
-4. Especificación de la interfaz MD (rutas, vistas, render) — D11.
+3. Prompt/contrato del curador: ver `curator.md` (aprobado).
+4. Especificación de la interfaz MD: ver `ui-spec.md`.
+
+Con los cuatro docs, el diseño está completo; el siguiente paso es
+implementación (cuando el usuario lo indique).
