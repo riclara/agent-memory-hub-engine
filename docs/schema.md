@@ -322,9 +322,10 @@ GROUP BY r.id ORDER BY score DESC LIMIT $2;
 
 ## Pendientes menores
 
-- `records_ts_rank($1)`: pseudofunción del ejemplo de la sección 11;
-  en la implementación real va la expresión `ts_rank(tsv, ...)` inline
-  o una función SQL real.
+- ~~`records_ts_rank($1)`: pseudofunción del ejemplo de la sección
+  11~~ — resuelto en H4: la implementación usa `ts_rank(tsv,
+  plainto_tsquery('simple'::regconfig, $2))` inline en la rama FTS de
+  `searchRecords`/`searchRaw` (sin función SQL adicional).
 - `schema_migrations` lleva `checksum` sha256 por migración (review
   M9): el runner falla con `MigrationChecksumError` si una migración
   ya aplicada cambia.

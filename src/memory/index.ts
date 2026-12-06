@@ -35,6 +35,16 @@ export {
   type SearchHitRow,
 } from "./repository.js";
 export {
+  presentRecord,
+  presentTrack,
+  presentProfile,
+  presentTrackSummaries,
+  type RecordDTO,
+  type TrackDTO,
+  type ProfileDTO,
+  type TrackSummaryDTO,
+} from "./presenters.js";
+export {
   MemoryService,
   type CaptureInput,
   type CaptureSource,

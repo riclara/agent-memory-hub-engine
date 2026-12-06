@@ -197,7 +197,13 @@ Búsqueda híbrida (pgvector + FTS, RRF k=60, D5).
 - `debunked` excluido salvo que se pida explícitamente en `estados`.
 - Si un hit está `disputed`, `relaciones` incluye la otra cara
   (D9: el agente ve el gap, no se elige un bando).
-- Capa `all`: fusiona records y raw (raw viene sin `tipo`/`estado`).
+- Capa `all`: **grafo primero** (D10). Los hits de `records` van
+  siempre primeros; `raw` solo rellena los slots que `records` no
+  llenó (las ramas RRF de cada capa no están calibradas entre sí, por
+  eso no se mezclan por score). Raw viene sin `tipo`/`estado`.
+- `score` es RRF (k=60): **relativo, no una probabilidad 0–1**. Dos
+  hits en ambas ramas al tope dan ~0.033; un hit en una rama al tope,
+  ~0.016. Sirve para ordenar, no para umbrales absolutos.
 
 ### `get`
 Record completo + provenance descendente (NapMem: exact-fetch).

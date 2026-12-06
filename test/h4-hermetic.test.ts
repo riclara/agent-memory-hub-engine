@@ -139,6 +139,55 @@ describe("H4: search híbrido", () => {
     expect(res.hits[0].tipo).toBe("decision");
   });
 
+  it("capa all: grafo primero — raw solo rellena slots sobrantes (M1/D10)", async () => {
+    const rec = await insertRecord("record curado hola");
+    const cap1 = await service.capture({ texto: "raw también hola uno" });
+    const cap2 = await service.capture({ texto: "raw también hola dos" });
+    // Con limite=2 y 1 record: solo entra 1 raw (el relleno), y el
+    // record va primero sin importar scores.
+    const res = await service.search({ query: "hola", capa: "all", limite: 2 });
+    expect(res.hits).toHaveLength(2);
+    expect(res.hits[0]).toMatchObject({ id: rec, capa: "records" });
+    expect(res.hits[1].capa).toBe("raw");
+    expect([cap1.id, cap2.id]).toContain(res.hits[1].id);
+    // Con limite >= records, raw completa hasta el limite.
+    const resAll = await service.search({ query: "hola", capa: "all", limite: 10 });
+    expect(resAll.hits[0].id).toBe(rec);
+    expect(resAll.hits.filter((h) => h.capa === "records")).toHaveLength(1);
+    expect(resAll.hits.filter((h) => h.capa === "raw")).toHaveLength(2);
+  });
+
+  it("DB vacía: search no explota", async () => {
+    const res = await service.search({ query: "lo que sea" });
+    expect(res.hits).toEqual([]);
+  });
+
+  it("limite=50 aceptado; 0 y 51 rechazados", async () => {
+    await insertRecord("item de prueba");
+    await expect(
+      service.search({ query: "item", limite: 50 }),
+    ).resolves.toBeDefined();
+    await expect(
+      service.search({ query: "item", limite: 0 }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      service.search({ query: "item", limite: 51 }),
+    ).rejects.toMatchObject({ code: "validation" });
+  });
+
+  it("filtros tipos + estados combinados", async () => {
+    const d1 = await insertRecord("decision uno contexto", "learning", "decision");
+    const d2 = await insertRecord("decision dos contexto", "debunked", "decision");
+    await insertRecord("fact contexto", "learning", "fact");
+    const res = await service.search({
+      query: "contexto",
+      tipos: ["decision"],
+      estados: ["learning"],
+    });
+    expect(res.hits.map((h) => h.id)).toEqual([d1]);
+    expect(res.hits.map((h) => h.id)).not.toContain(d2);
+  });
+
   it("valida query, capa, tipos, estados y limite", async () => {
     await expect(service.search({ query: "" })).rejects.toMatchObject({
       code: "validation",
@@ -228,6 +277,15 @@ describe("H4: get", () => {
     expect(detail.feedbackResumen).toEqual({ useful: 2, contradicts: 1 });
   });
 
+  it("record sin evidencia/relaciones/historial → vacíos y ceros", async () => {
+    const rec = await insertRecord("record aislado");
+    const detail = await service.get(rec);
+    expect(detail.evidencia).toEqual([]);
+    expect(detail.relaciones).toEqual([]);
+    expect(detail.historialEstados).toEqual([]);
+    expect(detail.feedbackResumen).toEqual({ useful: 0, contradicts: 0 });
+  });
+
   it("record inexistente → not_found", async () => {
     await expect(service.get(crypto.randomUUID())).rejects.toMatchObject({
       code: "not_found",
@@ -284,6 +342,11 @@ describe("H4: read y list_tracks", () => {
     await expect(service.read({ destino: "profile" })).rejects.toMatchObject({
       code: "not_found",
     });
+  });
+
+  it("list_tracks vacío → lista vacía", async () => {
+    const res = await service.listTracks();
+    expect(res.tracks).toEqual([]);
   });
 
   it("read track sin id → validation", async () => {

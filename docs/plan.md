@@ -57,7 +57,7 @@ dedupe lite en `remember`.
 
 ## H4. Lecturas: `search` híbrido, `get`, `read`, `list_tracks`
 **Docs**: `mcp-contract.md` §Lectura, `schema.md` §11 (RRF), `diseno.md` D5.
-**Entregable**: búsqueda RRF (pgvector + ts_rank, k=60, canditados 50),
+**Entregable**: búsqueda RRF (pgvector + ts_rank, k=60, candidatos 50),
 `get` con provenance descendente, `read` track/profile, `list_tracks`.
 **Aceptación**:
 - [x] Query ES encuentra record EN y viceversa (mixto es/en, D3)
@@ -69,7 +69,7 @@ dedupe lite en `remember`.
 - [x] Capa `raw` del search funciona (fallback Hex)
 
 **Notas de implementación**:
-- RRF en SQL (k=60, 50 canditados/rama) con `UNION ALL` + `SUM(1/(k+r))`
+- RRF en SQL (k=60, 50 candidatos/rama) con `UNION ALL` + `SUM(1/(k+r))`
   sobre `row_number()` de cada rama (vec + FTS `plainto_tsquery`).
 - Filtros de estado/tipo inlineados (valores validados contra los enums
   fijos del dominio); el binding de arrays de enum en PGlite no es
@@ -77,9 +77,35 @@ dedupe lite en `remember`.
 - `search` llama `assertEmbedding` (D4): query vectorizada con el
   modelo sellado en `index_meta`.
 - Lecturas vía puerto: `MemoryRepository` ganó `searchRecords`,
-  `searchRaw`, `getProvenance`, `getEvidence`, `getRelations`,
-  `getStateHistory`, `getFeedbackSummary`, `listTracks`, `getTrack`,
-  `getProfile`; orquestación en `MemoryService`.
+  `searchRaw`, `getProvenance`, `getProvenanceBatch`, `getEvidence`,
+  `getRelations`, `getStateHistory`, `getFeedbackSummary`,
+  `listTracks`, `getTrack`, `getProfile`; orquestación en
+  `MemoryService`.
+
+**Review H4 — fixes aplicados**:
+- **M1 (D10)**: `capa=all` es ahora *grafo primero*: records siempre
+  primeros; raw solo rellena los slots que records no llenó (las ramas
+  RRF por capa no están calibradas entre sí). Contrato actualizado.
+- **M2**: `src/memory/presenters.ts` serializa `get`/`read`/
+  `list_tracks` a la forma exacta del contrato (snake_case, fechas
+  ISO). H8 debe usarlos siempre; test de forma en
+  `test/presenters.test.ts`.
+- **M3**: `searchRecords` valida enums internamente (defensa en
+  profundidad: el puerto no confía en el servicio).
+- **M4**: provenance de search en batch (`getProvenanceBatch`, una
+  query con `= ANY($1::uuid[])`).
+- **M5**: `get` corre entero en una transacción (snapshot
+  consistente; queries secuenciales dentro de la tx).
+- **M6**: `score` documentado como relativo (no probabilidad); nota
+  `records_ts_rank` resuelta en `schema.md`; typo "canditados";
+  tests nuevos: orden de `capa=all`, `get` vacío (ceros/vacíos), DB
+  vacía, `list_tracks` vacío, limite 0/50/51, tipos+estados
+  combinados, forma contractual de DTOs.
+- Deuda reconocida (no bloqueante): dividir `MemoryRepository` /
+  `MemoryService` en lecturas/escrituras antes de H5/H6; incluir
+  `fuente`/`origin` en hits raw (H7); validación de schema de input
+  en el adaptador MCP (H8); `getStateHistory` con timestamps empatados
+  (UUID decide orden).
 
 ## H5. Estados y feedback: `set_state`, `feedback`, `review_queue`, `resolve_review`
 **Docs**: `mcp-contract.md`, `schema.md` §7-8b, `diseno.md` D9/D13.

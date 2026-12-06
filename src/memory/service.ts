@@ -333,6 +333,10 @@ export class MemoryService {
       const hits: SearchHit[] = [];
       if (capa !== "raw") {
         const rows = await this.repo.searchRecords(params);
+        // M4: provenance en batch (una query para todos los hits).
+        const provenance = await this.repo.getProvenanceBatch(
+          rows.map((r) => r.id),
+        );
         for (const r of rows) {
           const hit: SearchHit = {
             id: r.id,
@@ -342,7 +346,7 @@ export class MemoryService {
             score: r.score,
             texto: r.text,
             keywords: r.keywords,
-            provenance: await this.repo.getProvenance(r.id),
+            provenance: provenance.get(r.id) ?? [],
             relaciones: [],
           };
           // D9: un hit disputed muestra el gap, no se elige un bando.
@@ -352,7 +356,7 @@ export class MemoryService {
           hits.push(hit);
         }
       }
-      if (capa !== "records") {
+      if (capa === "raw") {
         const rows = await this.repo.searchRaw(params);
         for (const r of rows) {
           hits.push({
@@ -367,44 +371,64 @@ export class MemoryService {
             relaciones: [],
           });
         }
+        hits.sort((a, b) => b.score - a.score);
+        return { hits: hits.slice(0, limite) };
       }
-      hits.sort((a, b) => b.score - a.score);
-      return { hits: hits.slice(0, limite) };
+      if (capa === "all") {
+        // M1/D10: el grafo primero. Raw NO compite por score (las ramas
+        // RRF de cada capa no están calibradas entre sí); solo rellena
+        // los slots que records no llenó.
+        const faltan = limite - hits.length;
+        if (faltan > 0) {
+          const rows = await this.repo.searchRaw({ ...params, limite: faltan });
+          for (const r of rows) {
+            hits.push({
+              id: r.id,
+              capa: "raw",
+              tipo: null,
+              estado: null,
+              score: r.score,
+              texto: r.text,
+              keywords: [],
+              provenance: [],
+              relaciones: [],
+            });
+          }
+        }
+      }
+      return { hits };
     });
   }
 
-  /** `get`: record completo con provenance descendente (NapMem). */
+  /** `get`: record completo con provenance descendente (NapMem).
+   * M5: todo en una transacción → snapshot consistente (el record y
+   * su historial no pueden divergir por una escritura entremedio). */
   async get(id: string): Promise<RecordDetail> {
     return this.guard(async () => {
-      const record = await this.repo.getRecord(id);
-      if (!record) {
-        throw new ToolError("not_found", `record ${id} inexistente`);
-      }
-      const [
-        evidencia,
-        relaciones,
-        historialEstados,
-        feedbackResumen,
-      ] = await Promise.all([
-        this.repo.getEvidence(id),
-        this.repo.getRelations(id),
-        this.repo.getStateHistory(id),
-        this.repo.getFeedbackSummary(id),
-      ]);
-      return {
-        id: record.id,
-        tipo: record.type,
-        estado: record.state,
-        texto: record.text,
-        keywords: record.keywords,
-        creadoPor: record.createdBy,
-        creadoEn: record.createdAt,
-        actualizadoEn: record.updatedAt,
-        evidencia,
-        relaciones,
-        historialEstados,
-        feedbackResumen,
-      };
+      return this.repo.transaction(async (tx) => {
+        const record = await tx.getRecord(id);
+        if (!record) {
+          throw new ToolError("not_found", `record ${id} inexistente`);
+        }
+        const evidencia = await tx.getEvidence(id);
+        const relaciones = await tx.getRelations(id);
+        const historialEstados = await tx.getStateHistory(id);
+        const feedbackResumen = await tx.getFeedbackSummary(id);
+        return {
+          id: record.id,
+          tipo: record.type,
+          estado: record.state,
+          texto: record.text,
+          keywords: record.keywords,
+          creadoPor: record.createdBy,
+          creadoEn: record.createdAt,
+          actualizadoEn: record.updatedAt,
+          evidencia,
+          relaciones,
+          historialEstados,
+          feedbackResumen,
+        };
+      });
     });
   }
 

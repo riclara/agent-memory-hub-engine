@@ -1,5 +1,7 @@
 import type { PGlite, QueryOptions } from "@electric-sql/pglite";
 import {
+  RECORD_STATES,
+  RECORD_TYPES,
   vecToSql,
   type EvidenceItem,
   type FeedbackSummary,
@@ -42,6 +44,8 @@ export interface MemoryRepository {
   searchRecords(params: SearchParams): Promise<SearchHitRow[]>;
   searchRaw(params: SearchParams): Promise<SearchHitRow[]>;
   getProvenance(recordId: string): Promise<string[]>;
+  /** M4: provenance de varios records en una sola query. */
+  getProvenanceBatch(recordIds: string[]): Promise<Map<string, string[]>>;
   getEvidence(recordId: string): Promise<EvidenceItem[]>;
   getRelations(recordId: string): Promise<RelationItem[]>;
   getStateHistory(recordId: string): Promise<StateChangeItem[]>;
@@ -307,6 +311,19 @@ export class PgMemoryRepository implements MemoryRepository {
   // --- H4: lecturas ---
 
   async searchRecords(params: SearchParams): Promise<SearchHitRow[]> {
+    // M3: defensa en profundidad — el puerto no confía en que el
+    // servicio ya validó; los valores se interpolan (el binding de
+    // arrays de enum en PGlite no es confiable).
+    for (const e of params.estados ?? []) {
+      if (!RECORD_STATES.includes(e)) {
+        throw new Error(`estado inválido en SearchParams: ${String(e)}`);
+      }
+    }
+    for (const t of params.tipos ?? []) {
+      if (!RECORD_TYPES.includes(t)) {
+        throw new Error(`tipo inválido en SearchParams: ${String(t)}`);
+      }
+    }
     // Filtros dinámicos: estado (default excluye debunked) y tipo.
     // Los valores vienen validados contra los enums fijos del dominio
     // (RECORD_STATES/RECORD_TYPES), así que inlinearlos es seguro; el
@@ -412,6 +429,20 @@ export class PgMemoryRepository implements MemoryRepository {
       [recordId],
     );
     return res.rows.map((r) => r.raw_id);
+  }
+
+  async getProvenanceBatch(recordIds: string[]): Promise<Map<string, string[]>> {
+    const map = new Map<string, string[]>();
+    if (recordIds.length === 0) return map;
+    const res = await this.exec.query<{ record_id: string; raw_ids: string[] }>(
+      `SELECT record_id, array_agg(raw_id ORDER BY raw_id) AS raw_ids
+       FROM record_sources
+       WHERE record_id = ANY($1::uuid[])
+       GROUP BY record_id`,
+      [recordIds],
+    );
+    for (const r of res.rows) map.set(r.record_id, r.raw_ids);
+    return map;
   }
 
   async getEvidence(recordId: string): Promise<EvidenceItem[]> {
