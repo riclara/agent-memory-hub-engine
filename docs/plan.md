@@ -122,6 +122,50 @@ unit systemd generado, README de instalación.
 
 ---
 
+## Review H1–H3 — fixes aplicados antes de H4
+
+Hallazgos de la review externa (A1–A6, M1–M11). Estado:
+
+**P0 (cerrados)**:
+- A1 identidad del índice: tabla `index_meta` (migración 002); config +
+  provider + data deben matchear o `embedding_mismatch` fail-loud.
+- A2/A3 `fuente` se persiste (`records.source`, `raw_entries.origin`);
+  `source` queda como tipo de captura (`capture|session|manual`).
+- A4 `remember` y `update_record` en transacción (record + auditoría +
+  sello del índice atómicos; test de rollback con trigger).
+- A5 lock atómico (`open(...,'wx')`, EPERM = vivo, release solo si el
+  pid coincide, close garantiza liberación).
+- A6 build copia migraciones a `dist/`, `prepublishOnly`, tarball
+  verificado con `npm pack --dry-run`.
+
+**P1 (cerrados)**:
+- M1/M2 dedupe estricto: keywords vacías no reportan; solapamiento
+  filtrado en SQL (`keywords && $2`).
+- M3/M4 `update_record`: no-op real no toca `updated_at`; el assert de
+  embeddings solo se exige al vectorizar.
+- M5 identidad `anonymous` consistente (created_by + auditoría).
+- M6 `validateConfig` endurecido (dims enteras, thresholds, server,
+  schedule, dedupe); naming unificado `remember_threshold`/
+  `candidate_threshold`.
+- M7 `job validate` real: el CLI inserta la fila y marca done/failed.
+- M8 `amh init` descarga/cachea el modelo; `start` precalienta.
+- M9 migraciones a `dist/` + checksum sha256 (`MigrationChecksumError`).
+- M10 `embed()` valida forma de salida; `env.cacheDir` sigue siendo
+  global (aceptado, un provider por proceso).
+- M11 tests herméticos con `FakeEmbeddingProvider` (sin red); tests
+  incluidos en el typecheck (`tsconfig.test.json`).
+
+**P2 (deuda consciente, antes/durante H4)**:
+- Extraer `MemoryRepository`/`MemoryService` (frontera transaccional y
+  de identidad; el dominio no debería recibir `PGlite` crudo).
+- Tipos de dominio completos (`RecordState` ya existe; falta matriz de
+  transiciones como dato).
+- Mapeo de errores de DB a `internal` del contrato (adaptador MCP, H8).
+- README/LICENSE/CI/lint; `doctor` completo (providers/jobs).
+- Medición de latencia documentada (criterio H2).
+
+---
+
 ## Estado
 
 | Hito | Estado |

@@ -50,6 +50,8 @@ orca workers, etc.). Los agentes consultan y escriben memorias vía MCP.
    validar que el modelo configurado == modelo con el que se vectorizó
    la data. Si no matchean: fail loud + re-indexación explícita.
    **Nunca** mezclar vectores de modelos distintos en un mismo índice.
+   La identidad del índice se persiste en `index_meta` (singleton):
+   config + provider + data deben matchear los tres (review A1).
 
 ### D5. Retrieval híbrido
 - Búsqueda = pgvector (similitud coseno) + FTS (keywords), combinadas

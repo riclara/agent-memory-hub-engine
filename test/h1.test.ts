@@ -81,7 +81,7 @@ describe("H1: store + migraciones", () => {
     const mig = await store.pg.query<{ count: string }>(
       "SELECT count(*)::text AS count FROM schema_migrations",
     );
-    expect(mig.rows[0].count).toBe("1");
+    expect(mig.rows[0].count).toBe("2"); // 001 + 002
   });
 
   it("detecta un data dir ocupado por otro proceso vivo (lock, D2)", async () => {
@@ -145,6 +145,6 @@ describe("H1: config (D4)", () => {
     });
     const result = await validateConfig(store.pg);
     expect(result.ok).toBe(false);
-    expect(result.errors.some((e) => e.includes("reindexación"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("(D4)"))).toBe(true);
   });
 });

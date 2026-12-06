@@ -1,7 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { readdir, readFile, mkdir, writeFile, unlink } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { open, readdir, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,43 +15,77 @@ export class StoreLockedError extends Error {
   }
 }
 
+export class MigrationChecksumError extends Error {
+  constructor(public name: string) {
+    super(
+      `La migración ${name} cambió respecto de la que ya se aplicó. ` +
+        `No se modifican migraciones aplicadas: crear una nueva.`,
+    );
+    this.name = "MigrationChecksumError";
+  }
+}
+
 const LOCK_FILE = "hub.lock";
 
-/** Directorio de migraciones: mismo path relativo desde src/ (dev) y dist/ (build). */
+/**
+ * Directorio de migraciones, mismo directorio que este módulo:
+ * src/db/migrations en dev; el build copia src/db/migrations →
+ * dist/db/migrations, así que ./migrations funciona en ambos.
+ */
 function migrationsDir(): string {
-  return path.join(
-    path.dirname(fileURLToPath(import.meta.url)),
-    "..",
-    "..",
-    "src",
-    "db",
-    "migrations",
-  );
+  return path.join(path.dirname(fileURLToPath(import.meta.url)), "migrations");
 }
 
 function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    // EPERM: el proceso existe pero no es nuestro → vivo.
+    return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 
+/**
+ * Lock atómico (A5): open(..., 'wx') es atómico a nivel de SO. Si ya
+ * existe, se lee el pid: vivo → error; muerto → se reclaima y reintenta.
+ */
 async function acquireLock(dataDir: string): Promise<void> {
   const lockPath = path.join(dataDir, LOCK_FILE);
-  if (existsSync(lockPath)) {
-    const pid = Number.parseInt(await readFile(lockPath, "utf8"), 10);
-    if (Number.isFinite(pid) && isProcessAlive(pid)) {
-      throw new StoreLockedError(dataDir, pid);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    let handle;
+    try {
+      handle = await open(lockPath, "wx");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      const pid = Number.parseInt(
+        (await readFile(lockPath, "utf8").catch(() => "")) || "",
+        10,
+      );
+      if (Number.isFinite(pid) && isProcessAlive(pid)) {
+        throw new StoreLockedError(dataDir, pid);
+      }
+      // Lock huérfano: se reclaima y se reintenta la creación atómica.
+      await unlink(lockPath).catch(() => {});
+      continue;
     }
-    // Lock huérfano (proceso muerto): se reclaima.
+    try {
+      await handle.writeFile(String(process.pid), "utf8");
+    } finally {
+      await handle.close();
+    }
+    return;
   }
-  await writeFile(lockPath, String(process.pid), "utf8");
+  throw new Error(`No se pudo adquirir el lock de ${dataDir} tras 5 intentos`);
 }
 
+/** Libera el lock solo si sigue siendo nuestro (A5). */
 async function releaseLock(dataDir: string): Promise<void> {
-  await unlink(path.join(dataDir, LOCK_FILE)).catch(() => {});
+  const lockPath = path.join(dataDir, LOCK_FILE);
+  const content = await readFile(lockPath, "utf8").catch(() => null);
+  if (content === String(process.pid)) {
+    await unlink(lockPath).catch(() => {});
+  }
 }
 
 export interface Store {
@@ -65,19 +99,13 @@ export interface Store {
  * dueño único y aplica migraciones pendientes.
  */
 export async function openStore(dataDir: string): Promise<Store> {
-  await mkdir(dataDir, { recursive: true });
-  await acquireLock(dataDir);
-  let pg: PGlite;
+  await acquireLockSafe(dataDir);
+  let pg: PGlite | undefined;
   try {
     pg = await PGlite.create({ dataDir, extensions: { vector } });
-  } catch (err) {
-    await releaseLock(dataDir);
-    throw err;
-  }
-  try {
     await migrate(pg);
   } catch (err) {
-    await pg.close();
+    await pg?.close().catch(() => {});
     await releaseLock(dataDir);
     throw err;
   }
@@ -85,34 +113,67 @@ export async function openStore(dataDir: string): Promise<Store> {
     pg,
     dataDir,
     async close() {
-      await pg.close();
-      await releaseLock(dataDir);
+      try {
+        await pg.close();
+      } finally {
+        await releaseLock(dataDir);
+      }
     },
   };
 }
 
-/** Aplica las migraciones .sql pendientes, en orden, dentro de transacción. */
+async function acquireLockSafe(dataDir: string): Promise<void> {
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(dataDir, { recursive: true });
+  await acquireLock(dataDir);
+}
+
+interface AppliedMigration {
+  name: string;
+  checksum: string | null;
+}
+
+/** Aplica las migraciones .sql pendientes, en orden, con checksum. */
 export async function migrate(pg: PGlite): Promise<string[]> {
   await pg.exec(
-    "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())",
+    `CREATE TABLE IF NOT EXISTS schema_migrations (
+       name text PRIMARY KEY,
+       applied_at timestamptz NOT NULL DEFAULT now(),
+       checksum text
+     )`,
   );
+  // DBs creadas antes del checksum: agregar la columna.
+  await pg.exec(
+    "ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum text",
+  );
+
   const dir = migrationsDir();
   const files = (await readdir(dir))
     .filter((f) => f.endsWith(".sql"))
     .sort();
-  const applied = await pg.query<{ name: string }>(
-    "SELECT name FROM schema_migrations",
+
+  const applied = await pg.query<AppliedMigration>(
+    "SELECT name, checksum FROM schema_migrations",
   );
-  const done = new Set(applied.rows.map((r) => r.name));
+  const byName = new Map(applied.rows.map((r) => [r.name, r.checksum]));
+
   const newlyApplied: string[] = [];
   for (const file of files) {
-    if (done.has(file)) continue;
     const sql = await readFile(path.join(dir, file), "utf8");
+    const checksum = createHash("sha256").update(sql).digest("hex");
+
+    if (byName.has(file)) {
+      const prev = byName.get(file);
+      if (prev && prev !== checksum) {
+        throw new MigrationChecksumError(file);
+      }
+      continue;
+    }
     await pg.transaction(async (tx) => {
       await tx.exec(sql);
       await tx.query(
-        "INSERT INTO schema_migrations (name) VALUES ($1)",
-        [file],
+        "INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)",
+        [file, checksum],
       );
     });
     newlyApplied.push(file);

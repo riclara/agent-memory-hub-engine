@@ -70,6 +70,10 @@ export interface ValidationResult {
   errors: string[];
 }
 
+function isFiniteNumber(x: unknown): x is number {
+  return typeof x === "number" && Number.isFinite(x);
+}
+
 /**
  * D4: valida que la config sea coherente con la data indexada.
  * Fail loud: si hay datos vectorizados y la config de embeddings no
@@ -78,34 +82,131 @@ export interface ValidationResult {
 export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
   const errors: string[] = [];
 
+  // --- embedding (M6: validación dura) ---
   const embedding = (await getConfig(pg, "embedding")) as {
-    model_id?: string;
-    dim?: number;
+    model_id?: unknown;
+    dim?: unknown;
   } | null;
-  if (!embedding || typeof embedding.model_id !== "string" || !embedding.model_id) {
+  if (
+    !embedding ||
+    typeof embedding.model_id !== "string" ||
+    !embedding.model_id.trim()
+  ) {
     errors.push("config.embedding.model_id falta o está vacío");
   }
-  if (!embedding || typeof embedding.dim !== "number" || embedding.dim <= 0) {
-    errors.push("config.embedding.dim inválido");
+  if (
+    !embedding ||
+    !isFiniteNumber(embedding.dim) ||
+    !Number.isInteger(embedding.dim) ||
+    embedding.dim <= 0
+  ) {
+    errors.push("config.embedding.dim inválido (debe ser entero > 0)");
   }
 
-  // La dimensión de la data debe coincidir con la config (D4: nunca
-  // mezclar vectores de modelos distintos en el mismo índice).
-  // Solo verificable cuando ya hay filas; sin filas no hay nada que corromper.
-  const dims = await pg.query<{ dim: number }>(
-    `SELECT DISTINCT vector_dims(embedding) AS dim FROM records
-     UNION SELECT DISTINCT vector_dims(embedding) FROM raw_entries`,
+  // --- A1: identidad del índice (index_meta) vs config ---
+  const meta = await pg.query<{ model_id: string; dim: number }>(
+    "SELECT model_id, dim FROM index_meta WHERE id = 1",
   );
-  if (embedding && typeof embedding.dim === "number") {
+  if (meta.rows[0]) {
+    const m = meta.rows[0];
+    if (
+      embedding &&
+      (m.model_id !== embedding.model_id || m.dim !== embedding.dim)
+    ) {
+      errors.push(
+        `El índice fue construido con (${m.model_id}, ${m.dim}d) pero la ` +
+          `config declara (${String(embedding.model_id)}, ` +
+          `${String(embedding.dim)}). Reindexación explícita requerida (D4).`,
+      );
+    }
+  }
+
+  // La dimensión real de la data debe coincidir (cubre datos insertados
+  // sin index_meta, p.ej. imports).
+  if (embedding && isFiniteNumber(embedding.dim)) {
+    const dims = await pg.query<{ dim: number }>(
+      `SELECT DISTINCT vector_dims(embedding) AS dim FROM records
+       UNION SELECT DISTINCT vector_dims(embedding) FROM raw_entries`,
+    );
     for (const row of dims.rows) {
       if (row.dim !== embedding.dim) {
         errors.push(
-          `La data usa vectores de dim ${row.dim} pero config.embedding.dim = ${embedding.dim} (D4: reindexación explícita requerida)`,
+          `La data usa vectores de dim ${row.dim} pero config.embedding.dim = ${embedding.dim} (D4)`,
         );
       }
     }
   }
 
+  // --- decision.thresholds (M6) ---
+  const decision = (await getConfig(pg, "decision")) as {
+    thresholds?: { high?: unknown; low?: unknown };
+  } | null;
+  const th = decision?.thresholds;
+  if (
+    !th ||
+    !isFiniteNumber(th.high) ||
+    !isFiniteNumber(th.low) ||
+    !(th.low > 0 && th.low < th.high && th.high <= 1)
+  ) {
+    errors.push("config.decision.thresholds inválido (se requiere 0 < low < high <= 1)");
+  }
+
+  // --- server (M6) ---
+  const server = (await getConfig(pg, "server")) as {
+    host?: unknown;
+    port?: unknown;
+    token?: unknown;
+  } | null;
+  if (
+    !server ||
+    typeof server.host !== "string" ||
+    !server.host ||
+    !isFiniteNumber(server.port) ||
+    !Number.isInteger(server.port) ||
+    server.port < 1 ||
+    server.port > 65535 ||
+    !(server.token === null || typeof server.token === "string")
+  ) {
+    errors.push("config.server inválido (host, port 1-65535, token string|null)");
+  }
+
+  // --- schedule (M6) ---
+  const schedule = (await getConfig(pg, "schedule")) as {
+    cron?: unknown;
+    enabled?: unknown;
+  } | null;
+  if (
+    !schedule ||
+    typeof schedule.cron !== "string" ||
+    !schedule.cron ||
+    typeof schedule.enabled !== "boolean"
+  ) {
+    errors.push("config.schedule inválido (cron string, enabled boolean)");
+  }
+
+  // --- dedupe (M6) ---
+  const dedupe = (await getConfig(pg, "dedupe")) as {
+    remember_threshold?: unknown;
+    candidate_threshold?: unknown;
+  } | null;
+  if (
+    !dedupe ||
+    !isFiniteNumber(dedupe.remember_threshold) ||
+    !isFiniteNumber(dedupe.candidate_threshold) ||
+    !(
+      dedupe.remember_threshold > 0 &&
+      dedupe.remember_threshold <= 1 &&
+      dedupe.candidate_threshold > 0 &&
+      dedupe.candidate_threshold <= 1 &&
+      dedupe.candidate_threshold <= dedupe.remember_threshold
+    )
+  ) {
+    errors.push(
+      "config.dedupe inválido (0 < candidate_threshold <= remember_threshold <= 1)",
+    );
+  }
+
+  // --- claves completas ---
   for (const key of CONFIG_KEYS) {
     const value = await getConfig(pg, key);
     if (value === null) errors.push(`config.${key} falta`);

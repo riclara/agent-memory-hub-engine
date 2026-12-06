@@ -62,10 +62,14 @@ Crea un record curado directamente (estado inicial `learning`).
 ```
 
 - Dedupe lite (NapMem): si existe un record con similitud coseno
-  ≥ **0.92** y keywords solapadas, se retorna en
-  `duplicados_posibles` pero el record **se crea igual**. El agente
+  ≥ **remember_threshold** y al menos una keyword en común, se retorna
+  en `duplicados_posibles` pero el record **se crea igual**. El agente
   puede luego `update_record` en vez de duplicar.
-- Umbral configurable en `config` (`dedupe.threshold`).
+  Sin keywords del lado nuevo no hay solapamiento posible → no se
+  reporta (review M1).
+- Umbrales configurables en `config.dedupe` (`remember_threshold` para
+  la escritura, `candidate_threshold` para las candidatas del curador).
+- `fuente` se persiste en `records.source` (review A2).
 
 ### `capture`
 Vuelcado barato a la capa raw; lo destila el curador (D6/D10).
@@ -74,7 +78,8 @@ Vuelcado barato a la capa raw; lo destila el curador (D6/D10).
 ```json
 {
   "texto": "string, obligatorio",
-  "fuente": "string opcional",
+  "fuente": "string opcional (origen libre → raw_entries.origin)",
+  "source": "capture|session|manual (opcional, default capture → raw_entries.source)",
   "session_id": "string opcional"
 }
 ```
@@ -84,10 +89,14 @@ Vuelcado barato a la capa raw; lo destila el curador (D6/D10).
 { "id": "uuid", "capa": "raw" }
 ```
 
+`source` es el tipo de captura; `fuente` es el origen libre (review
+A3: antes se sobrecargaba la misma columna).
+
 ### `update_record`
 Edita contenido/metadata. **No cambia el estado** (eso es `set_state`).
-Cada edición re-vectoriza y actualiza `updated_at`. v1: sobrescribe sin
-historial de diffs (auditar ediciones de texto = fase 2).
+Re-vectoriza solo si cambió el texto; un no-op real (mismos valores)
+no toca `updated_at` (review M3). v1: sobrescribe sin historial de
+diffs (auditar ediciones de texto = fase 2).
 
 **Input**
 ```json
@@ -101,7 +110,8 @@ historial de diffs (auditar ediciones de texto = fase 2).
 
 **Output**
 ```json
-{ "id": "uuid", "updated_at": "timestamptz" }
+{ "id": "uuid", "updated_at": "timestamptz", "changed": true }
+```
 ```
 
 ### `set_state`

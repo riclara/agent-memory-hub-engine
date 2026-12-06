@@ -54,6 +54,13 @@ export class TransformersEmbeddingProvider implements EmbeddingProvider {
     const pipe = await this.ensurePipeline();
     const out = await pipe(texts, { pooling: "mean", normalize: true });
     const data = out.data as Float32Array;
+    // M10: validar forma de la salida antes de trocearla.
+    if (data.length !== texts.length * this.dim) {
+      throw new Error(
+        `Salida de embeddings inesperada: ${data.length} floats para ` +
+          `${texts.length} textos × ${this.dim} dims`,
+      );
+    }
     const vectors: Float32Array[] = [];
     for (let i = 0; i < texts.length; i++) {
       vectors.push(data.slice(i * this.dim, (i + 1) * this.dim));

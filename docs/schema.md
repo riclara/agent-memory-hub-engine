@@ -79,7 +79,8 @@ CREATE TABLE raw_entries (
   id         uuid PRIMARY KEY,
   agent_id   text,                      -- quién capturó (claude, pi, ...)
   session_id text,
-  source     text,                      -- 'capture' | 'session' | 'manual'
+  source     text,                      -- tipo de captura: 'capture'|'session'|'manual'
+  origin     text,                      -- origen libre (url, sesión, archivo...) — review A3
   text       text NOT NULL,
   embedding  vector(384) NOT NULL,
   tsv        tsvector GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, text)) STORED,
@@ -99,6 +100,7 @@ CREATE TABLE records (
   text       text NOT NULL,
   keywords   text[] NOT NULL DEFAULT '{}',
   embedding  vector(384) NOT NULL,
+  source     text,                      -- origen libre (remember.fuente; review A2)
   tsv        tsvector GENERATED ALWAYS AS (
                to_tsvector('simple'::regconfig, text || ' ' || amh_join_keywords(keywords))
              ) STORED,
@@ -262,6 +264,23 @@ CREATE TABLE profile_history (
 Restore si la validación falla (D7): la corrida del curador escribe una
 nueva versión; si no valida, se marca `valid=false` y queda la anterior.
 
+## 10b. `index_meta` — identidad del índice de embeddings (review A1)
+
+```sql
+CREATE TABLE index_meta (
+  id         int PRIMARY KEY DEFAULT 1 CHECK (id = 1),  -- singleton
+  model_id   text NOT NULL,
+  dim        int NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+```
+
+- Se sella con el modelo/proveedor en la primera escritura (migración
+  002). `config.embedding`, el provider activo y `index_meta` deben
+  matchear; si no, `embedding_mismatch` fail-loud. Cierra el hueco A1:
+  cambiar a otro modelo de la misma dimensión ya no pasa desapercibido.
+
 ## 11. Búsqueda híbrida (D5) — forma de la query
 
 RRF en SQL (k=60, como NapMem):
@@ -306,3 +325,9 @@ GROUP BY r.id ORDER BY score DESC LIMIT $2;
 - `records_ts_rank($1)`: pseudofunción del ejemplo de la sección 11;
   en la implementación real va la expresión `ts_rank(tsv, ...)` inline
   o una función SQL real.
+- `schema_migrations` lleva `checksum` sha256 por migración (review
+  M9): el runner falla con `MigrationChecksumError` si una migración
+  ya aplicada cambia.
+- El build copia `src/db/migrations` → `dist/db/migrations` y el runner
+  resuelve `./migrations` relativo a su módulo (funciona en dev y
+  build).

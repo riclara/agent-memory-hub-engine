@@ -124,14 +124,15 @@ describe("H3: capture", () => {
     });
     expect(r.capa).toBe("raw");
 
-    const raw = await store.pg.query<{ agent_id: string; session_id: string; source: string }>(
-      "SELECT agent_id, session_id, source FROM raw_entries WHERE id = $1",
+    const raw = await store.pg.query<{ agent_id: string; session_id: string; source: string; origin: string }>(
+      "SELECT agent_id, session_id, source, origin FROM raw_entries WHERE id = $1",
       [r.id],
     );
     expect(raw.rows[0]).toEqual({
       agent_id: "claude",
       session_id: "s1",
-      source: "sesion-2026-12-05",
+      source: "capture",
+      origin: "sesion-2026-12-05",
     });
 
     const recs = await store.pg.query("SELECT count(*)::int AS n FROM records");

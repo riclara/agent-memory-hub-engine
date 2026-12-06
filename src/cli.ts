@@ -3,7 +3,12 @@ import { Command } from "commander";
 import os from "node:os";
 import path from "node:path";
 import { openStore, StoreLockedError } from "./db/store.js";
-import { ensureDefaults, validateConfig, getConfig, CONFIG_KEYS } from "./config.js";
+import {
+  ensureDefaults,
+  validateConfig,
+  getConfig,
+  CONFIG_KEYS,
+} from "./config.js";
 import { createEmbeddingProvider } from "./embeddings/index.js";
 
 const DEFAULT_DATA_DIR = path.join(
@@ -13,6 +18,30 @@ const DEFAULT_DATA_DIR = path.join(
   "agent-memory-hub",
 );
 
+interface EmbeddingConfig {
+  model_id: string;
+  dim: number;
+}
+
+/** M7: corre la validación como job real (fila en `jobs`). */
+async function runValidateJob(
+  store: Awaited<ReturnType<typeof openStore>>,
+): Promise<{ ok: boolean; errors: string[] }> {
+  const job = await store.pg.query<{ id: string }>(
+    `INSERT INTO jobs (id, kind, status, started_at)
+     VALUES (gen_random_uuid(), 'validate', 'running', now())
+     RETURNING id`,
+  );
+  const jobId = job.rows[0].id;
+  const result = await validateConfig(store.pg);
+  await store.pg.query(
+    `UPDATE jobs SET status = $2, finished_at = now(), error = $3
+     WHERE id = $1`,
+    [jobId, result.ok ? "done" : "failed", result.ok ? null : result.errors.join("; ")],
+  );
+  return result;
+}
+
 const program = new Command();
 program
   .name("amh")
@@ -21,13 +50,13 @@ program
 
 program
   .command("init")
-  .description("Crea el data dir, aplica migraciones y siembra la config")
+  .description("Crea el data dir, aplica migraciones, siembra config y cachea el modelo")
   .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
   .action(async (opts) => {
     const store = await openStore(opts.dataDir);
     try {
       await ensureDefaults(store.pg);
-      const result = await validateConfig(store.pg);
+      const result = await runValidateJob(store);
       if (!result.ok) {
         console.error("Validación fallida:");
         for (const e of result.errors) console.error(`  - ${e}`);
@@ -35,9 +64,18 @@ program
         return;
       }
       console.log(`Hub inicializado en ${opts.dataDir}`);
-      console.log("Config:");
-      for (const key of CONFIG_KEYS) {
-        console.log(`  ${key}: ok`);
+
+      // M8/D14: descargar y cachear el modelo durante init (una vez).
+      const embedding = (await getConfig(store.pg, "embedding")) as EmbeddingConfig;
+      try {
+        const provider = createEmbeddingProvider(embedding, opts.dataDir);
+        await provider.embed(["warmup"]);
+        console.log(`Modelo ${embedding.model_id} cacheado en ${opts.dataDir}/models`);
+      } catch (err) {
+        console.warn(
+          `Aviso: no se pudo descargar/cachea el modelo ahora (${String(err)}). ` +
+            `Se bajará en el primer embed (requiere red).`,
+        );
       }
     } finally {
       await store.close();
@@ -50,12 +88,21 @@ program
   .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
   .action(async (opts) => {
     const store = await openStore(opts.dataDir);
-    const result = await validateConfig(store.pg);
+    const result = await runValidateJob(store);
     if (!result.ok) {
       console.error("Validación fallida, el hub no arranca:");
       for (const e of result.errors) console.error(`  - ${e}`);
       await store.close();
       process.exit(1);
+    }
+    // Precalentar el provider para que la primera query no pague la carga
+    // en frío (M8).
+    try {
+      const embedding = (await getConfig(store.pg, "embedding")) as EmbeddingConfig;
+      const provider = createEmbeddingProvider(embedding, opts.dataDir);
+      await provider.embed(["warmup"]);
+    } catch {
+      // No bloqueante: se reintenta en el primer embed.
     }
     console.log(`Hub listo en ${opts.dataDir} (esqueleto H1; MCP HTTP y UI llegan en H7/H8)`);
     console.log("Ctrl-C para salir.");
@@ -71,7 +118,7 @@ program
 
 program
   .command("doctor")
-  .description("Diagnostica data dir, migraciones y config")
+  .description("Diagnostica data dir, migraciones, config e índice de embeddings")
   .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
   .action(async (opts) => {
     let store;
@@ -92,6 +139,18 @@ program
       );
       console.log(`✓ Data dir: ${store.dataDir}`);
       console.log(`✓ Tablas: ${tables.rows.length} (schema aplicado)`);
+
+      const meta = await store.pg.query<{ model_id: string; dim: number }>(
+        "SELECT model_id, dim FROM index_meta WHERE id = 1",
+      );
+      if (meta.rows[0]) {
+        console.log(
+          `✓ Índice de embeddings: ${meta.rows[0].model_id} (${meta.rows[0].dim}d)`,
+        );
+      } else {
+        console.log("· Índice de embeddings: sin datos aún (se sella en la primera escritura)");
+      }
+
       const result = await validateConfig(store.pg);
       if (result.ok) {
         console.log("✓ Config válida");
@@ -99,34 +158,6 @@ program
         console.error("✗ Config con problemas:");
         for (const e of result.errors) console.error(`  - ${e}`);
         process.exitCode = 1;
-      }
-    } finally {
-      await store.close();
-    }
-  });
-
-program
-  .command("embed")
-  .description("Vectoriza textos con el modelo configurado (verificación H2)")
-  .argument("<textos...>", "textos a vectorizar")
-  .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
-  .action(async (textos: string[], opts) => {
-    const store = await openStore(opts.dataDir);
-    try {
-      const embedding = (await getConfig(store.pg, "embedding")) as {
-        model_id: string;
-        dim: number;
-      };
-      const provider = createEmbeddingProvider(embedding, opts.dataDir);
-      const t0 = performance.now();
-      const vectors = await provider.embed(textos);
-      const ms = performance.now() - t0;
-      console.log(`modelo: ${provider.modelId} (${provider.dim} dims)`);
-      console.log(`tiempo total: ${ms.toFixed(0)} ms para ${textos.length} texto(s)`);
-      for (let i = 0; i < vectors.length; i++) {
-        const v = vectors[i];
-        const norm = Math.sqrt(v.reduce((s, x) => s + x * x, 0));
-        console.log(`  [${i}] dim=${v.length} norma=${norm.toFixed(4)} primeros3=[${Array.from(v.slice(0, 3)).map((x) => x.toFixed(4)).join(", ")}]`);
       }
     } finally {
       await store.close();
