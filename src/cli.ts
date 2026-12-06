@@ -3,7 +3,8 @@ import { Command } from "commander";
 import os from "node:os";
 import path from "node:path";
 import { openStore, StoreLockedError } from "./db/store.js";
-import { ensureDefaults, validateConfig, CONFIG_KEYS } from "./config.js";
+import { ensureDefaults, validateConfig, getConfig, CONFIG_KEYS } from "./config.js";
+import { createEmbeddingProvider } from "./embeddings/index.js";
 
 const DEFAULT_DATA_DIR = path.join(
   os.homedir(),
@@ -98,6 +99,34 @@ program
         console.error("✗ Config con problemas:");
         for (const e of result.errors) console.error(`  - ${e}`);
         process.exitCode = 1;
+      }
+    } finally {
+      await store.close();
+    }
+  });
+
+program
+  .command("embed")
+  .description("Vectoriza textos con el modelo configurado (verificación H2)")
+  .argument("<textos...>", "textos a vectorizar")
+  .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
+  .action(async (textos: string[], opts) => {
+    const store = await openStore(opts.dataDir);
+    try {
+      const embedding = (await getConfig(store.pg, "embedding")) as {
+        model_id: string;
+        dim: number;
+      };
+      const provider = createEmbeddingProvider(embedding, opts.dataDir);
+      const t0 = performance.now();
+      const vectors = await provider.embed(textos);
+      const ms = performance.now() - t0;
+      console.log(`modelo: ${provider.modelId} (${provider.dim} dims)`);
+      console.log(`tiempo total: ${ms.toFixed(0)} ms para ${textos.length} texto(s)`);
+      for (let i = 0; i < vectors.length; i++) {
+        const v = vectors[i];
+        const norm = Math.sqrt(v.reduce((s, x) => s + x * x, 0));
+        console.log(`  [${i}] dim=${v.length} norma=${norm.toFixed(4)} primeros3=[${Array.from(v.slice(0, 3)).map((x) => x.toFixed(4)).join(", ")}]`);
       }
     } finally {
       await store.close();

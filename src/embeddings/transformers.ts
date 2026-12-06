@@ -1,0 +1,78 @@
+import path from "node:path";
+import {
+  env,
+  pipeline,
+  type FeatureExtractionPipeline,
+} from "@huggingface/transformers";
+import type { EmbeddingProvider } from "./provider.js";
+
+/**
+ * Mapa de nombres canónicos (config) → repos de transformers.js.
+ * El config guarda el nombre canónico; el repo ONNX es detalle de
+ * implementación del provider (D4: swappeable).
+ */
+const REPOS: Record<string, string> = {
+  "paraphrase-multilingual-MiniLM-L12-v2":
+    "Xenova/paraphrase-multilingual-MiniLM-L12-v2",
+};
+
+export class TransformersEmbeddingProvider implements EmbeddingProvider {
+  private pipe: FeatureExtractionPipeline | null = null;
+  private readonly repo: string;
+
+  constructor(
+    public readonly modelId: string,
+    public readonly dim: number,
+    cacheDir: string,
+  ) {
+    const repo = REPOS[modelId];
+    if (!repo) {
+      throw new Error(
+        `Modelo de embeddings desconocido: ${modelId}. ` +
+          `Conocidos: ${Object.keys(REPOS).join(", ")}`,
+      );
+    }
+    this.repo = repo;
+    // D3: el modelo se cachea en el data dir (una descarga; arranques
+    // siguientes offline).
+    env.cacheDir = path.join(cacheDir, "models");
+  }
+
+  private async ensurePipeline(): Promise<FeatureExtractionPipeline> {
+    if (!this.pipe) {
+      this.pipe = await pipeline("feature-extraction", this.repo, {
+        // q8: ~125 MB en vez de ~470 MB (fp32), calidad de retrieval
+        // practicamente identica y mas rapido en CPU (D3).
+        dtype: "q8",
+      });
+    }
+    return this.pipe;
+  }
+
+  async embed(texts: string[]): Promise<Float32Array[]> {
+    if (texts.length === 0) return [];
+    const pipe = await this.ensurePipeline();
+    const out = await pipe(texts, { pooling: "mean", normalize: true });
+    const data = out.data as Float32Array;
+    const vectors: Float32Array[] = [];
+    for (let i = 0; i < texts.length; i++) {
+      vectors.push(data.slice(i * this.dim, (i + 1) * this.dim));
+    }
+    return vectors;
+  }
+}
+
+/**
+ * Factory: crea el provider a partir de la config (D4). Fail loud si el
+ * modelo no es conocido (no improvisar repos).
+ */
+export function createEmbeddingProvider(
+  config: { model_id: string; dim: number },
+  cacheDir: string,
+): EmbeddingProvider {
+  return new TransformersEmbeddingProvider(
+    config.model_id,
+    config.dim,
+    cacheDir,
+  );
+}

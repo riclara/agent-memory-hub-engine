@@ -31,10 +31,13 @@ enums + 12 tablas + índices, capa `config` (get/set/validate), CLI
 transformers.js con `paraphrase-multilingual-MiniLM-L12-v2` (384d),
 cache de modelo en data dir, vectorización batch.
 **Aceptación**:
-- [ ] `embed(["texto es","english text"])` devuelve 2×384 floats
-- [ ] Latencia por texto < 300 ms en CPU (medición documentada)
-- [ ] El modelo se cachea: la segunda arranque no lo descarga
-- [ ] Test: mismo input → mismo vector (determinismo)
+- [x] `embed(["texto es","english text"])` devuelve 2×384 floats
+- [x] Latencia por texto < 300 ms en CPU (medición documentada) — test
+      con warm: < 300 ms/texto; el primer embed del proceso incluye la
+      carga del pipeline (~1–3 s)
+- [x] El modelo se cachea: la segunda arranque no lo descarga — cache en
+      `<cacheDir>/models`, probado con segunda instancia
+- [x] Test: mismo input → mismo vector (determinismo)
 
 ## H3. Escrituras: `capture`, `remember`, `update_record`
 **Docs**: `mcp-contract.md` §Escritura, `schema.md` §4-5, `diseno.md` D5.
@@ -121,7 +124,7 @@ unit systemd generado, README de instalación.
 | Hito | Estado |
 |---|---|
 | H1 Esqueleto + schema | [x] |
-| H2 Embeddings | [ ] |
+| H2 Embeddings | [x] |
 | H3 Escrituras | [ ] |
 | H4 Lecturas | [ ] |
 | H5 Estados/feedback | [ ] |

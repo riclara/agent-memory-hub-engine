@@ -25,6 +25,7 @@
   "dependencies": {
     "@electric-sql/pglite": "^0.6.1",
     "@electric-sql/pglite-pgvector": "^0.1.1",
+    "@huggingface/transformers": "^4.3.2",
     "commander": "^14.0.0"
   },
   "devDependencies": {

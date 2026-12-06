@@ -34,7 +34,10 @@ orca workers, etc.). Los agentes consultan y escriben memorias vía MCP.
 - Modelo: **`paraphrase-multilingual-MiniLM-L12-v2`** (384 dims),
   contenido mixto español/inglés.
 - Runtime: `@huggingface/transformers` (transformers.js, ONNX). Sin
-  Python/CUDA/APIs externas. Modelo cacheado tras la primera descarga.
+  Python/CUDA/APIs externas. Modelo cacheado tras la primera descarga
+  (en `<dataDir>/models`).
+- Quantización **q8** (~125 MB en vez de ~470 MB fp32): calidad de
+  retrieval prácticamente idéntica y más rápida en CPU. Decidido en H2.
 - Latencia esperada: ~50–150 ms por embed en CPU — aceptable para
   vectorizar la query en cada búsqueda.
 - Se descarta el modelo del paper (Qwen3-Embedding-0.6B): inviable
