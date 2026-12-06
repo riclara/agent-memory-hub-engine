@@ -9,6 +9,36 @@ import {
   RECORD_TYPES,
   type ReviewItemRow,
 } from "./types.js";
+import { isUuid } from "./uuid.js";
+
+/**
+ * P1-10: valida el objetivo de una acción (link/merge). Un target
+ * malformado o inexistente debe dar `validation`/`not_found`, no un
+ * `internal` por romper la FK/columna uuid (aunque la resolución haga
+ * rollback, el error debe ser del contrato).
+ */
+async function requireTarget(
+  repo: MemoryRepository,
+  targetId: string | undefined,
+  accionTipo: string,
+): Promise<string> {
+  if (!targetId) {
+    throw new ToolError(
+      "validation",
+      `${accionTipo} sin record_id objetivo en accion_sugerida`,
+    );
+  }
+  if (!isUuid(targetId)) {
+    throw new ToolError(
+      "validation",
+      `${accionTipo} con record_id objetivo no-uuid: ${targetId}`,
+    );
+  }
+  if (!(await repo.getRecord(targetId))) {
+    throw new ToolError("not_found", `${accionTipo}: record objetivo ${targetId} inexistente`);
+  }
+  return targetId;
+}
 
 /**
  * Aplica la acción sugerida de un review item ya resuelto como
@@ -69,17 +99,12 @@ export async function applyAccionSugerida(
       return;
     }
     case "link": {
-      if (!accion.record_id) {
-        throw new ToolError(
-          "validation",
-          "link sin record_id objetivo en accion_sugerida",
-        );
-      }
-      if (!(await repo.hasRelation(recordId, accion.record_id, "supports"))) {
+      const target = await requireTarget(repo, accion.record_id, "link");
+      if (!(await repo.hasRelation(recordId, target, "supports"))) {
         await repo.insertRelation({
           id: crypto.randomUUID(),
           fromId: recordId,
-          toId: accion.record_id,
+          toId: target,
           kind: "supports",
           note: `enlace aceptado en review item ${item.id}`,
         });
@@ -87,17 +112,12 @@ export async function applyAccionSugerida(
       return;
     }
     case "merge": {
-      if (!accion.record_id) {
-        throw new ToolError(
-          "validation",
-          "merge sin record_id objetivo en accion_sugerida",
-        );
-      }
-      if (!(await repo.hasRelation(recordId, accion.record_id, "merged_into"))) {
+      const target = await requireTarget(repo, accion.record_id, "merge");
+      if (!(await repo.hasRelation(recordId, target, "merged_into"))) {
         await repo.insertRelation({
           id: crypto.randomUUID(),
           fromId: recordId,
-          toId: accion.record_id,
+          toId: target,
           kind: "merged_into",
           note: `merge aceptado en review item ${item.id}`,
         });

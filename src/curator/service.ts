@@ -10,7 +10,7 @@ import {
   OpenAICompatibleLLM,
 } from "./providers.js";
 import { runCurator, type CuratorDeps } from "./pipeline.js";
-import type { CuratorTask } from "./types.js";
+import type { CuratorLLMProvider, CuratorTask, DecisionProvider } from "./types.js";
 
 interface CuratorConfig {
   url: string;
@@ -29,36 +29,57 @@ interface DedupeConfig {
 
 /**
  * Construye las deps del curador desde la config del hub.
- * `curator_unavailable` si falta la URL del curador o del provider de
- * decisiones (contrato MCP `run_curator`).
+ *
+ * P1-9: los providers se construyen de forma LAZY según `tareas` — solo
+ * se exige/instancia el provider que la corrida va a usar. `estados`
+ * sola no necesita LLM ni Jev; `tracks`/`profile` solo el LLM.
+ * `curator_unavailable` si falta la URL de un provider realmente
+ * necesario (contrato MCP `run_curator`).
  */
 export async function buildCuratorDeps(
   pg: PGlite,
   embeddings: EmbeddingProvider,
+  opts: { tareas?: CuratorTask[] } = {},
 ): Promise<CuratorDeps> {
+  // Sin `tareas` explícitas se asumen todas (default del contrato).
+  const filtrar = opts.tareas ? new Set(opts.tareas) : null;
+  const needs = (t: CuratorTask): boolean => !filtrar || filtrar.has(t);
+  const needLLM =
+    needs("destilar") || needs("reconciliar") || needs("tracks") || needs("profile");
+  const needDecision = needs("destilar") || needs("reconciliar");
+
   const curator = (await getConfig(pg, "curator")) as CuratorConfig | null;
   const decision = (await getConfig(pg, "decision")) as DecisionConfig | null;
   const dedupe = (await getConfig(pg, "dedupe")) as DedupeConfig | null;
 
-  if (!curator?.url) {
-    throw new ToolError(
-      "curator_unavailable",
-      "config.curator.url no configurada (el curador LLM es obligatorio para destilar/tracks/profile)",
-    );
+  let llm: CuratorLLMProvider | undefined;
+  if (needLLM) {
+    if (!curator?.url) {
+      throw new ToolError(
+        "curator_unavailable",
+        "config.curator.url no configurada (el curador LLM es obligatorio para destilar/tracks/profile)",
+      );
+    }
+    llm = new OpenAICompatibleLLM(curator.url, curator.model);
   }
-  if (!decision?.url) {
-    throw new ToolError(
-      "curator_unavailable",
-      "config.decision.url no configurada (el provider de decisiones es obligatorio para el dictamen)",
-    );
+
+  let decisionProvider: DecisionProvider | undefined;
+  if (needDecision) {
+    if (!decision?.url) {
+      throw new ToolError(
+        "curator_unavailable",
+        "config.decision.url no configurada (el provider de decisiones es obligatorio para el dictamen)",
+      );
+    }
+    decisionProvider = new HttpDecisionProvider(decision.url, decision.provider);
   }
 
   return {
     pg,
     embeddings,
-    decision: new HttpDecisionProvider(decision.url, decision.provider),
-    llm: new OpenAICompatibleLLM(curator.url, curator.model),
-    thresholds: decision.thresholds ?? { high: 0.9, low: 0.5 },
+    decision: decisionProvider,
+    llm,
+    thresholds: decision?.thresholds ?? { high: 0.9, low: 0.5 },
     candidateThreshold: dedupe?.candidate_threshold ?? 0.85,
   };
 }

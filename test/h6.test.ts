@@ -10,6 +10,7 @@ import { ensureDefaults, setConfig } from "../src/config.js";
 import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
 import {
   runCurator,
+  buildCuratorDeps,
   type CuratorDeps,
   MAX_TRACKS,
   PROFILE_MAX_CHARS,
@@ -167,21 +168,48 @@ describe("H6: dictamen por confianza (umbrales high=0.9 / low=0.5)", () => {
 
     const { resumen } = await runCurator(deps());
     expect(resumen.review_items_creados).toBe(1);
-    expect(resumen.records_creados).toBe(0); // mid NO aplica en silencio
+    // P0-3: el record destilado SÍ se inserta (en learning) para que la
+    // acción sugerida sea ejecutable; nada se pierde.
+    expect(resumen.records_creados).toBe(1);
 
     const items = await store.pg.query<{
+      id: string;
       kind: string;
+      record_ids: string[];
       confidence: string | null;
       payload: {
         accion_sugerida?: { tipo: string; record_id?: string };
         evidencia?: { candidato?: { id: string } };
       };
-    }>("SELECT kind, confidence, payload FROM review_items");
+    }>("SELECT id, kind, record_ids, confidence, payload FROM review_items");
     expect(items.rows[0].kind).toBe("duplicate");
     expect(Number(items.rows[0].confidence)).toBe(0.7);
     expect(items.rows[0].payload.accion_sugerida?.tipo).toBe("merge");
     expect(items.rows[0].payload.accion_sugerida?.record_id).toBe(existente);
     expect(items.rows[0].payload.evidencia?.candidato?.id).toBe(existente);
+    // P0-3: record_ids=[nuevo, top] → el merge es ejecutable al aceptar.
+    expect(items.rows[0].record_ids).toHaveLength(2);
+    expect(items.rows[0].record_ids).toContain(existente);
+    const nuevoId = items.rows[0].record_ids.find((r) => r !== existente);
+    expect(nuevoId).toBeTruthy();
+
+    // El record destilado quedó en learning (evidencia pendiente).
+    const nuevo = await store.pg.query<{ state: string }>(
+      "SELECT state FROM records WHERE id = $1",
+      [nuevoId],
+    );
+    expect(nuevo.rows[0].state).toBe("learning");
+
+    // P0-3 (clave): resolver el item como accepted EJECUTA el merge
+    // (relación merged_into nuevo→existente). Antes esto fallaba con
+    // "acción sugerida sin record" porque record_ids estaba vacío.
+    await service.resolveReview({ id: items.rows[0].id, resolucion: "accepted" });
+    const rel = await store.pg.query<{ kind: string; from_id: string; to_id: string }>(
+      "SELECT kind, from_id, to_id FROM record_relations WHERE kind = 'merged_into'",
+    );
+    expect(rel.rows).toHaveLength(1);
+    expect(rel.rows[0].from_id).toBe(nuevoId);
+    expect(rel.rows[0].to_id).toBe(existente);
   });
 
   it("confianza alta en contradicción → relación + ambos a disputed + auditoría curator:decision", async () => {
@@ -515,5 +543,438 @@ describe("H6: schedule (cron mínimo)", () => {
     await scheduler.tick();
     expect(runs).toBe(0);
     scheduler.stop();
+  });
+});
+
+// =====================================================================
+// Regresiones de la review H6 (commit 1c7c3c1): cada test reproduce el
+// bug reportado y verifica el fix.
+// =====================================================================
+
+describe("H6 review: P0-1 lock de corrida", () => {
+  it("dos corridas concurrentes NO procesan el mismo raw dos veces", async () => {
+    await service.capture({ texto: "material único" });
+    const results = await Promise.allSettled([
+      runCurator(deps()),
+      runCurator(deps()),
+    ]);
+    expect(results[0].status).toBe("fulfilled");
+    expect(results[1].status).toBe("fulfilled");
+    // El lock serializa: la segunda corrida encuentra el watermark ya
+    // avanzado y no re-procesa. Un solo record en total.
+    expect(await count("SELECT count(*)::int AS n FROM records")).toBe(1);
+    const r0 = results[0] as PromiseFulfilledResult<{ resumen: { records_creados: number } }>;
+    const r1 = results[1] as PromiseFulfilledResult<{ resumen: { records_creados: number } }>;
+    expect(r0.value.resumen.records_creados + r1.value.resumen.records_creados).toBe(1);
+  });
+});
+
+describe("H6 review: P0-2 D4 (el curador no bypassa el índice)", () => {
+  it("index_meta sellado con otro modelo → la corrida falla loud", async () => {
+    await service.capture({ texto: "material" });
+    // Simular un índice construido con otro modelo (D4 violado).
+    await store.pg.query(
+      `INSERT INTO index_meta (id, model_id, dim) VALUES (1, 'otro-modelo', 384)
+       ON CONFLICT (id) DO UPDATE SET model_id = 'otro-modelo', dim = 384`,
+    );
+    await expect(runCurator(deps())).rejects.toMatchObject({
+      code: "embedding_mismatch",
+    });
+    // Ningún record escrito con el provider equivocado.
+    expect(await count("SELECT count(*)::int AS n FROM records")).toBe(0);
+  });
+
+  it("provider que no matchea config.embedding → la corrida falla loud", async () => {
+    const otroProvider = new FakeEmbeddingProvider("modelo-equivocado", 384);
+    const depsOtro = { ...deps(), embeddings: otroProvider };
+    await service.capture({ texto: "material" });
+    await expect(runCurator(depsOtro)).rejects.toMatchObject({
+      code: "embedding_mismatch",
+    });
+  });
+});
+
+describe("H6 review: P0-4 candidatos sin keywords", () => {
+  it("destilado SIN keywords encuentra candidato y llama al DecisionProvider", async () => {
+    await service.remember({
+      texto: "París es la capital de Francia",
+      tipo: "fact",
+      keywords: ["paris", "francia"],
+    });
+    await service.capture({ texto: "raw sobre paris" });
+    const raw = await store.pg.query<{ id: string }>(
+      "SELECT id FROM raw_entries LIMIT 1",
+    );
+    llm.distilled = [
+      {
+        texto: "París es la capital de Francia",
+        tipo: "fact",
+        keywords: [], // ← sin keywords: antes no había candidatos
+        raw_ids: [raw.rows[0].id],
+        accion: "store",
+        target_id: null,
+      },
+    ];
+    decision.script({ yes: false, confidence: 0.95 }); // dup: high, no
+    await runCurator(deps());
+    // El bug: con keywords vacías findDuplicateCandidates no devolvía
+    // nada y el DecisionProvider nunca se llamaba (duplicado exacto
+    // insertado sin dictamen).
+    expect(decision.calls.some((c) => c.kind === "duplicate")).toBe(true);
+  });
+});
+
+describe("H6 review: P1-3 contradicción de baja confianza", () => {
+  it("contradicción low+yes → review_items kind=low_confidence", async () => {
+    await service.remember({
+      texto: "París es la capital de Francia",
+      tipo: "fact",
+    });
+    await service.capture({ texto: "raw sobre paris" });
+    const raw = await store.pg.query<{ id: string }>(
+      "SELECT id FROM raw_entries LIMIT 1",
+    );
+    llm.distilled = [
+      {
+        texto: "París es la capital de Francia",
+        tipo: "fact",
+        keywords: [],
+        raw_ids: [raw.rows[0].id],
+        accion: "store",
+        target_id: null,
+      },
+    ];
+    decision.script(
+      { yes: false, confidence: 0.3 }, // dup: low → se ignora el par
+      { yes: true, confidence: 0.3 }, // contradicción: low PERO yes
+    );
+    const { resumen } = await runCurator(deps());
+    expect(resumen.review_items_creados).toBe(1);
+    const items = await store.pg.query<{ kind: string }>(
+      "SELECT kind FROM review_items",
+    );
+    expect(items.rows[0].kind).toBe("low_confidence");
+  });
+});
+
+describe("H6 review: P1-4 provenance estricta", () => {
+  it("un raw_id foráneo entre válidos rechaza el record completo", async () => {
+    await service.capture({ texto: "material" });
+    const raw = await store.pg.query<{ id: string }>(
+      "SELECT id FROM raw_entries LIMIT 1",
+    );
+    llm.distilled = [
+      {
+        texto: "algo destilado",
+        tipo: "fact",
+        keywords: [],
+        raw_ids: [raw.rows[0].id, crypto.randomUUID()], // 1 válido + 1 inventado
+        accion: "store",
+        target_id: null,
+      },
+    ];
+    const { resumen } = await runCurator(deps());
+    expect(resumen.records_creados).toBe(0);
+    expect(resumen.review_items_creados).toBe(1);
+    expect(await count("SELECT count(*)::int AS n FROM records")).toBe(0);
+    expect(await count("SELECT count(*)::int AS n FROM record_sources")).toBe(0);
+  });
+});
+
+describe("H6 review: P1-5 conteo real de transiciones", () => {
+  it("target ya en disputed → solo cuenta la transición nueva", async () => {
+    const r = await service.remember({
+      texto: "París es la capital de Francia",
+      tipo: "fact",
+    });
+    // El target ya está disputed (transición disputed→disputed no aplica).
+    await store.pg.query("UPDATE records SET state = 'disputed' WHERE id = $1", [
+      r.id,
+    ]);
+    await service.capture({ texto: "raw sobre paris" });
+    const raw = await store.pg.query<{ id: string }>(
+      "SELECT id FROM raw_entries LIMIT 1",
+    );
+    llm.distilled = [
+      {
+        texto: "París es la capital de Francia",
+        tipo: "fact",
+        keywords: [],
+        raw_ids: [raw.rows[0].id],
+        accion: "store",
+        target_id: null,
+      },
+    ];
+    decision.script(
+      { yes: false, confidence: 0.95 }, // dup: high, no
+      { yes: true, confidence: 0.95 }, // contradicción: high, yes
+    );
+    const { resumen } = await runCurator(deps());
+    // Solo el record nuevo transiciona (learning→disputed); el target
+    // ya estaba disputed. Antes el resumen contaba 2.
+    expect(resumen.transiciones_estado).toBe(1);
+    const audit = await store.pg.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM record_state_changes
+       WHERE actor = 'curator:decision' AND to_state = 'disputed'`,
+    );
+    expect(Number(audit.rows[0].n)).toBe(1);
+  });
+});
+
+describe("H6 review: P1-6 corroboración → verified", () => {
+  it("corroboración de confianza alta promueve al candidato a verified", async () => {
+    const r = await service.remember({
+      texto: "París es la capital de Francia",
+      tipo: "fact",
+    });
+    await service.capture({ texto: "raw relacionado" });
+    const raw = await store.pg.query<{ id: string }>(
+      "SELECT id FROM raw_entries LIMIT 1",
+    );
+    llm.distilled = [
+      {
+        texto: "París es la capital de Francia",
+        tipo: "fact",
+        keywords: [],
+        raw_ids: [raw.rows[0].id],
+        accion: "store",
+        target_id: null,
+      },
+    ];
+    decision.script(
+      { yes: false, confidence: 0.95 }, // dup: high, no
+      { yes: false, confidence: 0.95 }, // contradicción: high, no
+      { yes: true, confidence: 0.95 }, // corroboración: high, yes
+    );
+    const { resumen } = await runCurator(deps());
+    const state = await store.pg.query<{ state: string }>(
+      "SELECT state FROM records WHERE id = $1",
+      [r.id],
+    );
+    expect(state.rows[0].state).toBe("verified");
+    expect(resumen.transiciones_estado).toBe(1);
+    // El record destilado entra como evidencia (supports) y se cuenta.
+    const rel = await store.pg.query<{ kind: string }>(
+      "SELECT kind FROM record_relations",
+    );
+    expect(rel.rows[0].kind).toBe("supports");
+    expect(resumen.records_creados).toBe(1);
+  });
+});
+
+describe("H6 review: P1-7 tracks — evidencia y uuids del LLM", () => {
+  it("actualizar un track REEMPLAZA su evidencia (no acumula la vieja)", async () => {
+    const rA = await service.remember({ texto: "hecho A", tipo: "fact" });
+    const rB = await service.remember({ texto: "hecho B", tipo: "fact" });
+    const trackId = crypto.randomUUID();
+    await store.pg.query(
+      "INSERT INTO topic_tracks (id, title, summary, narrative) VALUES ($1, 't', 's', 'n')",
+      [trackId],
+    );
+    await store.pg.query(
+      "INSERT INTO track_evidence (track_id, record_id) VALUES ($1, $2), ($1, $3)",
+      [trackId, rA.id, rB.id],
+    );
+    // El LLM propone actualizar el track con SOLO [A]: la evidencia de B
+    // debe desaparecer (antes replaceTrackEvidence solo insertaba).
+    llm.trackProposals = [
+      {
+        id: trackId,
+        titulo: "t2",
+        resumen: "s2",
+        narrativa: "n2",
+        record_ids: [rA.id],
+      },
+    ];
+    await runCurator(deps(), { tareas: ["tracks"] });
+    const ev = await store.pg.query<{ record_id: string }>(
+      "SELECT record_id FROM track_evidence WHERE track_id = $1",
+      [trackId],
+    );
+    expect(ev.rows).toHaveLength(1);
+    expect(ev.rows[0].record_id).toBe(rA.id);
+  });
+
+  it("record_ids no-uuid del LLM no tumban la corrida", async () => {
+    const r = await service.remember({ texto: "hecho", tipo: "fact" });
+    llm.trackProposals = [
+      {
+        id: null,
+        titulo: "nuevo",
+        resumen: "r",
+        narrativa: "n",
+        record_ids: ["no-es-uuid", r.id], // 1 basura + 1 válido
+      },
+    ];
+    const { resumen } = await runCurator(deps(), { tareas: ["tracks"] });
+    expect(resumen.tracks_actualizados).toBe(1);
+    const ev = await store.pg.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM track_evidence",
+    );
+    // Solo el uuid válido sobrevive (la basura se descarta, no falla).
+    expect(Number(ev.rows[0].n)).toBe(1);
+  });
+});
+
+describe("H6 review: P1-11 profile history auditable", () => {
+  it("la salida inválida se guarda en history con su contenido intentado", async () => {
+    llm.profileText = "profile valido";
+    await runCurator(deps(), { tareas: ["profile"] });
+
+    llm.profileText = "x".repeat(PROFILE_MAX_CHARS + 1);
+    await service.remember({ texto: "nuevo hecho", tipo: "fact" });
+    const { resumen } = await runCurator(deps(), { tareas: ["profile"] });
+    expect(resumen.profile_refrescado).toBe(false);
+
+    const history = await store.pg.query<{ valid: boolean; content: string }>(
+      "SELECT valid, content FROM profile_history ORDER BY created_at, version",
+    );
+    expect(history.rows).toHaveLength(2);
+    expect(history.rows[0].valid).toBe(true);
+    expect(history.rows[0].content).toBe("profile valido");
+    // P1-11: el intento inválido queda auditado CON SU CONTENIDO
+    // (antes se guardaba el contenido anterior, imposible de auditar).
+    expect(history.rows[1].valid).toBe(false);
+    expect(history.rows[1].content.length).toBe(PROFILE_MAX_CHARS + 1);
+
+    // El profile vigente se conserva (restore).
+    const profile = await store.pg.query<{ content: string }>(
+      "SELECT content FROM profile WHERE id = 1",
+    );
+    expect(profile.rows[0].content).toBe("profile valido");
+  });
+});
+
+describe("H6 review: P1-1 hint accion/target_id de la destilación", () => {
+  it("accion=update con target válido actualiza el target (sin record nuevo)", async () => {
+    const r = await service.remember({
+      texto: "texto viejo",
+      tipo: "fact",
+      keywords: ["vIEJO"],
+    });
+    await service.capture({ texto: "raw" });
+    const raw = await store.pg.query<{ id: string }>(
+      "SELECT id FROM raw_entries LIMIT 1",
+    );
+    llm.distilled = [
+      {
+        texto: "texto nuevo refinado",
+        tipo: "fact",
+        keywords: ["nuevo"],
+        raw_ids: [raw.rows[0].id],
+        accion: "update",
+        target_id: r.id,
+      },
+    ];
+    const { resumen } = await runCurator(deps());
+    expect(resumen.records_creados).toBe(0);
+    expect(resumen.records_actualizados).toBe(1);
+    const updated = await store.pg.query<{ text: string }>(
+      "SELECT text FROM records WHERE id = $1",
+      [r.id],
+    );
+    expect(updated.rows[0].text).toBe("texto nuevo refinado");
+    // Provenance unida al target.
+    const prov = await store.pg.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM record_sources WHERE record_id = $1",
+      [r.id],
+    );
+    expect(Number(prov.rows[0].n)).toBe(1);
+  });
+
+  it("accion=merge con target válido crea merged_into y UNE provenance", async () => {
+    const r = await service.remember({ texto: "target existente", tipo: "fact" });
+    // Provenance previa del target.
+    const rawOld = await service.capture({ texto: "material viejo del target" });
+    await store.pg.query(
+      "INSERT INTO record_sources (record_id, raw_id) VALUES ($1, $2)",
+      [r.id, rawOld.id],
+    );
+    const rawNewCap = await service.capture({ texto: "raw nuevo" });
+    llm.distilled = [
+      {
+        texto: "variante del target",
+        tipo: "fact",
+        keywords: [],
+        raw_ids: [rawNewCap.id],
+        accion: "merge",
+        target_id: r.id,
+      },
+    ];
+    const { resumen } = await runCurator(deps());
+    expect(resumen.records_creados).toBe(1);
+    const rel = await store.pg.query<{ kind: string; from_id: string; to_id: string }>(
+      "SELECT kind, from_id, to_id FROM record_relations WHERE kind = 'merged_into'",
+    );
+    expect(rel.rows).toHaveLength(1);
+    expect(rel.rows[0].to_id).toBe(r.id);
+    // P1-2: la provenance se une — el nuevo record carrya el raw viejo
+    // del target MÁS su raw nuevo.
+    const nuevoId = rel.rows[0].from_id;
+    const fuentes = await store.pg.query<{ raw_id: string }>(
+      "SELECT raw_id FROM record_sources WHERE record_id = $1",
+      [nuevoId],
+    );
+    const ids = fuentes.rows.map((f) => f.raw_id);
+    expect(ids).toContain(rawOld.id);
+    expect(ids).toContain(rawNewCap.id);
+  });
+});
+
+describe("H6 review: P1-9 providers lazy según tareas", () => {
+  it("tareas=['estados'] sin URLs de providers NO falla (no los usa)", async () => {
+    // Simula config sin curator/decision URL: buildCuratorDeps con
+    // tareas=['estados'] no debe exigir ninguna URL.
+    await setConfig(store.pg, "curator", { url: "", model: "" });
+    await setConfig(store.pg, "decision", {
+      provider: "jev",
+      url: "",
+      thresholds: { high: 0.9, low: 0.5 },
+    });
+    const depsEstados = await buildCuratorDeps(store.pg, embeddings, {
+      tareas: ["estados"],
+    });
+    expect(depsEstados.llm).toBeUndefined();
+    expect(depsEstados.decision).toBeUndefined();
+    // Y la corrida de estados corre sin providers.
+    const { resumen } = await runCurator(depsEstados, { tareas: ["estados"] });
+    expect(resumen).toBeDefined();
+  });
+
+  it("tareas=['destilar'] sin curator.url → curator_unavailable", async () => {
+    await setConfig(store.pg, "curator", { url: "", model: "" });
+    await setConfig(store.pg, "decision", {
+      provider: "jev",
+      url: "http://ejemplo.invalid",
+      thresholds: { high: 0.9, low: 0.5 },
+    });
+    await expect(
+      buildCuratorDeps(store.pg, embeddings, { tareas: ["destilar"] }),
+    ).rejects.toMatchObject({ code: "curator_unavailable" });
+  });
+});
+
+describe("H6 review: P2 cron — OR dom/dow y parser estricto", () => {
+  it("dom y dow restringidos → OR estándar (lunes que no es día 1 matchea)", () => {
+    // "0 3 1 * 1": a las 3, día 1 del mes O lunes.
+    const expr = parseCron("0 3 1 * 1");
+    // 2026-01-05 es lunes (no es día 1) → matchea por dow.
+    expect(cronMatches(expr, new Date(2026, 0, 5, 3, 0))).toBe(true);
+    // 2026-01-07 es miércoles (no es día 1, no es lunes) → no.
+    expect(cronMatches(expr, new Date(2026, 0, 7, 3, 0))).toBe(false);
+    // 2026-01-01 es jueves pero ES día 1 → matchea por dom.
+    expect(cronMatches(expr, new Date(2026, 0, 1, 3, 0))).toBe(true);
+  });
+
+  it("parser rechaza rangos malformados como '1-2-3'", () => {
+    expect(() => parseCron("0 3 1-2-3 * 1")).toThrow();
+    expect(() => parseCron("0 3 * * 1-2-3")).toThrow();
+  });
+
+  it("solo un campo restringido → ese campo manda (AND con el resto)", () => {
+    // dom restringido, dow=* → solo importa el día del mes.
+    const expr = parseCron("0 3 15 * *");
+    expect(cronMatches(expr, new Date(2026, 0, 15, 3, 0))).toBe(true); // jueves
+    expect(cronMatches(expr, new Date(2026, 0, 5, 3, 0))).toBe(false); // lunes
   });
 });

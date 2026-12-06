@@ -8,7 +8,27 @@
 // Patrones heredados de la review H5: lecturas dentro de la tx,
 // transiciones validadas contra la matriz, auditoría en toda
 // transición, ids validados antes de las queries.
+//
+// Fixes de la review H6 (commit 1c7c3c1):
+// - P0-1: lock de corrida (mutex in-process; D2 = un solo proceso).
+// - P0-2: D4 — assertEmbeddingSealed + sealIndexMeta antes/escribiendo.
+// - P0-3: duplicado de confianza media inserta el record y encola con
+//   record_ids=[nuevo, top] → el merge sugerido es ejecutable al aceptar.
+// - P0-4: candidatos por similitud pura (findSimilarRecords), sin
+//   exigir keywords solapadas.
+// - P1-1: `accion`/`target_id` de la destilación se usan como hint validado.
+// - P1-2: merge une provenance (copy de las fuentes del target al nuevo).
+// - P1-3: contradicción de confianza baja también va a revisión.
+// - P1-4: provenance estricta — un raw_id fuera del lote rechaza el record.
+// - P1-5: transiciones_estado cuenta solo transiciones reales.
+// - P1-6: dictamen de tipo (si el tipo destilado es inválido) y de
+//   corroboración (promueve al candidato a `verified` con confianza alta).
 import type { PGlite } from "@electric-sql/pglite";
+import {
+  assertEmbeddingSealed,
+  sealIndexMeta,
+  type Pg as EmbeddingPg,
+} from "../embeddings/assert.js";
 import type { EmbeddingProvider } from "../embeddings/provider.js";
 import { ToolError } from "../memory/errors.js";
 import { PgMemoryRepository, type SqlExecutor } from "../memory/repository.js";
@@ -19,6 +39,7 @@ import {
   type RecordType,
   type ReviewPayload,
 } from "../memory/types.js";
+import { isUuid } from "../memory/uuid.js";
 import { CuratorStore } from "./store.js";
 import {
   CURATOR_TASKS,
@@ -41,8 +62,14 @@ const CORROBORATION_MIN = 2;
 export interface CuratorDeps {
   /** Instancia raíz (abre transacciones). */
   pg: PGlite;
-  decision: DecisionProvider;
-  llm: CuratorLLMProvider;
+  /**
+   * Provider de decisiones (Jev). Opcional en el tipo para construirlo
+   * de forma lazy según `tareas` (P1-9); las etapas que lo usan pasan
+   * por `requireDecision`.
+   */
+  decision?: DecisionProvider;
+  /** LLM generativo (destilar/tracks/profile). Opcional (P1-9). */
+  llm?: CuratorLLMProvider;
   embeddings: EmbeddingProvider;
   thresholds: DecisionThresholds;
   candidateThreshold: number;
@@ -63,14 +90,63 @@ interface Watermark {
   id: string;
 }
 
+// --- P0-1: lock de corrida ---
+//
+// El hub es un solo proceso dueño del data dir (D2), así que un mutex
+// in-process basta para que scheduler + CLI + MCP no procesen el mismo
+// raw en paralelo. Las corridas se serializan: la segunda espera a que
+// la primera termine (y para entonces el watermark ya avanzó, así que
+// no re-procesa). Si una corrida falla, la siguiente igual arranca.
+let runLock: Promise<unknown> = Promise.resolve();
+
+function withRunLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = runLock.then(fn, fn);
+  runLock = run.then(
+    () => {},
+    () => {},
+  );
+  return run;
+}
+
+function requireDecision(deps: CuratorDeps): DecisionProvider {
+  if (!deps.decision) {
+    throw new ToolError(
+      "curator_unavailable",
+      "el provider de decisiones no está configurado (config.decision.url)",
+    );
+  }
+  return deps.decision;
+}
+
+function requireLLM(deps: CuratorDeps): CuratorLLMProvider {
+  if (!deps.llm) {
+    throw new ToolError(
+      "curator_unavailable",
+      "el curador LLM no está configurado (config.curator.url)",
+    );
+  }
+  return deps.llm;
+}
+
 /**
  * Corre el pipeline completo (etapas filtradas por `tareas`).
  * Crea un job `curate`, lo marca running/done/failed y devuelve el
  * resumen del contrato MCP `run_curator`.
+ *
+ * `destilar` y `reconciliar` son una unidad indivisible (el lote se
+ * destila y se reconcilia en la misma tx); pedir una u otra corre el
+ * pipeline de lotes. `estados`, `tracks` y `profile` son independientes.
  */
 export async function runCurator(
   deps: CuratorDeps,
   opts: RunCuratorOptions = {},
+): Promise<RunCuratorResult> {
+  return withRunLock(() => runCuratorInner(deps, opts));
+}
+
+async function runCuratorInner(
+  deps: CuratorDeps,
+  opts: RunCuratorOptions,
 ): Promise<RunCuratorResult> {
   const tareas = new Set<CuratorTask>(opts.tareas ?? [...CURATOR_TASKS]);
   for (const t of tareas) {
@@ -85,6 +161,10 @@ export async function runCurator(
   if (!Number.isInteger(batchSize) || batchSize < 1) {
     throw new ToolError("validation", "batchSize inválido");
   }
+
+  // P0-2 (D4): fail-loud ANTES de escribir cualquier embedding. Si el
+  // provider/config/index_meta no matchean, no se procesa nada.
+  await assertEmbeddingSealed(deps.pg as unknown as EmbeddingPg, deps.embeddings);
 
   const root = new CuratorStore(deps.pg as unknown as SqlExecutor);
   const jobId = await root.createJob("curate");
@@ -129,6 +209,7 @@ async function runBatchLoop(
   batchSize: number,
   resumen: CuratorSummary,
 ): Promise<void> {
+  const llm = requireLLM(deps);
   let cursor: Watermark | null = await readWatermark(deps);
   for (;;) {
     const probe = new CuratorStore(deps.pg as unknown as SqlExecutor);
@@ -136,7 +217,7 @@ async function runBatchLoop(
     if (raws.length === 0) break;
 
     // Embeddings fuera de la tx (provider externo/pesado).
-    const destilados = await deps.llm.distill(
+    const destilados = await llm.distill(
       raws.map((r) => ({ id: r.id, text: r.text })),
     );
 
@@ -157,6 +238,9 @@ async function runBatchLoop(
         await applyDistilled(mem, cur, deps, d, idsLote, resumen);
       }
 
+      // P0-2 (D4): sellar index_meta en la MISMA tx que escribe el
+      // primer embedding (idempotente; la primera corrida lo sella).
+      await sealIndexMeta(tx as unknown as EmbeddingPg, deps.embeddings);
       await cur.setCuratorState(WATERMARK_KEY, cursorLote);
     });
 
@@ -171,9 +255,11 @@ async function readWatermark(deps: CuratorDeps): Promise<Watermark | null> {
 }
 
 /**
- * Aplica un record destilado: valida provenance, pasa por el dictamen
- * de duplicado/contradicción y aplica la acción según confianza
- * (alta → autónoma y auditada; media → review_items; baja → ignora).
+ * Aplica un record destilado: valida provenance (estricta), usa el hint
+ * `accion`/`target_id` si viene válido, pasa por el dictamen de
+ * duplicado/contradicción/corroboración y aplica la acción según
+ * confianza (alta → autónoma y auditada; media/baja contradicción →
+ * review_items; nada se pierde).
  */
 async function applyDistilled(
   mem: PgMemoryRepository,
@@ -185,20 +271,12 @@ async function applyDistilled(
 ): Promise<void> {
   // Validaciones del output del LLM (prohibido inventar provenance).
   if (!d.texto || !d.texto.trim()) return;
-  if (!RECORD_TYPES.includes(d.tipo)) {
-    await queueReview(mem, {
-      kind: "type",
-      recordIds: [],
-      resumen: `Record destilado con tipo inválido (${String(d.tipo)}): ${d.texto.slice(0, 120)}`,
-      evidencia: { raw_ids: d.raw_ids },
-      confidence: null,
-    });
-    resumen.review_items_creados += 1;
-    return;
-  }
-  const rawIds = (d.raw_ids ?? []).filter((id) => idsLote.has(id));
+
+  // P1-4: provenance ESTRICTA. Si algún raw_id no pertenece al lote, se
+  // rechaza el record completo (va a revisión); no se filtran los
+  // inválidos y se sigue (eso permitía provenance inventada parcial).
+  const rawIds = d.raw_ids ?? [];
   if (rawIds.length === 0) {
-    // Provenance obligatoria: sin raw_ids reales del lote no se inserta.
     await queueReview(mem, {
       kind: "duplicate",
       recordIds: [],
@@ -209,20 +287,100 @@ async function applyDistilled(
     resumen.review_items_creados += 1;
     return;
   }
+  const foráneos = rawIds.filter((id) => !idsLote.has(id));
+  if (foráneos.length > 0) {
+    await queueReview(mem, {
+      kind: "duplicate",
+      recordIds: [],
+      resumen: `Record destilado con provenance inválida (raw_ids ajenos al lote): ${d.texto.slice(0, 120)}`,
+      evidencia: { raw_ids: d.raw_ids, foráneos },
+      confidence: null,
+    });
+    resumen.review_items_creados += 1;
+    return;
+  }
+
+  // P1-1: `accion`/`target_id` de la destilación como hint validado.
+  // Si el LLM pidió update/merge sobre un target existente y válido, se
+  // aplica directamente (sin depender de la similitud vectorial).
+  if (
+    (d.accion === "update" || d.accion === "merge") &&
+    d.target_id &&
+    isUuid(d.target_id)
+  ) {
+    const target = await mem.getRecord(d.target_id);
+    if (target) {
+      const [vecHint] = await deps.embeddings.embed([d.texto]);
+      if (d.accion === "update") {
+        await mem.updateRecordFields(d.target_id, {
+          text: d.texto,
+          keywords: d.keywords ?? [],
+          embedding: vecHint,
+        });
+        for (const rawId of rawIds) {
+          await cur.insertRecordSource(d.target_id, rawId);
+        }
+        resumen.records_actualizados += 1;
+      } else {
+        // merge: el contenido destilado entra como record nuevo fusionado
+        // en el target (merged_into) y se UNE la provenance (P1-2).
+        const id = await insertRecord(mem, cur, d, vecHint, rawIds);
+        await mem.insertRelation({
+          id: crypto.randomUUID(),
+          fromId: id,
+          toId: d.target_id,
+          kind: "merged_into",
+          note: "merge guiado por la destilación (accion=merge)",
+        });
+        await unionProvenance(cur, d.target_id, id);
+        resumen.records_creados += 1;
+      }
+      return;
+    }
+    // target inexistente → cae al dictamen por similitud (más abajo).
+  }
+
+  // Tipo: si el LLM dio un tipo inválido, se pregunta al DecisionProvider
+  // (P1-6). Si devuelve un tipo válido con confianza alta, se usa; si
+  // no, el record va a revisión.
+  let tipo = d.tipo;
+  if (!RECORD_TYPES.includes(tipo)) {
+    const decision = requireDecision(deps);
+    const q = await decision.decide({ kind: "type", text: d.texto });
+    if (
+      q.type &&
+      RECORD_TYPES.includes(q.type) &&
+      classify(q.confidence, deps.thresholds) === "high"
+    ) {
+      tipo = q.type;
+    } else {
+      await queueReview(mem, {
+        kind: "type",
+        recordIds: [],
+        resumen: `Record destilado con tipo inválido (${String(d.tipo)}): ${d.texto.slice(0, 120)}`,
+        evidencia: { raw_ids: rawIds, decision: q },
+        confidence: q.confidence ?? null,
+      });
+      resumen.review_items_creados += 1;
+      return;
+    }
+  }
+  const dValido: DistilledRecord = { ...d, tipo };
 
   const [vec] = await deps.embeddings.embed([d.texto]);
-  const candidatos = await mem.findDuplicateCandidates(
+  // P0-4: candidatos por similitud pura (sin exigir keywords solapadas).
+  const candidatos = await mem.findSimilarRecords(
     vec,
     deps.candidateThreshold,
-    d.keywords ?? [],
     5,
   );
 
   if (candidatos.length > 0) {
     const top = candidatos[0];
-    const dup = await deps.decision.decide({
+    const decision = requireDecision(deps);
+    const dup = await decision.decide({
       kind: "duplicate",
-      a: d.texto,
+      a: dValido.texto,
       b: top.text,
     });
     const resDup = classify(dup.confidence, deps.thresholds);
@@ -233,8 +391,8 @@ async function applyDistilled(
           return; // no se crea nada; la candidata existente gana.
         case "update": {
           await mem.updateRecordFields(top.id, {
-            text: d.texto,
-            keywords: d.keywords ?? [],
+            text: dValido.texto,
+            keywords: dValido.keywords ?? [],
             embedding: vec,
           });
           for (const rawId of rawIds) await cur.insertRecordSource(top.id, rawId);
@@ -242,7 +400,7 @@ async function applyDistilled(
           return;
         }
         case "merge": {
-          const id = await insertRecord(mem, cur, d, vec, rawIds);
+          const id = await insertRecord(mem, cur, dValido, vec, rawIds);
           await mem.insertRelation({
             id: crypto.randomUUID(),
             fromId: id,
@@ -250,65 +408,60 @@ async function applyDistilled(
             kind: "merged_into",
             note: "merge por dictamen del curador",
           });
+          await unionProvenance(cur, top.id, id);
           resumen.records_creados += 1;
           return;
         }
         case "store":
         default:
-          await insertRecord(mem, cur, d, vec, rawIds);
+          await insertRecord(mem, cur, dValido, vec, rawIds);
           resumen.records_creados += 1;
           return;
       }
     }
 
     if (resDup === "mid") {
-      // Confianza media: nada se pierde → cola de revisión (D13).
+      // P0-3: confianza media → nada se pierde. Se inserta el record
+      // destilado como `learning` y se encola con record_ids=[nuevo,
+      // top] para que la acción sugerida (merge) sea EJECUTABLE al
+      // aceptarse (applyAccionSugerida usa recordIds[0] y [1]).
+      const id = await insertRecord(mem, cur, dValido, vec, rawIds);
       await queueReview(mem, {
         kind: "duplicate",
-        recordIds: [],
-        resumen: `Posible duplicado (confianza ${dup.confidence.toFixed(2)}): ${d.texto.slice(0, 120)}`,
+        recordIds: [id, top.id],
+        resumen: `Posible duplicado (confianza ${dup.confidence.toFixed(2)}): ${dValido.texto.slice(0, 120)}`,
         evidencia: {
           candidato: { id: top.id, text: top.text },
           decision: dup,
           raw_ids: rawIds,
         },
-        // El contrato solo admite promotion|link|merge|retype en
-        // accion_sugerida; para un duplicado de confianza media la
-        // sugerencia natural es fusionar (merge). El resto de acciones
-        // (skip/update/store) quedan en la evidencia para el humano.
-        accionSugerida:
-          dup.action === "merge" || dup.action === "update"
-            ? { tipo: "merge", record_id: top.id }
-            : undefined,
+        accionSugerida: { tipo: "merge", record_id: top.id },
         confidence: dup.confidence,
       });
       resumen.review_items_creados += 1;
-      // La candidata se conserva; la destilada NO se inserta en silencio
-      // (la decisión humana es la que resuelve, D13).
+      // El record destilado SÍ se creó (queda en learning como evidencia
+      // pendiente de la decisión humana); se cuenta como creado.
+      resumen.records_creados += 1;
       return;
     }
-    // Baja: se ignora el par de duplicado... pero si hay candidata
-    // similar, igual preguntamos contradicción (preferimos ruido
-    // revisable a perder una contradicción, curator.md).
+    // Baja: se ignora el par de duplicado, pero se sigue al dictamen de
+    // contradicción (preferimos ruido revisable a perder una
+    // contradicción, curator.md).
   }
 
-  // Contradicción contra el candidato más similar (si lo hay).
-  const candidatosDup = await mem.findDuplicateCandidates(
-    vec,
-    deps.candidateThreshold,
-    d.keywords ?? [],
-    1,
-  );
-  if (candidatosDup.length > 0) {
-    const top = candidatosDup[0];
-    const con = await deps.decision.decide({
+  // Contradicción / corroboración contra el candidato más similar.
+  if (candidatos.length > 0) {
+    const top = candidatos[0];
+    const decision = requireDecision(deps);
+    const con = await decision.decide({
       kind: "contradiction",
-      a: d.texto,
+      a: dValido.texto,
       b: top.text,
     });
     const resCon = classify(con.confidence, deps.thresholds);
+
     if (resCon === "high" && con.yes) {
-      const id = await insertRecord(mem, cur, d, vec, rawIds);
+      const id = await insertRecord(mem, cur, dValido, vec, rawIds);
       await mem.insertRelation({
         id: crypto.randomUUID(),
         fromId: id,
@@ -316,21 +469,43 @@ async function applyDistilled(
         kind: "contradicts",
         note: con.reason ?? "contradicción detectada por el curador",
       });
-      // Ambos a disputed (matriz validada; auditoría actor=curator:decision).
-      await transitionTo(mem, id, "disputed", "curator:decision", "contradicción con dictamen de confianza alta");
-      const other = await mem.getRecord(top.id);
-      if (other && isValidTransition(other.state, "disputed")) {
-        await transitionTo(mem, top.id, "disputed", "curator:decision", "contradicción con dictamen de confianza alta");
+      // P1-5: contar SOLO transiciones realmente aplicadas.
+      let transitions = 0;
+      if (
+        await transitionTo(
+          mem,
+          id,
+          "disputed",
+          "curator:decision",
+          "contradicción con dictamen de confianza alta",
+        )
+      ) {
+        transitions += 1;
+      }
+      if (
+        await transitionTo(
+          mem,
+          top.id,
+          "disputed",
+          "curator:decision",
+          "contradicción con dictamen de confianza alta",
+        )
+      ) {
+        transitions += 1;
       }
       resumen.records_creados += 1;
-      resumen.transiciones_estado += 2;
+      resumen.transiciones_estado += transitions;
       return;
     }
+
     if (resCon === "mid") {
+      // Confianza media: se conserva el record (nada se pierde) y va a
+      // revisión con la evidencia.
+      await insertRecord(mem, cur, dValido, vec, rawIds);
       await queueReview(mem, {
         kind: "contradiction",
         recordIds: [],
-        resumen: `Posible contradicción (confianza ${con.confidence.toFixed(2)}): ${d.texto.slice(0, 120)}`,
+        resumen: `Posible contradicción (confianza ${con.confidence.toFixed(2)}): ${dValido.texto.slice(0, 120)}`,
         evidencia: {
           candidato: { id: top.id, text: top.text },
           decision: con,
@@ -339,15 +514,67 @@ async function applyDistilled(
         confidence: con.confidence,
       });
       resumen.review_items_creados += 1;
-      // La candidata se conserva igual (nada se pierde).
-      await insertRecord(mem, cur, d, vec, rawIds);
+      resumen.records_creados += 1;
+      return;
+    }
+
+    if (resCon === "low" && con.yes) {
+      // P1-3: contradicción de confianza baja TAMBIÉN va a revisión
+      // (curator.md: "preferimos ruido revisable a perder una
+      // contradicción"). El record se conserva como learning.
+      await insertRecord(mem, cur, dValido, vec, rawIds);
+      await queueReview(mem, {
+        kind: "low_confidence",
+        recordIds: [],
+        resumen: `Posible contradicción de baja confianza (${con.confidence.toFixed(2)}): ${dValido.texto.slice(0, 120)}`,
+        evidencia: {
+          candidato: { id: top.id, text: top.text },
+          decision: con,
+          raw_ids: rawIds,
+        },
+        confidence: con.confidence,
+      });
+      resumen.review_items_creados += 1;
+      resumen.records_creados += 1;
+      return;
+    }
+
+    // P1-6: si no fue duplicado ni contradicción (los casos above ya
+    // retornaron), se pregunta corroboración. Con confianza alta, el
+    // candidato existente se promueve a `verified` y el record destilado
+    // entra como evidencia (relación `supports`).
+    const cor = await decision.decide({
+      kind: "corroboration",
+      record: top.text,
+      evidence: [dValido.texto],
+    });
+    if (classify(cor.confidence, deps.thresholds) === "high" && cor.yes) {
+      if (
+        await transitionTo(
+          mem,
+          top.id,
+          "verified",
+          "curator:decision",
+          "corroboración con dictamen de confianza alta",
+        )
+      ) {
+        resumen.transiciones_estado += 1;
+      }
+      const id = await insertRecord(mem, cur, dValido, vec, rawIds);
+      await mem.insertRelation({
+        id: crypto.randomUUID(),
+        fromId: id,
+        toId: top.id,
+        kind: "supports",
+        note: cor.reason ?? "corroboración detectada por el curador",
+      });
       resumen.records_creados += 1;
       return;
     }
   }
 
   // Sin señal fuerte: se guarda como record nuevo en learning.
-  await insertRecord(mem, cur, d, vec, rawIds);
+  await insertRecord(mem, cur, dValido, vec, rawIds);
   resumen.records_creados += 1;
 }
 
@@ -380,7 +607,22 @@ async function insertRecord(
   return id;
 }
 
-// --- Etapa 6: estados (promoción por corroboración) ---
+/**
+ * P1-2: une la provenance del `target` al record `nuevo` (línea de
+ * linaje completa). Idempotente (insertRecordSource usa ON CONFLICT).
+ */
+async function unionProvenance(
+  cur: CuratorStore,
+  targetId: string,
+  nuevoId: string,
+): Promise<void> {
+  const fuentes = await cur.listRecordSources(targetId);
+  for (const rawId of fuentes) {
+    await cur.insertRecordSource(nuevoId, rawId);
+  }
+}
+
+// --- Etapa 6: estados (promoción por corroboración de feedback) ---
 
 async function runEstados(
   deps: CuratorDeps,
@@ -393,14 +635,15 @@ async function runEstados(
 
     const promotables = await cur.listPromotableRecords(CORROBORATION_MIN);
     for (const r of promotables) {
-      if (isValidTransition("learning", "backed")) {
+      if (
         await transitionTo(
           mem,
           r.id,
           "backed",
           "curator",
           `corroboración: ≥${CORROBORATION_MIN} feedbacks useful distintos`,
-        );
+        )
+      ) {
         resumen.transiciones_estado += 1;
       }
     }
@@ -413,6 +656,7 @@ async function runTracks(
   deps: CuratorDeps,
   resumen: CuratorSummary,
 ): Promise<void> {
+  const llm = requireLLM(deps);
   const cur = new CuratorStore(deps.pg as unknown as SqlExecutor);
   const last = await cur.getCuratorState<string>(LAST_TRACKS_KEY);
   // Trigger estilo NapMem evaluado en batch: solo si hay records
@@ -424,7 +668,7 @@ async function runTracks(
   const records = await cur.listRecordsForCurator(100);
 
   const existing = await cur.listTracksLite();
-  const proposals = await deps.llm.consolidateTracks(
+  const proposals = await llm.consolidateTracks(
     records.map((r) => ({ id: r.id, text: r.text, type: r.type as RecordType })),
     existing,
   );
@@ -449,6 +693,8 @@ async function runTracks(
         resumen: p.resumen,
         narrativa: p.narrativa,
       });
+      // P1-7: validar uuids del LLM antes de la query (un id no-UUID
+      // tumbaría la transacción entera) y reemplazar la evidencia.
       const validos = await c.filterExistingRecordIds(p.record_ids ?? []);
       await c.replaceTrackEvidence(p.id as string, validos);
       resumen.tracks_actualizados += 1;
@@ -467,6 +713,8 @@ async function runTracks(
       await c.replaceTrackEvidence(id, validos);
       resumen.tracks_actualizados += 1;
     }
+    // P0-2 (D4): los tracks también llevan embedding; sellar el índice.
+    await sealIndexMeta(tx as unknown as EmbeddingPg, deps.embeddings);
     await c.setCuratorState(LAST_TRACKS_KEY, new Date().toISOString());
   });
 }
@@ -477,6 +725,7 @@ async function runProfile(
   deps: CuratorDeps,
   resumen: CuratorSummary,
 ): Promise<void> {
+  const llm = requireLLM(deps);
   const cur = new CuratorStore(deps.pg as unknown as SqlExecutor);
   const last = await cur.getCuratorState<string>(LAST_PROFILE_KEY);
   if (last) {
@@ -486,7 +735,7 @@ async function runProfile(
   const current = await cur.getProfileContent();
   const records = await cur.listRecordsForCurator(50);
 
-  const texto = await deps.llm.refreshProfile(
+  const texto = await llm.refreshProfile(
     current?.content ?? null,
     records.map((r) => ({ id: r.id, text: r.text, type: r.type as RecordType })),
   );
@@ -501,8 +750,11 @@ async function runProfile(
 
   await deps.pg.transaction(async (tx) => {
     const c = new CuratorStore(tx as unknown as SqlExecutor);
+    // P1-11: el historial guarda el contenido INTENTADO (aunque sea
+    // inválido) para poder auditar qué propuso el LLM; el profile
+    // vigente se conserva cuando no valida.
     await c.saveProfileVersion({
-      content: valido ? texto : (current?.content ?? ""),
+      content: typeof texto === "string" ? texto : (current?.content ?? ""),
       version,
       valid: valido,
     });
@@ -524,15 +776,20 @@ function classify(
   return "low";
 }
 
+/**
+ * Aplica una transición de estado validada contra la matriz D9 +
+ * auditoría. Devuelve `true` si la transición se aplicó realmente
+ * (P1-5: el resumen cuenta solo las reales).
+ */
 async function transitionTo(
   mem: PgMemoryRepository,
   recordId: string,
   to: RecordState,
   actor: string,
   justification: string,
-): Promise<void> {
+): Promise<boolean> {
   const record = await mem.getRecord(recordId);
-  if (!record || !isValidTransition(record.state, to)) return;
+  if (!record || !isValidTransition(record.state, to)) return false;
   await mem.updateRecordState(recordId, to);
   await mem.insertStateChange({
     id: crypto.randomUUID(),
@@ -542,6 +799,7 @@ async function transitionTo(
     actor,
     justification,
   });
+  return true;
 }
 
 interface QueueReviewArgs {
@@ -553,6 +811,7 @@ interface QueueReviewArgs {
     tipo: "promotion" | "link" | "merge" | "retype";
     record_id?: string;
     estado?: RecordState;
+    tipo_destino?: RecordType;
   };
   confidence: number | null;
 }

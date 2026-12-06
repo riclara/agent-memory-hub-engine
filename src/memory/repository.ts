@@ -40,6 +40,17 @@ export interface MemoryRepository {
     keywords: string[],
     limit: number,
   ): Promise<DuplicateCandidate[]>;
+  /**
+   * P0-4 (review H6): candidatos por SOLO similitud vectorial, sin
+   * exigir keywords solapadas. Lo usa el curador (curator.md etapa 2:
+   * top-K por coseno >= candidate_threshold); el filtro estricto de
+   * keywords se mantiene solo para el dedupe de `remember`.
+   */
+  findSimilarRecords(
+    embedding: Float32Array,
+    minSim: number,
+    limit: number,
+  ): Promise<DuplicateCandidate[]>;
   getIndexMeta(): Promise<IndexMeta | null>;
   setIndexMeta(modelId: string, dim: number): Promise<void>;
   /** Hay filas vectorizadas (records o raw) sin sello de índice. */
@@ -307,6 +318,33 @@ export class PgMemoryRepository implements MemoryRepository {
        ORDER BY embedding <=> $1::vector
        LIMIT $4`,
       [vecToSql(embedding), 1 - minSim, keywords, limit],
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      similitud: Number(r.sim.toFixed(4)),
+      text: r.text,
+      keywords: r.keywords,
+    }));
+  }
+
+  async findSimilarRecords(
+    embedding: Float32Array,
+    minSim: number,
+    limit: number,
+  ): Promise<DuplicateCandidate[]> {
+    const res = await this.exec.query<{
+      id: string;
+      sim: number;
+      text: string;
+      keywords: string[];
+    }>(
+      `SELECT id, 1 - (embedding <=> $1::vector) AS sim, text, keywords
+       FROM records
+       WHERE state <> 'debunked'
+         AND embedding <=> $1::vector <= $2
+       ORDER BY embedding <=> $1::vector
+       LIMIT $3`,
+      [vecToSql(embedding), 1 - minSim, limit],
     );
     return res.rows.map((r) => ({
       id: r.id,

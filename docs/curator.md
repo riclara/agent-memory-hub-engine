@@ -113,17 +113,64 @@ de insertarse (misma ronda o la siguiente).
 
 ## Jobs y operación
 
-- `jobs.kind=curate`: payload `{"watermark_raw_id": "..."}` — procesa
-  solo raws posteriores al watermark; al terminar guarda el nuevo.
+- `jobs.kind=curate`: el job registra la corrida (status/error);
+  el **watermark vive en `curator_state`** (clave `watermark`, valor
+  compuesto `{at, id}`), no en `jobs.payload` — es estado del pipeline
+  compartido por corridas manuales y scheduler (schema §3b). Procesa solo
+  raws posteriores al watermark; al terminar lo avanza **dentro de la
+  misma transacción** que consolida el lote.
 - `jobs.kind=reindex`: re-vectoriza todo (cambio de modelo de
   embeddings, D4). Bloquea escrituras durante su corrida.
 - `jobs.kind=validate`: valida configuración (modelo/dim vs data, D4;
   URLs de providers) — corre al arrancar el hub.
-- Reintentos: job `failed` se puede reencolar; la idempotencia por
-  watermark + dictámenes auditados evita doble procesamiento.
+- Reintentos: job `failed` se puede reintentar (`amh curate` o el
+  scheduler); la idempotencia por watermark + dictámenes auditados evita
+  doble procesamiento.
 - Si un provider cae a mitad de corrida: la corrida queda `failed` con
   error; lo hecho hasta el watermark es consistente (raws no se
   pierden, se reintentan).
+- **Lock de corrida (P0-1):** el hub es un solo proceso (D2); `runCurator`
+  serializa corridas con un mutex in-process. Scheduler, CLI (`amh
+  curate`) y MCP (`run_curator`) pasan por el mismo camino, así que dos
+  corridas concurrentes no procesan el mismo raw dos veces.
+- **D4 (P0-2):** toda corrida valida `config.embedding` + `index_meta` +
+  provider ANTES de escribir (`assertEmbeddingSealed`) y sella el índice
+  en la misma tx que escribe el primer embedding. Un mismatch de modelo
+  falla loud (`embedding_mismatch`) sin escribir nada.
+- **Operación pendiente (H8):** recuperar jobs `running` colgados si el
+  proceso muere a mitad de corrida (hoy quedan `running` hasta reinicio).
+
+## Alcance real de H6 (notas de la review)
+
+- **`destilar` + `reconciliar` son una unidad indivisible:** el lote se
+  destila y se reconcilia (dictamen + store/skip/update/merge) en la
+  misma transacción. Pedir una u otra tarea corre el pipeline de lotes.
+  `estados`, `tracks` y `profile` son independientes y filtrables.
+- **Providers lazy (P1-9):** `buildCuratorDeps` solo exige/instancia el
+  provider que la corrida usa. `estados` sola no necesita LLM ni Jev;
+  `tracks`/`profile` solo el LLM.
+- **Duplicado de confianza media (P0-3):** el record destilado se inserta
+  como `learning` y el review item lleva `record_ids=[nuevo, top]` con
+  `accion_sugerida=merge`. Al resolverse `accepted`, el merge se ejecuta
+  (relación `merged_into` nuevo→top). Nada se pierde ni queda
+  inresoluble.
+- **Corroboración y tipo (P1-6):** ambas preguntas del DecisionProvider
+  están implementadas (ya no son código muerto). Corroboración con
+  confianza alta promueve al candidato a `verified` (auditado
+  `curator:decision`) e **inserta** el record destilado como evidencia
+  (relación `supports`, queda en `learning`). El dictamen de tipo
+  re-clasifica un record destilado con tipo inválido (si la confianza es
+  alta); si no, va a revisión (`type`).
+- **Merge (P1-2):** `merge` crea el record nuevo con `merged_into`
+  hacia el target y **une la provenance** (copia los `record_sources` del
+  target al nuevo, más los raw_ids del lote). `update` en vez reemplaza
+  el texto/keywords del target y le une la provenance.
+- **Contradicción de baja confianza (P1-3):** con `yes=true` pero
+  confianza baja, el record se conserva y va a revisión (`low_confidence`);
+  nunca se descarta en silencio.
+- **Provenance estricta (P1-4):** si algún `raw_id` destilado no
+  pertenece al lote, el record completo se rechaza (va a revisión); no se
+  filtran los inválidos y se sigue.
 
 ## Mapeo con `run_curator` (D10)
 

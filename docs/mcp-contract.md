@@ -339,13 +339,15 @@ duplicados, baja confianza).
   "evidencia": { "...": "opcional — datos crudos del dictamen" },
   "accion_sugerida": {
     "tipo": "promotion|link|merge|retype",
-    "record_id": "uuid opcional",
-    "estado": "record_state opcional (para promotion)"
+    "record_id": "uuid opcional (objetivo para link/merge)",
+    "estado": "record_state opcional (para promotion)",
+    "tipo_destino": "record_type opcional (para retype)"
   }
 }
 ```
 `resumen` es obligatorio para todo item que cree el sistema (H5/H6);
-no es una convención implícita.
+no es una convención implícita. `tipo_destino` lo agrega H6 para la
+acción `retype` (cambio de tipo del record del item).
 
 ### `resolve_review` (D13)
 Cierra un item de revisión (decisión del humano, canalizada por el agente).
@@ -390,9 +392,23 @@ D6). Bloqueante hasta terminar o con timeout configurable.
 
 **Input**
 ```json
-{ "tareas": ["destilar", "reconciliar", "tracks", "profile", "estados"] }
-// opcional; default: todas las pendientes
+{
+  "tareas": ["destilar", "reconciliar", "tracks", "profile", "estados"],
+  "batch_size": 20
+}
+// ambos opcionales; tareas default: todas las pendientes.
+// batch_size: raws por lote del pipeline de destilación (default 20).
 ```
+
+Notas:
+- `destilar` y `reconciliar` son una **unidad indivisible** (el lote se
+  destila y se reconcilia en la misma tx); pedir una u otra corre el
+  pipeline de lotes. `estados`/`tracks`/`profile` son independientes.
+- Los providers se exigen según las tareas pedidas: `estados` sola no
+  necesita LLM ni Jev (P1-9). Falta la URL de un provider necesario →
+  `curator_unavailable`.
+- Corridas concurrentes se **serializan** (lock in-process, D2): una
+  segunda llamada espera a la primera; el watermark evita reprocesar.
 
 **Output**
 ```json
@@ -404,12 +420,18 @@ D6). Bloqueante hasta terminar o con timeout configurable.
     "records_actualizados": 2,
     "transiciones_estado": 3,
     "tracks_actualizados": 1,
-    "profile_refrescado": true
+    "profile_refrescado": true,
+    "review_items_creados": 2
   }
 }
 ```
 
-Errores: `curator_unavailable`, `validation`.
+`review_items_creados` cuenta los items que el dictamen de confianza
+media/baja encoló para revisión humana (D13). `transiciones_estado`
+cuenta solo transiciones **realmente aplicadas** (P1-5).
+
+Errores: `curator_unavailable`, `validation`, `embedding_mismatch`
+(D4: el índice no matchea el provider/config).
 
 ---
 

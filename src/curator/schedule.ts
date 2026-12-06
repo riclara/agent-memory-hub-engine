@@ -12,6 +12,9 @@ export interface CronExpr {
   dom: Set<number>;
   month: Set<number>;
   dow: Set<number>;
+  /** true si el campo era `*` (sin restringir) —Needed para la OR dom/dow. */
+  domAll: boolean;
+  dowAll: boolean;
 }
 
 function parseField(
@@ -23,7 +26,11 @@ function parseField(
   for (const part of field.split(",")) {
     const trimmed = part.trim();
     if (!trimmed) throw new Error(`campo cron vacío en "${field}"`);
-    const [range, stepStr] = trimmed.split("/");
+    const slash = trimmed.split("/");
+    if (slash.length > 2) {
+      throw new Error(`segmento / malformado en "${field}"`);
+    }
+    const [range, stepStr] = slash;
     const step = stepStr ? Number(stepStr) : 1;
     if (!Number.isInteger(step) || step < 1) {
       throw new Error(`paso cron inválido en "${field}"`);
@@ -34,7 +41,12 @@ function parseField(
       lo = min;
       hi = max;
     } else if (range.includes("-")) {
-      const [a, b] = range.split("-").map(Number);
+      // P2: estricto — exactamente dos extremos (rechaza "1-2-3").
+      const segs = range.split("-");
+      if (segs.length !== 2) {
+        throw new Error(`rango cron malformado en "${field}"`);
+      }
+      const [a, b] = segs.map(Number);
       if (!Number.isInteger(a) || !Number.isInteger(b)) {
         throw new Error(`rango cron inválido en "${field}"`);
       }
@@ -46,7 +58,7 @@ function parseField(
         throw new Error(`valor cron inválido en "${field}"`);
       }
       lo = n;
-      hi = stepStr ? max : n; // "5/2" en dow => desde 5 hasta el final
+      hi = stepStr ? max : n; // "5/2" => desde 5 hasta el final
     }
     if (lo < min || hi > max || lo > hi) {
       throw new Error(`fuera de rango (${min}-${max}) en "${field}"`);
@@ -68,18 +80,24 @@ export function parseCron(expr: string): CronExpr {
     dom: parseField(parts[2], 1, 31),
     month: parseField(parts[3], 1, 12),
     dow: parseField(parts[4], 0, 6),
+    domAll: parts[2].trim() === "*",
+    dowAll: parts[4].trim() === "*",
   };
 }
 
-/** ¿Corresponde este instantes al expr? (zona local del proceso) */
+/** ¿Corresponde este instante al expr? (zona local del proceso) */
 export function cronMatches(expr: CronExpr, when: Date): boolean {
-  return (
-    expr.minute.has(when.getMinutes()) &&
-    expr.hour.has(when.getHours()) &&
-    expr.dom.has(when.getDate()) &&
-    expr.month.has(when.getMonth() + 1) &&
-    expr.dow.has(when.getDay())
-  );
+  if (!expr.minute.has(when.getMinutes())) return false;
+  if (!expr.hour.has(when.getHours())) return false;
+  if (!expr.month.has(when.getMonth() + 1)) return false;
+  const domMatch = expr.dom.has(when.getDate());
+  const dowMatch = expr.dow.has(when.getDay());
+  // P2: cron estándar — si dom y dow están AMBOS restringidos, se
+  // matchea con OR (un lunes que no es día 1 SÍ matchea "0 3 1 * 1").
+  if (expr.domAll && expr.dowAll) return true;
+  if (expr.domAll) return dowMatch;
+  if (expr.dowAll) return domMatch;
+  return domMatch || dowMatch;
 }
 
 export interface ScheduleOptions {

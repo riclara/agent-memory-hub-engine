@@ -206,8 +206,16 @@ export class HttpDecisionProvider implements DecisionProvider {
         `decisión con confianza inválida: ${String(d.confidence)}`,
       );
     }
+    // P2: `yes` debe ser un booleano real. Boolean("false") daría true;
+    // un string/no-boolean es una respuesta inválida del provider.
+    if (typeof d.yes !== "boolean") {
+      throw new ToolError(
+        "curator_unavailable",
+        `decisión sin "yes" booleano: ${String(d.yes)}`,
+      );
+    }
     return {
-      yes: Boolean(d.yes),
+      yes: d.yes,
       action:
         d.action === "skip" ||
         d.action === "update" ||

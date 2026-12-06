@@ -215,7 +215,58 @@ mock para testes); tabla `jobs` con watermark; schedule cron +
   `amh start` lo arranca si `config.schedule.enabled`; CLI nueva
   `amh curate --tareas ... --batch-size ...`.
 - `updateRecordType` agregado al puerto (acción retype).
-- 18 tests nuevos hermetic (105/105 totales, hermetic 87/87).
+
+**Review externa H6 (commit `1c7c3c1`) — fixes aplicados** (verdict:
+H6 no sólido todavía; 4 P0 + varios P1). Todos corregidos y con test de
+regresión que reproduce el bug:
+- **P0-1 lock de corrida**: mutex in-process en `runCurator` (D2 = un
+  solo proceso; scheduler+CLI+MCP comparten el camino). Dos corridas
+  concurrentes ya no procesan el mismo raw dos veces.
+- **P0-2 D4**: `assertEmbeddingSealed` + `sealIndexMeta` (nuevo módulo
+  `src/embeddings/assert.ts`) antes/escribiendo embeddings. El curador
+  ya no bypassa `config.embedding`/`index_meta`; mismatch →
+  `embedding_mismatch` fail-loud sin escribir nada.
+- **P0-3 duplicado medio ejecutable**: el record destilado se inserta en
+  `learning` y el review item lleva `record_ids=[nuevo, top]`; al
+  aceptar, el `merge` sugerido se ejecuta (antes `record_ids` vacío →
+  `validation` y el item quedaba pendiente para siempre).
+- **P0-4 candidatos sin keywords**: nuevo `findSimilarRecords` (similitud
+  pura, sin filtro `keywords &&`) para el curador; el filtro estricto se
+  mantiene solo en el dedupe de `remember`.
+- **P1-1** `accion`/`target_id` de la destilación se usan como hint
+  validado (update/merge directo sobre el target).
+- **P1-2** merge une provenance (`unionProvenance`: copia los
+  `record_sources` del target al nuevo + los del lote).
+- **P1-3** contradicción de confianza baja (`yes`) → `review_items`
+  `low_confidence` (nunca se descarta en silencio).
+- **P1-4** provenance estricta: un `raw_id` foráneo entre válidos rechaza
+  el record completo (va a revisión).
+- **P1-5** `transitionTo` devuelve booleano; `transiciones_estado` cuenta
+  solo transiciones reales.
+- **P1-6** corroboración (promueve a `verified` con confianza alta +
+  relación `supports`) y dictamen de tipo (re-clasifica tipo inválido)
+  implementados — ya no son código muerto.
+- **P1-7** `replaceTrackEvidence` borra+reinserta (no acumula); `record_ids`
+  del LLM se validan con `isUuid` antes de la query.
+- **P1-9** providers lazy según `tareas` (`buildCuratorDeps` solo exige
+  los providers que la corrida usa).
+- **P1-10** `applyAccionSugerida` valida `isUuid` + existencia del target
+  en link/merge (`validation`/`not_found`, no `internal`).
+- **P1-11** `profile_history` guarda el contenido **intentado** (aunque
+  sea inválido) para auditar qué propuso el LLM.
+- **P2**: cron dom/dow con OR estándar + parser estricto (rechaza
+  `1-2-3`); `HttpDecisionProvider` valida `yes` booleano; código muerto
+  eliminado (`getJob`/`requeueJob`/`countUsefulFeedback`); provider de
+  embeddings compartido en el scheduler; mensaje `amh start` actualizado;
+  H1 asserta `curator_state` + `rec_source_raw_idx`.
+- **Docs sincronizados**: `schema.md` §3b (`curator_state`, watermark
+  compuesto, lock), `curator.md` (watermark fuera de `jobs.payload`,
+  alcance real, merge/provenance, corroboración), `mcp-contract.md`
+  (`batch_size`, `review_items_creados`, `tipo_destino`, errores).
+- **Deuda anotada (no bloqueante)**: recuperación de jobs `running`
+  colgados si el proceso muere a mitad de corrida (H8/ops).
+- **Tests**: +18 de regresión (reproducen cada bug de la review). Suite
+  123/123, hermetic 105/105, build idempotente con 004.
 
 ## H7. UI MD (solo lectura)
 **Docs**: `ui-spec.md`, `diseno.md` D11/D13.

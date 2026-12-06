@@ -102,7 +102,7 @@ program
 
 program
   .command("start")
-  .description("Arranca el hub (esqueleto H1: abre PGlite, valida y queda a la espera)")
+  .description("Arranca el hub (abre PGlite, valida, calienta el provider y queda a la espera)")
   .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
   .action(async (opts) => {
     const store = await openStore(opts.dataDir);
@@ -113,12 +113,15 @@ program
       await store.close();
       process.exit(1);
     }
-    // Precalentar el provider para que la primera query no pague la carga
-    // en frío (M8). 3e: un model_id desconocido es un error de config →
-    // fail loud; un fallo de descarga (red) es no bloqueante.
+    // Provider de embeddings ÚNICO, compartido entre el precalentamiento
+    // y todas las corridas del scheduler (P2: no recrear el provider en
+    // cada corrida — paga la carga en frío).
+    const embedding = (await getConfig(store.pg, "embedding")) as EmbeddingConfig;
+    const provider = createEmbeddingProvider(embedding, opts.dataDir);
+    // Precalentar para que la primera query no pague la carga en frío
+    // (M8). 3e: un model_id desconocido es un error de config → fail
+    // loud; un fallo de descarga (red) es no bloqueante.
     try {
-      const embedding = (await getConfig(store.pg, "embedding")) as EmbeddingConfig;
-      const provider = createEmbeddingProvider(embedding, opts.dataDir);
       await provider.embed(["warmup"]);
     } catch (err) {
       const msg = String(err);
@@ -129,7 +132,7 @@ program
       }
       console.warn(`Aviso: precalentamiento omitido (${msg}).`);
     }
-    console.log(`Hub listo en ${opts.dataDir} (esqueleto H1; MCP HTTP y UI llegan en H7/H8)`);
+    console.log(`Hub listo en ${opts.dataDir} (H1–H6; UI en H7, MCP HTTP en H8)`);
     // H6: schedule del curador si está habilitado en config.
     try {
       const schedule = (await getConfig(store.pg, "schedule")) as {
@@ -141,14 +144,8 @@ program
           cron: schedule.cron,
           enabled: true,
           run: async () => {
-            const embeddingCfg = (await getConfig(
-              store.pg,
-              "embedding",
-            )) as EmbeddingConfig;
-            const provider = createEmbeddingProvider(
-              embeddingCfg,
-              opts.dataDir,
-            );
+            // Provider compartido (cierre de closure); las deps HTTP se
+            // barajan por corrida (sin red en su construcción).
             const deps = await buildCuratorDeps(store.pg, provider);
             const { resumen } = await runCurator(deps);
             console.log(
@@ -196,7 +193,9 @@ program
         "embedding",
       )) as EmbeddingConfig;
       const provider = createEmbeddingProvider(embeddingCfg, opts.dataDir);
-      const deps = await buildCuratorDeps(store.pg, provider);
+      // P1-9: solo se exigen/instancian los providers que las tareas
+      // pedidas van a usar (estados sola no necesita LLM ni Jev).
+      const deps = await buildCuratorDeps(store.pg, provider, { tareas });
       const { jobId, resumen } = await runCurator(deps, {
         tareas,
         batchSize: Number(opts.batchSize),

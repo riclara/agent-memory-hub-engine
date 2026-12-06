@@ -69,8 +69,43 @@ CREATE INDEX jobs_pending_idx ON jobs (scheduled_at)
   WHERE status = 'queued';
 ```
 
-Idempotencia: un job `curate` procesa hasta un watermark de
-`raw_entries.id` guardado en `payload`; reintentos no re-procesan.
+Idempotencia: un job `curate` procesa hasta un watermark guardado en
+`curator_state` (sección 3b); reintentos no re-procesan. El watermark
+vive FUERA de `jobs.payload` a propósito: es estado del pipeline
+(compartido por corridas manuales y scheduler), no del job puntual.
+
+## 3b. `curator_state` — estado del pipeline del curador (migración 004)
+
+```sql
+CREATE TABLE curator_state (
+  key        text PRIMARY KEY,
+  value      jsonb NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+```
+
+Claves actuales (escritas por `src/curator/pipeline.ts`):
+
+| key | valor | para qué |
+|---|---|---|
+| `watermark` | `{ at, id }` (compuesto) | último `raw_entries` procesado; el id desempata timestamps empatados |
+| `last_tracks_at` | ISO 8601 | trigger de la etapa 7 (tracks) |
+| `last_profile_at` | ISO 8601 | trigger de la etapa 8 (profile) |
+
+El watermark es **compuesto** `(created_at, id)` y se avanza **dentro de
+la misma transacción** que consolida el lote: si un provider cae, el lote
+revierte completo y el watermark no avanza → reintentar un job `curate`
+fallido no re-procesa lo ya consolidado (aceptación H6). La comparación
+es `(created_at, id) > ($1, $2)` en `listRawAfter`.
+
+**Lock de corrida (P0-1):** el hub es un solo proceso (D2), así que la
+exclusión de corridas concurrentes es un mutex in-process en `runCurator`
+(scheduler + CLI + MCP pasan por ahí). Dos corridas simultáneas no
+procesan el mismo raw dos veces.
+
+También en 004: `CREATE INDEX rec_source_raw_idx ON record_sources
+(raw_id)` — acelera la consulta inversa provenance (raw → records) que
+usa el merge.
 
 ## 4. Capa 1 — `raw_entries` (append-only, D7)
 

@@ -6,6 +6,7 @@
 // memoria cuando el pipeline la abre.
 import type { SqlExecutor } from "../memory/repository.js";
 import { vecToSql, type RawEntryRow, type RecordType } from "../memory/types.js";
+import { isUuid } from "../memory/uuid.js";
 
 export type CuratorRawRow = RawEntryRow;
 
@@ -96,16 +97,6 @@ export class CuratorStore {
 
   // --- etapa 6: corroboraciones ---
 
-  /** Nº de feedbacks `useful` distintos (por agente) de un record. */
-  async countUsefulFeedback(recordId: string): Promise<number> {
-    const res = await this.exec.query<{ n: number }>(
-      `SELECT count(DISTINCT agent_id)::int AS n
-       FROM feedback WHERE record_id = $1 AND verdict = 'useful'`,
-      [recordId],
-    );
-    return Number(res.rows[0].n);
-  }
-
   /** Records en `learning` con al menos `min` corroboraciones. */
   async listPromotableRecords(min: number): Promise<RecordLiteRow[]> {
     const res = await this.exec.query<RecordLiteRow>(
@@ -179,11 +170,20 @@ export class CuratorStore {
     );
   }
 
-  /** Reemplaza la evidencia de un track (idempotente por PK). */
+  /**
+   * Reemplaza la evidencia de un track (P1-7): borra la evidencia
+   * anterior y reinserta la propuesta, para que un track actualizado con
+   * MENOS evidencia no conserve la vieja. Corre dentro de la tx que
+   * actualiza el track.
+   */
   async replaceTrackEvidence(
     trackId: string,
     recordIds: string[],
   ): Promise<void> {
+    await this.exec.query(
+      "DELETE FROM track_evidence WHERE track_id = $1",
+      [trackId],
+    );
     for (const recordId of recordIds) {
       await this.exec.query(
         `INSERT INTO track_evidence (track_id, record_id) VALUES ($1, $2)
@@ -193,12 +193,17 @@ export class CuratorStore {
     }
   }
 
-  /** Records que existen (para validar record_ids de proposals). */
+  /**
+   * Records que existen (para validar record_ids de proposals). P1-7:
+   * descarta ids que no sean uuid válidos ANTES de la query — un id
+   * basura del LLM tiraría la transacción entera contra la columna uuid.
+   */
   async filterExistingRecordIds(ids: string[]): Promise<string[]> {
-    if (ids.length === 0) return [];
+    const validos = ids.filter((id) => isUuid(id));
+    if (validos.length === 0) return [];
     const res = await this.exec.query<{ id: string }>(
       `SELECT id FROM records WHERE id = ANY($1::uuid[])`,
-      [ids],
+      [validos],
     );
     return res.rows.map((r) => r.id);
   }
@@ -305,41 +310,6 @@ export class CuratorStore {
       `UPDATE jobs SET status = 'failed', finished_at = now(), error = $2
        WHERE id = $1`,
       [id, error],
-    );
-  }
-
-  async getJob(id: string): Promise<{
-    status: string;
-    attempts: number;
-    error: string | null;
-    payload: unknown;
-  } | null> {
-    const res = await this.exec.query<{
-      status: string;
-      attempts: number;
-      error: string | null;
-      payload: unknown;
-    }>(
-      `SELECT status, attempts, error, payload FROM jobs WHERE id = $1`,
-      [id],
-    );
-    const row = res.rows[0];
-    return row
-      ? {
-          status: row.status,
-          attempts: Number(row.attempts),
-          error: row.error,
-          payload: row.payload,
-        }
-      : null;
-  }
-
-  /** Reencola un job failed (idempotencia por watermark, curator.md). */
-  async requeueJob(id: string): Promise<void> {
-    await this.exec.query(
-      `UPDATE jobs SET status = 'queued', scheduled_at = now(), error = NULL
-       WHERE id = $1 AND status = 'failed'`,
-      [id],
     );
   }
 }
