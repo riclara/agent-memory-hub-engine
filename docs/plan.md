@@ -1,0 +1,129 @@
+# Plan de implementación — Agent Memory Hub
+
+> Control de avance por hitos. Cada hito referencia los docs que
+> materializa; sus criterios de aceptación son testeables y derivan de
+> esos docs (no se duplica el diseño acá). El estado se actualiza al
+> cerrar cada hito.
+
+Orden: cada hito es testeable por sí solo, sin esperar al siguiente.
+
+---
+
+## H1. Esqueleto: proyecto + PGlite + schema + config
+**Docs**: `schema.md` (todo), `diseno.md` D1/D2/D4/D14.
+**Entregable**: repo TS (Node >=22), dependencias (PGlite, pgvector,
+SDK MCP, Hono, markdown-it, transformers.js), migración SQL que crea
+enums + 12 tablas + índices, capa `config` (get/set/validate), CLI
+`amh init`/`amh start` mínimo (arranca PGlite, corre migración y
+`job validate`).
+**Aceptación**:
+- [ ] `amh init` crea data dir + config por defecto y corre la migración sin errores
+- [ ] Las tablas y enums existen con los índices HNSW/tsvector/GIN del schema
+- [ ] `config` guarda y recupera claves jsonb; `validate` falla ruidoso si
+      `embedding.model_id`/`dim` no matchean la data indexada
+- [ ] Test: abrir el data dir dos veces en procesos distintos falla o se
+      detecta (dueño único, D2)
+
+## H2. Embeddings in-process
+**Docs**: `diseno.md` D3/D4.
+**Entregable**: `EmbeddingProvider` (interface) + implementación
+transformers.js con `paraphrase-multilingual-MiniLM-L12-v2` (384d),
+cache de modelo en data dir, vectorización batch.
+**Aceptación**:
+- [ ] `embed(["texto es","english text"])` devuelve 2×384 floats
+- [ ] Latencia por texto < 300 ms en CPU (medición documentada)
+- [ ] El modelo se cachea: la segunda arranque no lo descarga
+- [ ] Test: mismo input → mismo vector (determinismo)
+
+## H3. Escrituras: `capture`, `remember`, `update_record`
+**Docs**: `mcp-contract.md` §Escritura, `schema.md` §4-5, `diseno.md` D5.
+**Entregable**: las tres herramientas sobre el store (aún sin servidor
+MCP: funciones invocables + testes), con vectorización automática y
+dedupe lite en `remember`.
+**Aceptación**:
+- [ ] `remember` crea record `learning` con vector + tsv; keywords guardados
+- [ ] Dedupe: record casi-duplicado (coseno ≥ 0.92) aparece en
+      `duplicados_posibles` y el record se crea igual
+- [ ] `capture` escribe raw (agente/sesión opcionales) sin promover nada
+- [ ] `update_record` re-vectoriza y actualiza `updated_at`; no toca estado
+- [ ] Errores: `validation` y `not_found` con el código del contrato
+
+## H4. Lecturas: `search` híbrido, `get`, `read`, `list_tracks`
+**Docs**: `mcp-contract.md` §Lectura, `schema.md` §11 (RRF), `diseno.md` D5.
+**Entregable**: búsqueda RRF (pgvector + ts_rank, k=60, canditados 50),
+`get` con provenance descendente, `read` track/profile, `list_tracks`.
+**Aceptación**:
+- [ ] Query ES encuentra record EN y viceversa (mixto es/en, D3)
+- [ ] `debunked` excluido por defecto; incluido con filtro explícito
+- [ ] Hit `disputed` trae la otra cara en `relaciones`
+- [ ] `get` incluye evidencia raw, relaciones, historial de estados y
+      resumen de feedback
+- [ ] Capa `raw` del search funciona (fallback Hex)
+
+## H5. Estados y feedback: `set_state`, `feedback`, `review_queue`, `resolve_review`
+**Docs**: `mcp-contract.md`, `schema.md` §7-8b, `diseno.md` D9/D13.
+**Entregable**: transiciones con matriz + auditoría; feedback con efecto
+automático (`contradicts` → relación + `disputed`); cola de revisión.
+**Aceptación**:
+- [ ] Matriz del contrato aplicada: transición inválida → `invalid_transition`
+- [ ] Toda transición escribe `record_state_changes` (actor + justificación)
+- [ ] Reactivar desde `debunked` exige justificación no vacía
+- [ ] `feedback contradicts` crea relación + pasa a `disputed` al instante
+- [ ] `review_queue` lista pendientes; `resolve_review` marca
+      accepted/dismissed sin borrar
+
+## H6. Curador: pipeline + jobs + schedule
+**Docs**: `curator.md`, `diseno.md` D6/D12/D13, `schema.md` §3.
+**Entregable**: pipeline de 8 etapas con `DecisionProvider` (Jev, detrás
+de interface + mock para testes) y `CuratorLLMProvider` (OpenAI-compatible,
+mock para testes); tabla `jobs` con watermark; schedule cron +
+`run_curator`.
+**Aceptación**:
+- [ ] Con mocks: corrida destila raw → records con provenance obligatoria
+- [ ] Dictámenes de confianza media/baja crean `review_items` (nada se pierde)
+- [ ] Confianza alta aplica acción y audita (actor=`curator:decision`)
+- [ ] Reintentar un job `curate` fallido no re-procesa (watermark)
+- [ ] Provider caído → job `failed` con error, data consistente
+- [ ] Tracks ≤ 20; profile con budget + restore si no valida
+
+## H7. UI MD (solo lectura)
+**Docs**: `ui-spec.md`, `diseno.md` D11/D13.
+**Entregable**: Hono sirviendo `/ui` (9 rutas) en el proceso del hub;
+markdown-it con `html:false`; badges de estado; sección de revisión en
+el inicio; token bearer si `server.token`.
+**Aceptación**:
+- [ ] Las 9 rutas responden 200 con datos de prueba
+- [ ] HTML escapado (no se renderiza HTML del contenido)
+- [ ] Badges de estado con los 5 colores del spec
+- [ ] Inicio muestra badge "Pendiente de revisión" con el conteo real
+- [ ] Con token configurado, `/ui` sin token redirige/pide auth
+- [ ] Funciona sin internet (CSS local, modelo cacheado)
+
+## H8. Transporte MCP HTTP + empaquetado
+**Docs**: `mcp-contract.md` §Notas, `diseno.md` D2/D14.
+**Entregable**: servidor MCP Streamable HTTP en `/mcp` (mismo proceso),
+auth bearer, CLI completo (`init`/`start`/`install-service`/`doctor`),
+unit systemd generado, README de instalación.
+**Aceptación**:
+- [ ] Un cliente MCP se conecta por HTTP desde otro proceso/host con token
+- [ ] Sin token: bind solo 127.0.0.1
+- [ ] Las 12 herramientas del contrato disponibles vía MCP y funcionan
+      end-to-end (capture → remember → search → get → feedback)
+- [ ] `amh install-service` genera unit válido; `amh doctor` diagnostica
+      config/modelo/providers/jobs
+- [ ] `npm pack` instala en ambiente limpio y `amh init && amh start` funciona
+
+---
+
+## Estado
+
+| Hito | Estado |
+|---|---|
+| H1 Esqueleto + schema | [ ] |
+| H2 Embeddings | [ ] |
+| H3 Escrituras | [ ] |
+| H4 Lecturas | [ ] |
+| H5 Estados/feedback | [ ] |
+| H6 Curador | [ ] |
+| H7 UI MD | [ ] |
+| H8 MCP HTTP + empaquetado | [ ] |

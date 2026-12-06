@@ -233,5 +233,5 @@ el resto.
 3. Prompt/contrato del curador: ver `curator.md` (aprobado).
 4. Especificación de la interfaz MD: ver `ui-spec.md`.
 
-Con los cuatro docs, el diseño está completo; el siguiente paso es
-implementación (cuando el usuario lo indique).
+Con los cuatro docs, el diseño está completo; la ejecución se sigue
+en `plan.md` (hitos H1–H8 con criterios de aceptación).
