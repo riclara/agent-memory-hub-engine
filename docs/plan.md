@@ -378,12 +378,21 @@ alineado a `ui-spec.md`.** Cada hallazgo con test de regresión
   UI; a futuro conviene un `UiReadService` / read-model separado (ver
   también la deuda de H4). El contrato MCP no cambió (los presenters
   mapean campos explícitos).
+- **Deuda de snapshot (no bloqueante, impacto bajo)**: el detalle del
+  record y las “últimas notas” de feedback se leen en queries separadas
+  (no en una misma transacción), por lo que podrían venir de snapshots
+  distintos si hay una escritura entremedio. Para una UI de solo lectura
+  es aceptable; un `UiReadService` lo resolvería con una lectura
+  combinada.
 
 ## H8. Transporte MCP HTTP + empaquetado
 **Docs**: `mcp-contract.md` §Notas, `diseno.md` D2/D14.
 **Entregable**: servidor MCP Streamable HTTP en `/mcp` (mismo proceso),
 auth bearer, CLI completo (`init`/`start`/`install-service`/`doctor`),
-unit systemd generado, README de instalación.
+unit systemd generado, README de instalación. **El bind del servidor MCP
+reutiliza `resolveUiBind`** (no leer `config.server.host` crudo): sin
+token fuerza loopback, evitando re-exponer el hub sin auth (residual #10
+de la re-review de H7).
 **Aceptación**:
 - [ ] Un cliente MCP se conecta por HTTP desde otro proceso/host con token
 - [ ] Sin token: bind solo 127.0.0.1
@@ -480,5 +489,5 @@ Hallazgos de la review externa (A1–A6, M1–M11). Estado:
 | H4 Lecturas | [x] |
 | H5 Estados/feedback | [x] |
 | H6 Curador | [x] |
-| H7 UI MD | [ ] |
+| H7 UI MD | [x] |
 | H8 MCP HTTP + empaquetado | [ ] |

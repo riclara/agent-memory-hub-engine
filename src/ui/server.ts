@@ -9,6 +9,7 @@
 import { Hono, type Context, type Next } from "hono";
 import { ToolError } from "../memory/errors.js";
 import type { MemoryService } from "../memory/service.js";
+import { REVIEW_STATUSES } from "../memory/types.js";
 import { errorPage, loginPage, parseCookie } from "./render.js";
 import {
   homeView,
@@ -128,7 +129,10 @@ export function createUiApp(
   opts: UiAppOptions,
 ): Hono {
   const app = new Hono();
-  const auth = makeAuth(opts.token);
+  // Defensa en profundidad (residual #1): la API pública normaliza el
+  // token igual que resolveUiBind (""/espacios → null = sin auth), no solo
+  // el CLI. El bind loopback sin token lo garante resolveUiBind (D2).
+  const auth = makeAuth(opts.token?.trim() || null);
 
   // Encabezados de seguridad en todas las respuestas (incl. errores).
   app.use("*", async (c, next) => {
@@ -283,7 +287,12 @@ export function createUiApp(
   // 9. Cola de revisión (D13). Solo lectura en v1.
   app.get("/ui/review", auth, (c) =>
     renderPage(c, async () => {
-      const estado = c.req.query("estado") ?? "pending";
+      // Un estado inválido se ignora (vuelve a `pending`) en vez de 400,
+      // por consistencia con /ui/records y /ui/search (residual #3).
+      const estadoRaw = c.req.query("estado") ?? "pending";
+      const estado = REVIEW_STATUSES.includes(estadoRaw as never)
+        ? estadoRaw
+        : "pending";
       const queue = await service.reviewQueue({ estado, limite: 100 });
       return reviewView(queue.items, queue.pendientes_total, estado);
     }),

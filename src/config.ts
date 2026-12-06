@@ -110,10 +110,13 @@ export function resolveUiBind(
   };
   const rawToken = typeof s.token === "string" ? s.token.trim() : "";
   const token = rawToken.length > 0 ? rawToken : null;
-  const hostRaw =
+  let hostRaw =
     typeof s.host === "string" && s.host.trim().length > 0
       ? s.host.trim()
       : fallback.host;
+  // node http espera IPv6 sin corchetes (la notación `[..]` es de URLs);
+  // residual #2: `[::1]` se normaliza a `::1`.
+  if (/^\[.*\]$/.test(hostRaw)) hostRaw = hostRaw.slice(1, -1);
   const host =
     token === null && !isLoopbackHost(hostRaw) ? "127.0.0.1" : hostRaw;
   const port =

@@ -8,6 +8,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { serve } from "@hono/node-server";
+import type { Server } from "node:http";
 import { openStore, type Store } from "../src/db/store.js";
 import { ensureDefaults, setConfig, resolveUiBind } from "../src/config.js";
 import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
@@ -22,6 +23,26 @@ let app: ReturnType<typeof createUiApp>;
 
 function get(urlPath: string, init?: RequestInit): Promise<Response> {
   return app.fetch(new Request(`http://localhost${urlPath}`, init));
+}
+
+/**
+ * Espera a que el servidor esté escuchando (polling al evento `listening`,
+ * en vez de un `setTimeout` fijo) y devuelve su puerto asignado.
+ */
+async function listen(server: Server): Promise<number> {
+  if (!server.listening) {
+    await new Promise<void>((resolve, reject) => {
+      server.once("listening", () => resolve());
+      server.once("error", reject);
+    });
+  }
+  const addr = server.address();
+  return typeof addr === "object" && addr ? addr.port : 0;
+}
+
+/** Cierra el servidor esperando a que finalice (close con await). */
+function closeServer(server: Server): Promise<void> {
+  return new Promise((resolve) => server.close(() => resolve()));
 }
 
 interface Seed {
@@ -367,6 +388,15 @@ describe("H7: auth con token (ui-spec §Auth)", () => {
       "default-src 'none'",
     );
   });
+
+  it("token con solo espacios se normaliza a sin-auth en createUiApp", async () => {
+    await seed();
+    // Defensa en profundidad (residual #1): la API pública normaliza el
+    // token igual que resolveUiBind; un token en blanco → null → libre.
+    const appWs = createUiApp(service, { token: "   " });
+    const res = await appWs.fetch(new Request("http://localhost/ui"));
+    expect(res.status).toBe(200);
+  });
 });
 
 // --- Review post-fix de H7 (commit f8a394a) --------------------------
@@ -432,6 +462,20 @@ describe("H7 post-fix P1-1: bind sin token fuerza loopback", () => {
     expect(bind.token).toBe("mi-token");
     expect(bind.host).toBe("0.0.0.0");
   });
+
+  it("host IPv6 loopback entre corchetes se normaliza sin corchetes", () => {
+    // residual #2: node http espera `::1`, no `[::1]`.
+    const bind = resolveUiBind({ host: "[::1]", port: 8787, token: null }, fb);
+    expect(bind.host).toBe("::1");
+  });
+
+  it("host IPv6 no-loopback sin token se fuerza a 127.0.0.1", () => {
+    const bind = resolveUiBind(
+      { host: "[2001:db8::1]", port: 8787, token: null },
+      fb,
+    );
+    expect(bind.host).toBe("127.0.0.1");
+  });
 });
 
 describe("H7 post-fix P1-2: debunked excluido por defecto", () => {
@@ -487,6 +531,22 @@ describe("H7 post-fix P1-2: debunked excluido por defecto", () => {
     const res = await get("/ui");
     const html = await res.text();
     expect(html).not.toContain(`/ui/records/${s.r2}`);
+  });
+
+  it("listRecords escapa comodines LIKE en q (no matchea todo)", async () => {
+    const s = await seed();
+    const r3 = await service.remember({
+      texto: "token con % literal",
+      tipo: "fact",
+    });
+    // q="%" debe matchear SOLO el record con "%" literal, no todos
+    // (si el comodín no se escapara, ILIKE '%%%' devolvería todo).
+    const pct = await service.listRecords({ q: "%", limite: 50 });
+    expect(pct.map((r) => r.id)).toContain(r3.id);
+    expect(pct.map((r) => r.id)).not.toContain(s.r1);
+    // q="_" (comodín de un carácter) escapado: nadie lo tiene literal → 0.
+    const underscore = await service.listRecords({ q: "_", limite: 50 });
+    expect(underscore).toHaveLength(0);
   });
 });
 
@@ -546,22 +606,29 @@ describe("H7 post-fix P2: vistas alineadas a ui-spec", () => {
     const html = await res.text();
     expect(html).toContain("Revisión (accepted)");
   });
+
+  it("/ui/review?estado=basura se ignora (no 400), vuelve a pending", async () => {
+    await seed();
+    // Residual #3: consistencia con /ui/records y /ui/search.
+    const res = await get("/ui/review?estado=basura");
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("Cola de revisión");
+  });
 });
 
 describe("H7 post-fix P2-6: smoke HTTP real (@hono/node-server)", () => {
   it("serve en puerto efímero responde por HTTP real y cierra", async () => {
     await seed();
     const server = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" });
-    await new Promise((r) => setTimeout(r, 300));
-    const addr = server.address();
-    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const port = await listen(server);
     expect(port).toBeGreaterThan(0);
     const res = await fetch(`http://127.0.0.1:${port}/ui`);
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain("<!doctype html>");
     expect(html).toContain("Pendiente de revisión");
-    server.close();
+    await closeServer(server);
   });
 
   it("el bind resuelto sin token es loopback (reachable en 127.0.0.1)", async () => {
@@ -572,11 +639,9 @@ describe("H7 post-fix P2-6: smoke HTTP real (@hono/node-server)", () => {
     );
     expect(bind.host).toBe("127.0.0.1");
     const server = serve({ fetch: app.fetch, port: 0, hostname: bind.host });
-    await new Promise((r) => setTimeout(r, 300));
-    const addr = server.address();
-    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const port = await listen(server);
     const res = await fetch(`http://127.0.0.1:${port}/ui`);
     expect(res.status).toBe(200);
-    server.close();
+    await closeServer(server);
   });
 });
