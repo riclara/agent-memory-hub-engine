@@ -131,16 +131,33 @@ Síntesis: **NapMem** aporta la navegación granular con provenance;
 **Ops:**
 - `run_curator` — trigger manual del schedule (D6).
 
+### D11. Interfaz de navegación MD — solo lectura (entregable inicial)
+- Servidor HTTP mínimo **dentro del mismo proceso del hub** (comparte
+  proceso con el MCP server). Bind 127.0.0.1 por defecto, sin auth en v1.
+- **Solo lectura**: navegar, ver, buscar. La edición sigue vía
+  herramientas MCP; no se construye CRUD web.
+- Vistas:
+  - Inicio: profile + topic tracks + lista de records filtrable por
+    tipo/estado.
+  - Record: renderizado MD + metadatos (tipo, estado, keywords, fechas)
+    y links navegables a evidencia raw y records relacionados
+    (`supports`/`contradicts`/`supersedes`).
+  - Buscador: reutiliza el `search` híbrido (D5/D10).
+- Stack mínimo propuesto: Hono/Fastify + `markdown-it`, server-rendered,
+  sin framework frontend.
+- El export a vault MD / disco queda para fases posteriores (la vista
+  lee siempre del schema, nunca se desincroniza).
+
 ## Fuera de alcance v1
 - Sincronización multi-máquina (data dir local).
-- Consola web (la versión anterior la tenía desde el arranque; prematuro).
+- Edición desde la interfaz web (la interfaz es solo lectura, D11).
+- Export del vault MD / a disco (fase posterior, D11).
 - Señales de confianza automáticas por frecuencia de uso (fase 2; el
   feedback explícito sí está en v1, ver D10).
 
 ## Próximos pasos (diseño, sin código)
-1. Schema SQL de PGlite: tablas `raw_entries`, `records`, `topic_tracks`,
-   `profile`, `config`, `jobs`, índices pgvector + tsvector, constraints
-   de enums (tipo, estado) y FKs de provenance.
+1. Schema SQL de PGlite: ver `schema.md` (borrador revisado).
 2. Contrato de cada herramienta MCP (entradas/salidas, errores).
 3. Prompt/contrato del curador (tareas: destilar, reconciliar,
    actualizar tracks, refrescar profile, transiciones de estado).
+4. Especificación de la interfaz MD (rutas, vistas, render) — D11.
