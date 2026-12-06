@@ -1,4 +1,10 @@
-export { openStore, migrate, StoreLockedError, type Store } from "./db/store.js";
+export {
+  openStore,
+  migrate,
+  StoreLockedError,
+  MigrationChecksumError,
+  type Store,
+} from "./db/store.js";
 export {
   getConfig,
   setConfig,

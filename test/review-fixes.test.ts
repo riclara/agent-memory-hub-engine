@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { openStore, type Store } from "../src/db/store.js";
 import { ensureDefaults, setConfig, validateConfig } from "../src/config.js";
-import { capture, remember, updateRecord } from "../src/memory/writes.js";
+import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
 
 // Tests herméticos de los hallazgos de la review H1-H3 (P0/P1):
@@ -13,17 +13,19 @@ import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
 let dataDir: string;
 let store: Store;
 let provider: FakeEmbeddingProvider;
+let service: MemoryService;
 
 beforeEach(async () => {
   dataDir = await mkdtemp(path.join(tmpdir(), "amh-fix-"));
   store = await openStore(dataDir);
   await ensureDefaults(store.pg);
-  // Config alineada con el provider fake (dim 8).
+  // Config alineada con el provider fake.
   await setConfig(store.pg, "embedding", {
     model_id: "fake-model",
     dim: 384,
   });
   provider = new FakeEmbeddingProvider("fake-model", 384);
+  service = new MemoryService(PgMemoryRepository.fromStore(store.pg), provider);
 });
 
 afterEach(async () => {
@@ -33,7 +35,7 @@ afterEach(async () => {
 
 describe("A1: identidad del índice (index_meta)", () => {
   it("la primera escritura sella index_meta con el modelo usado", async () => {
-    await remember(store.pg, provider, { texto: "dato uno", tipo: "fact" });
+    await service.remember({ texto: "dato uno", tipo: "fact" });
     const meta = await store.pg.query<{ model_id: string; dim: number }>(
       "SELECT model_id, dim FROM index_meta WHERE id = 1",
     );
@@ -41,7 +43,7 @@ describe("A1: identidad del índice (index_meta)", () => {
   });
 
   it("cambiar el modelo de config con la misma dim NO pasa: fail loud", async () => {
-    await remember(store.pg, provider, { texto: "dato uno", tipo: "fact" });
+    await service.remember({ texto: "dato uno", tipo: "fact" });
     // Mismo dim, otro modelo: antes de la review esto pasaba (A1).
     await setConfig(store.pg, "embedding", {
       model_id: "otro-modelo-384",
@@ -53,15 +55,15 @@ describe("A1: identidad del índice (index_meta)", () => {
 
     // Y la escritura también falla.
     await expect(
-      remember(store.pg, provider, { texto: "dato dos", tipo: "fact" }),
+      service.remember({ texto: "dato dos", tipo: "fact" }),
     ).rejects.toMatchObject({ code: "embedding_mismatch" });
   });
 });
 
 describe("M1/M2: dedupe estricto", () => {
   it("sin keywords no se reporta duplicado aunque el texto sea idéntico", async () => {
-    await remember(store.pg, provider, { texto: "texto idéntico", tipo: "fact" });
-    const r = await remember(store.pg, provider, {
+    await service.remember({ texto: "texto idéntico", tipo: "fact" });
+    const r = await service.remember({
       texto: "texto idéntico",
       tipo: "fact",
     });
@@ -69,12 +71,12 @@ describe("M1/M2: dedupe estricto", () => {
   });
 
   it("filtra por solapamiento de keywords en la consulta", async () => {
-    await remember(store.pg, provider, {
+    await service.remember({
       texto: "primera nota sobre pglite",
       tipo: "fact",
       keywords: ["pglite"],
     });
-    const r = await remember(store.pg, provider, {
+    const r = await service.remember({
       texto: "segunda nota sobre pglite",
       tipo: "fact",
       keywords: ["otro-tema"],
@@ -85,7 +87,7 @@ describe("M1/M2: dedupe estricto", () => {
 
 describe("M3/M4: update_record", () => {
   it("no-op real: sin cambios no toca updated_at ni re-vectoriza", async () => {
-    const r = await remember(store.pg, provider, {
+    const r = await service.remember({
       texto: "texto estable",
       tipo: "fact",
       keywords: ["a"],
@@ -94,7 +96,7 @@ describe("M3/M4: update_record", () => {
       "SELECT updated_at, embedding::text AS emb FROM records WHERE id = $1",
       [r.id],
     );
-    const upd = await updateRecord(store.pg, provider, {
+    const upd = await service.updateRecord({
       id: r.id,
       texto: "texto estable",
       tipo: "fact",
@@ -112,7 +114,7 @@ describe("M3/M4: update_record", () => {
   });
 
   it("cambio solo de metadata funciona aunque el provider no matchee config", async () => {
-    const r = await remember(store.pg, provider, {
+    const r = await service.remember({
       texto: "texto original",
       tipo: "fact",
     });
@@ -121,7 +123,7 @@ describe("M3/M4: update_record", () => {
       model_id: "otro-modelo",
       dim: 384,
     });
-    const upd = await updateRecord(store.pg, provider, {
+    const upd = await service.updateRecord({
       id: r.id,
       keywords: ["nuevo"],
     });
@@ -131,7 +133,7 @@ describe("M3/M4: update_record", () => {
 
 describe("M5: identidad anonymous", () => {
   it("sin agent_id, created_by y actor de auditoría son 'anonymous'", async () => {
-    const r = await remember(store.pg, provider, {
+    const r = await service.remember({
       texto: "dato anónimo",
       tipo: "fact",
     });
@@ -150,7 +152,7 @@ describe("M5: identidad anonymous", () => {
 
 describe("A2/A3: fuente y source", () => {
   it("remember persiste fuente en records.source", async () => {
-    const r = await remember(store.pg, provider, {
+    const r = await service.remember({
       texto: "dato con origen",
       tipo: "fact",
       fuente: "https://ejemplo.com/docs",
@@ -163,7 +165,7 @@ describe("A2/A3: fuente y source", () => {
   });
 
   it("capture separa source (tipo) de origin (origen libre)", async () => {
-    const r = await capture(store.pg, provider, {
+    const r = await service.capture({
       texto: "hallazgo",
       fuente: "sesion-xyz",
       source: "session",
@@ -177,7 +179,7 @@ describe("A2/A3: fuente y source", () => {
 
   it("capture rechaza source inválido", async () => {
     await expect(
-      capture(store.pg, provider, {
+      service.capture({
         texto: "x",
         // @ts-expect-error para probar el runtime
         source: "twitter",
@@ -231,7 +233,7 @@ describe("A4: transaccionalidad", () => {
       FOR EACH ROW EXECUTE FUNCTION fail_audit();
     `);
     await expect(
-      remember(store.pg, provider, { texto: "x", tipo: "fact" }),
+      service.remember({ texto: "x", tipo: "fact" }),
     ).rejects.toThrow(/audit bloqueado/);
 
     await store.pg.exec("DROP TRIGGER trg_fail_audit ON record_state_changes");

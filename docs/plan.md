@@ -155,12 +155,13 @@ Hallazgos de la review externa (A1–A6, M1–M11). Estado:
 - M11 tests herméticos con `FakeEmbeddingProvider` (sin red); tests
   incluidos en el typecheck (`tsconfig.test.json`).
 
-**P2 (deuda consciente, antes/durante H4)**:
-- Extraer `MemoryRepository`/`MemoryService` (frontera transaccional y
-  de identidad; el dominio no debería recibir `PGlite` crudo).
-- Tipos de dominio completos (`RecordState` ya existe; falta matriz de
-  transiciones como dato).
-- Mapeo de errores de DB a `internal` del contrato (adaptador MCP, H8).
+**P2 (parcial — hecho el refactor de arquitectura; el resto queda)**:
+- [x] `MemoryRepository` (puerto) + `PgMemoryRepository` (adaptador
+      PGlite, depende solo de `SqlExecutor`) + `MemoryService`
+      (reglas, identidad, transacciones, mapeo de errores DB →
+      `internal`). El dominio (`types.ts`) no depende de infra:
+      incluye `STATE_TRANSITIONS` como dato para H5.
+- [ ] Matriz de transiciones consumida por `set_state` (H5).
 - README/LICENSE/CI/lint; `doctor` completo (providers/jobs).
 - Medición de latencia documentada (criterio H2).
 

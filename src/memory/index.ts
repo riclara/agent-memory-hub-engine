@@ -1,23 +1,32 @@
 export { ToolError } from "./errors.js";
 export {
-  getRecord,
-  assertEmbeddingConfig,
-  stampIndexMeta,
   RECORD_TYPES,
   RECORD_STATES,
+  STATE_TRANSITIONS,
+  isValidTransition,
   vecToSql,
   type RecordType,
   type RecordState,
   type RecordRow,
-} from "./records.js";
+  type RawEntryRow,
+} from "./types.js";
 export {
-  capture,
-  remember,
-  updateRecord,
+  PgMemoryRepository,
+  type MemoryRepository,
+  type InsertRecordRow,
+  type InsertRawEntryRow,
+  type InsertStateChangeRow,
+  type UpdateRecordFields,
+  type IndexMeta,
+  type DuplicateCandidate,
+} from "./repository.js";
+export {
+  MemoryService,
   type CaptureInput,
   type CaptureSource,
   type RememberInput,
   type UpdateRecordInput,
   type RememberResult,
+  type UpdateRecordResult,
   type DuplicateHit,
-} from "./writes.js";
+} from "./service.js";
