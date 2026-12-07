@@ -12,6 +12,7 @@ import {
   chatCompletionsUrl,
   createDecisionProvider,
 } from "../curator/providers.js";
+import { lookup } from "node:dns/promises";
 
 export interface ProbeResult {
   target: "curator" | "decision";
@@ -23,6 +24,179 @@ export interface ProbeResult {
 
 const PROBE_TIMEOUT_MS = 15_000;
 const DETAIL_MAX = 300;
+
+// ---------------------------------------------------------------------------
+// Guard SSRF (P1-2): los probes hacen fetch a una URL que escribe el usuario.
+// Sin esto, una URL arbitraria permitía exfiltrar la key guardada (Bearer)
+// y escancar rangos internos (metadata 169.254.169.254, CGNAT, link-local).
+// ---------------------------------------------------------------------------
+
+/** Lee a lo sumo `max` bytes del body y cancela el stream (no `res.text()`). */
+export async function readCapped(
+  res: Response,
+  max = 8192,
+): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let out = "";
+  try {
+    while (out.length < max) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      out += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return out.slice(0, max);
+}
+
+function isIPv4(host: string): boolean {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+}
+
+function ipv4Bytes(host: string): number[] | null {
+  const parts = host.split(".").map(Number);
+  if (
+    parts.length !== 4 ||
+    parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)
+  ) {
+    return null;
+  }
+  return parts;
+}
+
+/** `cidr` en notación "a.b.c.d/prefijo"; compara los primeros `prefijo` bits. */
+function inCidr(bytes: number[], cidr: string): boolean {
+  const [base, bitsStr] = cidr.split("/");
+  const bits = Number(bitsStr);
+  const net = ipv4Bytes(base);
+  if (!net) return false;
+  for (let i = 0; i < 4; i++) {
+    const nBits = Math.min(8, Math.max(0, bits - i * 8));
+    if (nBits === 0) break;
+    const mask = (0xff << (8 - nBits)) & 0xff;
+    if ((bytes[i]! & mask) !== (net[i]! & mask)) return false;
+  }
+  return true;
+}
+
+/** Rangos SIEMPRE bloqueados (metadata / link-local / CGNAT). */
+function isBlockedIPv4(host: string): boolean {
+  const bytes = ipv4Bytes(host);
+  if (!bytes) return false;
+  return (
+    inCidr(bytes, "169.254.0.0/16") || // AWS/GCP/Azure metadata
+    host === "100.100.100.200" || // metadata Alibaba
+    inCidr(bytes, "100.64.0.0/10") // CGNAT (RFC 6598)
+  );
+}
+
+function isLoopbackIPv4(host: string): boolean {
+  const bytes = ipv4Bytes(host);
+  return bytes ? inCidr(bytes, "127.0.0.0/8") : false;
+}
+
+function isPrivateIPv4(host: string): boolean {
+  const bytes = ipv4Bytes(host);
+  if (!bytes) return false;
+  return (
+    inCidr(bytes, "10.0.0.0/8") ||
+    inCidr(bytes, "172.16.0.0/12") ||
+    inCidr(bytes, "192.168.0.0/16")
+  );
+}
+
+/**
+ * Valida el destino de un probe ANTES del fetch. Lanza si el destino no es
+ * http(s), resuelve a una IP bloqueada, o es privada sin estar en
+ * `allowedHosts` (p. ej. un LLM legítimo en 10.x que el operador agregó a
+ * `server.probe_allowed_hosts`). Los hosts de `allowedHosts` se aceptan
+ * sin resolver DNS (son explícitos del operador).
+ */
+export async function assertProbeUrl(
+  raw: string,
+  allowedHosts: string[] = [],
+): Promise<void> {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`URL inválida para probe: ${raw}`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(
+      `protocolo no permitido para probe: ${parsed.protocol}// (solo http/https)`,
+    );
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const hostNoPort = parsed.host.replace(/:\d+$/, "").toLowerCase();
+  const allowed = new Set(
+    allowedHosts.map((h) => h.trim().toLowerCase().replace(/^\[|\]$/g, "")),
+  );
+  // Operador lo allowlisteó explícitamente: se acepta sin resolver DNS.
+  if (allowed.has(host) || allowed.has(hostNoPort)) return;
+  if (host === "localhost" || host.endsWith(".localhost")) return;
+
+  const checkIp = (ip: string): void => {
+    if (ip.includes(":")) {
+      // IPv6: IPv4-mapeada → validar la v4 subyacente. El parser de URLs
+      // normaliza `::ffff:169.254.169.254` a `::ffff:a9fe:a9fe`, así que
+      // se aceptan las dos formas (dotted y hex en los 2 últimos grupos).
+      const mapped = /^::ffff:(?:(\d{1,3}(?:\.\d{1,3}){3})|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(
+        ip,
+      );
+      if (mapped) {
+        if (mapped[1]) {
+          checkIp(mapped[1]);
+        } else {
+          const hi = parseInt(mapped[2]!, 16);
+          const lo = parseInt(mapped[3]!, 16);
+          checkIp(
+            `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`,
+          );
+        }
+        return;
+      }
+      if (ip === "::1") return; // loopback
+      if (/^fe[89ab]/.test(ip)) {
+        // fe80::/10 link-local
+        throw new Error(`destino de probe bloqueado (link-local): ${ip}`);
+      }
+      if (ip === "fd00:ec2::254") {
+        throw new Error(`destino de probe bloqueado (metadata AWS): ${ip}`);
+      }
+      return;
+    }
+    if (isBlockedIPv4(ip)) {
+      throw new Error(`destino de probe bloqueado (metadata/CGNAT): ${ip}`);
+    }
+    if (isLoopbackIPv4(ip)) return;
+    if (isPrivateIPv4(ip)) {
+      throw new Error(
+        `destino de probe privado sin allowlist: ${ip} ` +
+          "(si es un LLM legítimo, agregar el host a server.probe_allowed_hosts)",
+      );
+    }
+  };
+
+  if (isIPv4(host) || host.includes(":")) {
+    checkIp(host);
+    return;
+  }
+  // Hostname: resolver y validar cada IP (evita DNS rebinding a metadata).
+  let addresses: { address: string }[];
+  try {
+    addresses = await lookup(host, { all: true });
+  } catch {
+    throw new Error(`no se pudo resolver el destino de probe: ${host}`);
+  }
+  for (const a of addresses) {
+    if (allowed.has(a.address)) continue;
+    checkIp(a.address);
+  }
+}
 
 function truncate(text: string, max = DETAIL_MAX): string {
   const clean = text.replace(/\s+/g, " ").trim();
@@ -39,9 +213,19 @@ async function postJson(
   url: string,
   body: unknown,
   apiKey?: string,
+  allowedHosts: string[] = [],
 ): Promise<CallResult> {
   const started = Date.now();
   const key = apiKey?.trim();
+  try {
+    await assertProbeUrl(url, allowedHosts);
+  } catch (err) {
+    return {
+      latency_ms: Date.now() - started,
+      status: 0,
+      text: err instanceof Error ? err.message : String(err),
+    };
+  }
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -51,8 +235,17 @@ async function postJson(
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      // No seguir redirects: un 302 a metadata es un ataque, no un destino.
+      redirect: "manual",
     });
-    const text = await res.text();
+    if (res.status >= 300 && res.status < 400) {
+      return {
+        latency_ms: Date.now() - started,
+        status: res.status,
+        text: `HTTP ${res.status} no seguido (redirect rechazado)`,
+      };
+    }
+    const text = await readCapped(res);
     return { latency_ms: Date.now() - started, status: res.status, text };
   } catch (err) {
     return {
@@ -67,6 +260,7 @@ export interface CuratorProbeConfig {
   url: string;
   model: string;
   apiKey?: string;
+  allowedHosts?: string[];
 }
 
 /**
@@ -91,6 +285,7 @@ export async function probeCurator(
       max_tokens: 16,
     },
     cfg.apiKey,
+    cfg.allowedHosts ?? [],
   );
   if (r.status === 0) {
     return {
@@ -238,15 +433,27 @@ export interface ModelsResult {
 export async function listModels(cfg: {
   url: string;
   apiKey?: string;
+  allowedHosts?: string[];
 }): Promise<ModelsResult> {
   const url = modelsUrl(cfg.url);
   const started = Date.now();
   const key = cfg.apiKey?.trim();
+  try {
+    await assertProbeUrl(url, cfg.allowedHosts ?? []);
+  } catch (err) {
+    return {
+      ok: false,
+      models: [],
+      latency_ms: Date.now() - started,
+      detail: `Destino rechazado: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
   let res: Response;
   try {
     res = await fetch(url, {
       headers: key ? { authorization: `Bearer ${key}` } : {},
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      redirect: "manual",
     });
   } catch (err) {
     return {
@@ -256,7 +463,15 @@ export async function listModels(cfg: {
       detail: `No se pudo consultar ${url}: ${truncate(err instanceof Error ? err.message : String(err))}`,
     };
   }
-  const text = await res.text();
+  if (res.status >= 300 && res.status < 400) {
+    return {
+      ok: false,
+      models: [],
+      latency_ms: Date.now() - started,
+      detail: `HTTP ${res.status} no seguido (redirect rechazado) al listar modelos (${url})`,
+    };
+  }
+  const text = await readCapped(res);
   if (!res.ok) {
     return {
       ok: false,

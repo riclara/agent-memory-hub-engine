@@ -14,6 +14,10 @@ import {
   validateScheduleValue,
 } from "../config.js";
 import { CURATOR_MAX_TIMEOUT_MS } from "../curator/types.js";
+import {
+  chatCompletionsUrl,
+  systemOneUrl,
+} from "../curator/providers.js";
 import { ToolError } from "../memory/errors.js";
 import {
   listModels,
@@ -192,6 +196,26 @@ function numberOr(value: unknown, field: string, errors: string[]): number {
 }
 
 /**
+ * Mismo destino (P1-2): compara las URLs normalizadas al endpoint real
+ * (`chatCompletionsUrl`/`systemOneUrl`) para que base vs `/v1` vs endpoint
+ * completo cuenten como el mismo destino.
+ */
+function sameEndpoint(
+  a: string,
+  b: string,
+  normalize: (u: string) => string,
+): boolean {
+  const na = a.trim();
+  const nb = b.trim();
+  if (!na || !nb) return false;
+  try {
+    return normalize(na) === normalize(nb);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Resuelve la API key: el formulario nunca re-renderiza la key guardada
  * (solo `hasApiKey`). Vacío = conservar; `clearApiKey` = borrar.
  */
@@ -342,9 +366,46 @@ export class SettingsService {
   }
 
   /**
+   * Hosts permitidos para los probes (P1-2): `server.probe_allowed_hosts`
+   * + los hosts de las URLs guardadas (curator/decision). El loopback ya
+   * está permitido por `assertProbeUrl`; esto cubre LLMs legítimos en
+   * rangos privados que el operador haya allowlistado.
+   */
+  private async probeAllowedHosts(): Promise<string[]> {
+    const hosts: string[] = [];
+    const server = (await getConfig(this.pg, "server")) as {
+      probe_allowed_hosts?: unknown;
+    } | null;
+    if (Array.isArray(server?.probe_allowed_hosts)) {
+      for (const h of server.probe_allowed_hosts) {
+        if (typeof h === "string" && h.trim().length > 0) hosts.push(h.trim());
+      }
+    }
+    const curator = (await getConfig(this.pg, "curator")) as
+      | { url?: string }
+      | null;
+    const decision = (await getConfig(this.pg, "decision")) as
+      | { url?: string }
+      | null;
+    for (const u of [curator?.url, decision?.url]) {
+      if (!u) continue;
+      try {
+        hosts.push(new URL(u).hostname);
+      } catch {
+        // URL inválida: no hay host que agregar.
+      }
+    }
+    return hosts;
+  }
+
+  /**
    * Prueba la conexión al LLM. Usa los valores del formulario si vienen
    * (así se puede probar antes de guardar) y cae a la config guardada.
    * No persiste nada.
+   *
+   * Política key/URL (P1-2): la key GUARDADA solo se envía a la URL
+   * guardada (mismo endpoint normalizado). Para probar otra URL hace
+   * falta una key tipeada explícita.
    */
   async probeCurator(input: CuratorProbeInput = {}): Promise<ProbeResult> {
     const cfg =
@@ -363,10 +424,27 @@ export class SettingsService {
         "Ingresá o elegí un modelo antes de probar la conexión.",
       );
     }
+    const typed = text(input.apiKey);
+    const clearing = truthy(input.clearApiKey);
+    const same = sameEndpoint(url, cfg.url ?? "", chatCompletionsUrl);
+    if (!typed && !clearing && !same) {
+      throw new ToolError(
+        "validation",
+        "Para probar/ver modelos de otra URL ingresá la API key explícitamente (la key guardada solo se envía a la URL guardada).",
+      );
+    }
+    const apiKey = clearing
+      ? ""
+      : typed
+        ? typed
+        : same
+          ? (cfg.api_key ?? "")
+          : "";
     return runCuratorProbe({
       url,
       model,
-      apiKey: resolveApiKey(cfg.api_key ?? "", input),
+      apiKey,
+      allowedHosts: await this.probeAllowedHosts(),
     });
   }
 
@@ -381,11 +459,27 @@ export class SettingsService {
         "Ingresá la URL del decision provider (o guardala) antes de probar.",
       );
     }
+    const typed = text(input.apiKey);
+    const clearing = truthy(input.clearApiKey);
+    const same = sameEndpoint(url, cfg.url ?? "", systemOneUrl);
+    if (!typed && !clearing && !same) {
+      throw new ToolError(
+        "validation",
+        "Para probar otra URL ingresá la API key explícitamente (la key guardada solo se envía a la URL guardada).",
+      );
+    }
+    const apiKey = clearing
+      ? ""
+      : typed
+        ? typed
+        : same
+          ? (cfg.api_key ?? "")
+          : "";
     return runDecisionProbe({
       url,
       provider: text(input.provider) || (cfg.provider ?? "jev").trim(),
       model: text(input.model) || cfg.model,
-      apiKey: resolveApiKey(cfg.api_key ?? "", input),
+      apiKey,
     });
   }
 
@@ -405,8 +499,29 @@ export class SettingsService {
     if (!url) errors.push("Ingresá la URL del LLM para listar modelos");
     checkUrl(url, "curator.url", errors);
     if (errors.length > 0) throw validationError(errors);
-    const apiKey = resolveApiKey(cfg.api_key ?? "", input);
-    const result = await listModels({ url, apiKey });
+    // Política key/URL (P1-2): la key guardada solo se envía a la URL
+    // guardada; otra URL exige key tipeada explícita.
+    const typed = text(input.apiKey);
+    const clearing = truthy(input.clearApiKey);
+    const same = sameEndpoint(url, cfg.url ?? "", chatCompletionsUrl);
+    if (!typed && !clearing && !same) {
+      throw new ToolError(
+        "validation",
+        "Para probar/ver modelos de otra URL ingresá la API key explícitamente (la key guardada solo se envía a la URL guardada).",
+      );
+    }
+    const apiKey = clearing
+      ? ""
+      : typed
+        ? typed
+        : same
+          ? (cfg.api_key ?? "")
+          : "";
+    const result = await listModels({
+      url,
+      apiKey,
+      allowedHosts: await this.probeAllowedHosts(),
+    });
     return { result, connection: { url, apiKey } };
   }
 

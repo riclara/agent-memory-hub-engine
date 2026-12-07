@@ -115,6 +115,15 @@ Filtros siempre por querystring (links, sin JS):
   (LLM: chat mínimo de 16 tokens; decision: pregunta trivial de duplicado
   por el mismo adaptador de la curaduría). Resultado en el flash
   (latencia, `yes`/`confidence` o HTTP/error). No persiste nada.
+  **Política key/URL (P1-2)**: la API key **guardada** solo se envía a
+  la URL guardada (misma URL normalizada al endpoint); probar otra URL
+  exige tipear la key explícitamente (si no, `400` sin hacer fetch).
+  **Guard SSRF**: antes del fetch se valida el destino — se rechazan
+  metadata/link-local/CGNAT (169.254/16, 100.100.100.200, fe80::/10,
+  fd00:ec2::254), los redirects (3xx no se siguen) y los hosts privados
+  (10/8, 172.16/12, 192.168/16) salvo que estén en
+  `server.probe_allowed_hosts` (solo CLI/DB, no editable desde la UI,
+  D11). El body de la respuesta se lee con cap de 8 KB.
 - **Ver modelos** (solo LLM): consulta `GET /v1/models` con la URL/key
   del formulario y re-renderiza el campo Modelo como `<select>` con los
   modelos reales (ordenados). No persiste nada. La key tipeada se guarda

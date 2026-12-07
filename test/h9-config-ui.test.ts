@@ -526,6 +526,7 @@ describe("H9-fix: Origin (proxy/túnel/hostname)", () => {
       ...server,
       allowed_origins: ["https://hub.example.com"],
       allowed_hosts: ["hub.example.com"],
+      probe_allowed_hosts: ["10.0.0.5"],
     });
     expect((await validateConfig(store.pg)).ok).toBe(true);
 
@@ -536,6 +537,17 @@ describe("H9-fix: Origin (proxy/túnel/hostname)", () => {
     const bad = await validateConfig(store.pg);
     expect(bad.ok).toBe(false);
     expect(bad.errors.some((e) => e.includes("allowed_origins"))).toBe(true);
+
+    // P1-2: probe_allowed_hosts se valida como lista de strings no vacíos.
+    await setConfig(store.pg, "server", {
+      ...server,
+      probe_allowed_hosts: [""],
+    });
+    const badProbe = await validateConfig(store.pg);
+    expect(badProbe.ok).toBe(false);
+    expect(
+      badProbe.errors.some((e) => e.includes("probe_allowed_hosts")),
+    ).toBe(true);
   });
 });
 
@@ -917,10 +929,12 @@ describe("H9: descubrir modelos del LLM (dropdown)", () => {
 
 describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
   const DRAFT_RE = /name="draft" value="([^"]+)"/;
+  // Loopback: el guard SSRF (P1-2) resuelve/sin DNS para 127.0.0.1.
+  const URL_X = "http://127.0.0.1:9";
 
   it("P1-1: la key tipeada en Probar pisa la del draft y se persiste", async () => {
     const fetchMock = vi.fn(async (url: string) =>
-      url.endsWith("/models")
+      String(url).endsWith("/models")
         ? new Response(JSON.stringify({ data: [{ id: "m1" }] }), {
             status: 200,
             headers: { "content-type": "application/json" },
@@ -934,7 +948,7 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
 
     // 1) Ver modelos con key tipeada K1 → draft D1.
     const first = await post("/ui/config/curator/models", {
-      url: "http://x",
+      url: URL_X,
       model: "",
       timeout_ms: "0",
       api_key: "K1",
@@ -945,7 +959,7 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
 
     // 2) Probar con el draft D1 y una key nueva tipeada K2 → hidden D2 ≠ D1.
     const second = await post("/ui/config/curator/test", {
-      url: "http://x",
+      url: URL_X,
       model: "m1",
       draft: d1 ?? "",
       api_key: "K2",
@@ -960,7 +974,7 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
 
     // 3) Guardar desde el draft D2 → persiste K2 (no la K1 del draft viejo).
     const save = await post("/ui/config/curator", {
-      url: "http://x",
+      url: URL_X,
       model: "m1",
       timeout_ms: "0",
       draft: d2 ?? "",
@@ -985,7 +999,7 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
     );
 
     const first = await post("/ui/config/curator/models", {
-      url: "http://x",
+      url: URL_X,
       model: "",
       timeout_ms: "0",
       api_key: "K1",
@@ -995,7 +1009,7 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
 
     // timeout_ms=-5 → 400 y el hidden draft debe seguir presente.
     const res = await post("/ui/config/curator", {
-      url: "http://x",
+      url: URL_X,
       model: "m1",
       timeout_ms: "-5",
       draft: d1 ?? "",
@@ -1006,5 +1020,66 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
     expect(hidden).toBe(d1);
     // La key tampoco se re-renderiza en la página de error.
     expect(html).not.toContain("K1");
+  });
+});
+
+describe("H9-fix: key/URL + guard SSRF (P1-2)", () => {
+  it("P1-2: la key guardada no se manda a otra URL; la URL guardada sí", async () => {
+    await setConfig(store.pg, "curator", {
+      url: "http://llm.local/v1/chat/completions",
+      model: "m",
+      timeout_ms: 0,
+      api_key: "saved",
+    });
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: "OK" } }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    // URL ajena a la guardada y sin key tipeada → 400, fetch NO llamado.
+    const evil = await post("/ui/config/curator/test", {
+      url: "http://evil.local",
+      model: "m",
+    });
+    expect(evil.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // La URL guardada sin key → 200 y manda la key guardada.
+    const ok = await post("/ui/config/curator/test", {
+      url: "http://llm.local/v1/chat/completions",
+      model: "m",
+    });
+    expect(ok.status).toBe(200);
+    expect(await ok.text()).toContain("LLM OK");
+    const [, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect((init.headers as Record<string, string>).authorization).toBe(
+      "Bearer saved",
+    );
+  });
+
+  it("P1-2: un 302 con Location a metadata no se sigue", async () => {
+    await setConfig(store.pg, "curator", {
+      url: "http://127.0.0.1:9/v1/chat/completions",
+      model: "m",
+      timeout_ms: 0,
+    });
+    const fetchMock = vi.fn(async () =>
+      new Response("", {
+        status: 302,
+        headers: { location: "http://169.254.169.254/latest/meta-data" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const res = await post("/ui/config/curator/test", {});
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).not.toContain("LLM OK");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

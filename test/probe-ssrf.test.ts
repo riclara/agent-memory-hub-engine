@@ -1,0 +1,112 @@
+// P1-2: guard SSRF de los probes de configuración (H9).
+//
+// `assertProbeUrl` valida el destino antes de cualquier fetch: bloquea
+// metadata/link-local/CGNAT siempre, exige allowlist para privados y
+// no sigue redirects. `readCapped` limita la lectura del body.
+// Sin red: solo IPs literales, loopback y fetch stubbeado.
+import { describe, it, expect, afterEach, vi } from "vitest";
+import {
+  assertProbeUrl,
+  readCapped,
+  probeCurator,
+} from "../src/settings/probe.js";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("assertProbeUrl (P1-2)", () => {
+  it("rechaza 169.254.169.254 (metadata)", async () => {
+    await expect(
+      assertProbeUrl("http://169.254.169.254/latest/meta-data"),
+    ).rejects.toThrow();
+  });
+
+  it("rechaza IPv4-mapeada ::ffff:169.254.169.254", async () => {
+    await expect(
+      assertProbeUrl("http://[::ffff:169.254.169.254]/"),
+    ).rejects.toThrow();
+  });
+
+  it("rechaza 100.100.100.200 (metadata Alibaba)", async () => {
+    await expect(assertProbeUrl("http://100.100.100.200/")).rejects.toThrow();
+  });
+
+  it("rechaza fe80::/10 (link-local IPv6)", async () => {
+    await expect(assertProbeUrl("http://[fe80::1]/")).rejects.toThrow();
+  });
+
+  it("acepta localhost y 127.0.0.1 (loopback)", async () => {
+    await expect(assertProbeUrl("http://localhost:4000")).resolves.toBeUndefined();
+    await expect(assertProbeUrl("http://127.0.0.1:4000")).resolves.toBeUndefined();
+  });
+
+  it("10.x solo si está en probe_allowed_hosts", async () => {
+    await expect(assertProbeUrl("http://10.0.0.5")).rejects.toThrow();
+    await expect(
+      assertProbeUrl("http://10.0.0.5", ["10.0.0.5"]),
+    ).resolves.toBeUndefined();
+    // El allowlist también cubre 172.16/12 y 192.168/16.
+    await expect(
+      assertProbeUrl("http://192.168.1.10", ["192.168.1.10"]),
+    ).resolves.toBeUndefined();
+    await expect(assertProbeUrl("http://192.168.1.10")).rejects.toThrow();
+  });
+
+  it("rechaza protocolos que no sean http/https", async () => {
+    await expect(assertProbeUrl("ftp://x")).rejects.toThrow();
+    await expect(assertProbeUrl("file:///etc/passwd")).rejects.toThrow();
+  });
+
+  it("rechaza URLs inválidas", async () => {
+    await expect(assertProbeUrl("no-es-url")).rejects.toThrow();
+  });
+});
+
+describe("readCapped (P1-2)", () => {
+  it("un body de 1 MB no se lee entero (cap 8 KB)", async () => {
+    let canceled = false;
+    const chunk = new TextEncoder().encode("x".repeat(64 * 1024));
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        canceled = true;
+      },
+    });
+    const res = new Response(stream);
+    const text = await readCapped(res);
+    expect(text.length).toBeLessThanOrEqual(8192);
+    expect(canceled).toBe(true);
+  });
+});
+
+describe("probeCurator no sigue redirects (P1-2)", () => {
+  it("un 302 con Location a metadata → ok:false y un solo fetch", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response("", {
+        status: 302,
+        headers: { location: "http://169.254.169.254/latest/meta-data" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const r = await probeCurator({
+      url: "http://127.0.0.1:9/v1/chat/completions",
+      model: "m",
+    });
+    expect(r.ok).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("un destino metadata no llega a fetch", async () => {
+    const fetchMock = vi.fn(async () => new Response("ok"));
+    vi.stubGlobal("fetch", fetchMock);
+    const r = await probeCurator({
+      url: "http://169.254.169.254/v1/chat/completions",
+      model: "m",
+    });
+    expect(r.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

@@ -264,6 +264,7 @@ export function validateServerValue(value: unknown): string[] {
     maxSessions?: unknown;
     allowed_hosts?: unknown;
     allowed_origins?: unknown;
+    probe_allowed_hosts?: unknown;
   } | null;
   const errors: string[] = [];
   if (
@@ -314,6 +315,23 @@ export function validateServerValue(value: unknown): string[] {
   ) {
     errors.push(
       "config.server.allowed_origins inválido (array de URLs http(s))",
+    );
+  }
+  // Hosts extra permitidos para los probes de configuración (P1-2): un
+  // LLM legítimo en rangos privados (10/8, 172.16/12, 192.168/16) deja de
+  // poder probarse/listarse hasta que el operador lo agregue acá.
+  if (
+    server &&
+    server.probe_allowed_hosts !== undefined &&
+    !(
+      Array.isArray(server.probe_allowed_hosts) &&
+      server.probe_allowed_hosts.every(
+        (h) => typeof h === "string" && h.trim().length > 0,
+      )
+    )
+  ) {
+    errors.push(
+      "config.server.probe_allowed_hosts inválido (array de strings no vacíos)",
     );
   }
   return errors;
