@@ -1063,6 +1063,17 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
   });
 });
 
+describe("H9-fix: Cache-Control no-store (P2-4)", () => {
+  it("las páginas HTML llevan Cache-Control: no-store", async () => {
+    // HTML server-rendered con token CSRF: nada de esto debe ser cacheable.
+    for (const p of ["/ui", "/ui/records", "/ui/config"]) {
+      const res = await req(p);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+    }
+  });
+});
+
 describe("H9-fix: key/URL + guard SSRF (P1-2)", () => {
   it("P1-2: la key guardada no se manda a otra URL; la URL guardada sí", async () => {
     await setConfig(store.pg, "curator", {
