@@ -550,6 +550,12 @@ describe("P1-2: los errores semánticos vuelven en el contrato (no -32602 del SD
 
     const vacio = await callErr(client, "remember", { tipo: "fact" });
     expect(vacio.code).toBe("validation");
+
+    // Regresión del P2 post-fix: `remember` sin `tipo` debe fallar en el
+    // borde MCP (required del schema), no solo en runtime del servicio.
+    const sinTipo = await callErr(client, "remember", { texto: "x" });
+    expect(sinTipo.code).toBe("validation");
+    expect(sinTipo.message).toContain("tipo");
   });
 
   it("estado inválido en set_state → validation", async () => {

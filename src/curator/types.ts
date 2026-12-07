@@ -97,3 +97,10 @@ export const CURATOR_TASKS = [
   "estados",
 ] as const;
 export type CuratorTask = (typeof CURATOR_TASKS)[number];
+
+/**
+ * Tope del `batch_size` de `run_curator` (review post-fix P2: evita
+ * publicar `max` = MAX_SAFE_INTEGER en el schema). El pipeline solo
+ * exige entero >= 1; el tope lo agrega el borde MCP.
+ */
+export const CURATOR_MAX_BATCH_SIZE = 1000;

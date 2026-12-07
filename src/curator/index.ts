@@ -10,6 +10,7 @@ export {
   type CuratorSummary,
   type CuratorTask,
   CURATOR_TASKS,
+  CURATOR_MAX_BATCH_SIZE,
 } from "./types.js";
 export { HttpDecisionProvider, OpenAICompatibleLLM } from "./providers.js";
 export {

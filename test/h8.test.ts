@@ -182,7 +182,9 @@ describe("H8: cliente MCP real por Streamable HTTP", () => {
       schemaOf(name).properties ?? {};
 
     // `required` real en los campos obligatorios del contrato.
-    expect(schemaOf("remember").required).toEqual(["texto"]);
+    // (review post-fix P2: `remember.tipo` es obligatorio en el contrato
+    // Y en el servicio; el schema no puede declararlo opcional.)
+    expect(schemaOf("remember").required).toEqual(["texto", "tipo"]);
     expect(schemaOf("get").required).toEqual(["id"]);
     expect(schemaOf("set_state").required).toEqual([
       "id",

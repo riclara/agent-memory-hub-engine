@@ -581,6 +581,22 @@ como deuda diferida explícita).
   ajeno, `maxSessions` en `validateConfig`. Suite completa: **229 tests**
   (226 + 3 nuevos).
 
+### H8 — 4ª review (aprobación): fixes finales
+
+Review sobre `07da379`: **H8 aprobado**. Quedaron dos P2 menores, cerrados
+aquí (más la deuda del timeout, aceptada):
+
+- **`remember.tipo` obligatorio en el schema**: figuraba opcional en el
+  `inputSchema` aunque el contrato y el servicio lo exigen — un cliente
+  que confía en el schema podía omitirlo y fallar en runtime. El schema
+  ahora lo declara obligatorio (`required: ["texto", "tipo"]`), el test
+  de regresión fija el nuevo `required`, y `mcp-contract.md` lo anota. El
+  servicio sigue revalidando el enum (defensa en profundidad).
+- **`run_curator.batch_size` con tope**: sin `max`, el JSON Schema
+  publicaba `9007199254740991` (ruido). `CURATOR_MAX_BATCH_SIZE = 1000`
+  en `curator/types.ts` (re-exportada en el barrel); el schema publica
+  `min(1).max(1000)` y el pipeline conserva su validación de entero >= 1.
+
 ---
 
 ## Review H1–H3 — fixes aplicados antes de H4

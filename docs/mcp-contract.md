@@ -49,11 +49,15 @@ Crea un record curado directamente (estado inicial `learning`).
 ```json
 {
   "texto": "string, obligatorio, markdown permitido",
-  "tipo": "fact|event|instruction|preference|decision|link",
+  "tipo": "fact|event|instruction|preference|decision|link, OBLIGATORIO",
   "keywords": ["string"],
   "fuente": "string opcional (url, archivo, sesión...)"
 }
 ```
+
+> `remember.tipo` es obligatorio tanto en el `inputSchema` (required del
+> contrato machine-readable) como en `MemoryService` (review post-fix P2):
+> omitirlo devuelve `{ error: { code: "validation" } }` en el borde MCP.
 
 **Output**
 ```json

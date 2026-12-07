@@ -65,6 +65,7 @@ import {
   buildCuratorDeps,
   runCuratorTool,
   CURATOR_TASKS,
+  CURATOR_MAX_BATCH_SIZE,
   type CuratorTask,
 } from "../curator/index.js";
 
@@ -130,16 +131,18 @@ const TOOLS: readonly ToolSpec[] = [
       "Crea un record curado directamente (estado inicial learning). Dedupe lite: reporta duplicados posibles (similitud ≥ umbral y keywords solapadas) pero el record se crea igual.",
     schema: z.object({
       texto: z.string(),
-      tipo: en(RECORD_TYPES).optional(),
+      // Obligatorio en el contrato Y en el servicio: el schema no puede
+      // declararlo opcional (review post-fix P2).
+      tipo: en(RECORD_TYPES),
       keywords: z.array(z.string()).optional(),
       fuente: z.string().optional(),
     }),
     handle: (a, { service }) =>
       service.remember({
         texto: a.texto,
-        // El servicio recibe `tipo: string` y valida el enum semánticamente;
-        // ausente → "" produce `validation` con su mensaje.
-        tipo: a.tipo ?? "",
+        // El servicio recibe `tipo: string` y revalida el enum
+        // semánticamente (defensa en profundidad).
+        tipo: a.tipo,
         keywords: a.keywords,
         fuente: a.fuente,
       }),
@@ -321,7 +324,12 @@ const TOOLS: readonly ToolSpec[] = [
       "Dispara una corrida del curador manualmente (el schedule ya corre solo). Corridas concurrentes se serializan (lock in-process).",
     schema: z.object({
       tareas: z.array(en(CURATOR_TASKS)).optional(),
-      batch_size: z.number().int().min(1).optional(),
+      batch_size: z
+        .number()
+        .int()
+        .min(1)
+        .max(CURATOR_MAX_BATCH_SIZE)
+        .optional(),
     }),
     // Los tipos ya se validaron (schema) antes de tocar el curador: un tipo
     // incorrecto vuelve `validation`, nunca `curator_unavailable` ni un
