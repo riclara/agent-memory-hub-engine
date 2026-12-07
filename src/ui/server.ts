@@ -493,6 +493,12 @@ export function createUiApp(
       const typed = (b.api_key ?? "").trim();
       if (typed) return newDraft((b.url ?? "").trim(), typed);
       if (b.draft) {
+        // N3: si la URL del form no coincide con la del draft, `draftApiKey`
+        // NO refresca el TTL ni valida el bind, pero devolvemos `b.draft`
+        // a propósito: el hidden field debe seguir presente para que un
+        // save posterior (con la URL correcta) conserve la key
+        // ("vacío = conservar"). El bindUrl real se aplica en los caminos
+        // HTTP-bound vía `apiKeyForForm`.
         draftApiKey(b.draft, (b.url ?? "").trim());
         return b.draft;
       }
@@ -515,7 +521,9 @@ export function createUiApp(
       c: Context,
       err: unknown,
       values: SettingsFormValues,
-      opts?: { draft?: string },
+      // N2: el draft se calcula con thunk para que `draftForForm` no se
+      // evalúe si el error no es de validación (se tira antes).
+      opts?: { draft?: () => string | undefined },
     ): Promise<Response> => {
       if (!(err instanceof ToolError) || err.code !== "validation") throw err;
       const snapshot = await settings.snapshot();
@@ -523,7 +531,7 @@ export function createUiApp(
         settingsView(snapshot, {
           flash: { errors: err.message.split("; ") },
           values,
-          draft: opts?.draft,
+          draft: opts?.draft?.(),
           csrf: csrfToken,
         }),
         400,
@@ -571,7 +579,7 @@ export function createUiApp(
               timeout_ms: b.timeout_ms ?? "",
             },
           },
-          { draft: draftForForm(b) },
+          { draft: () => draftForForm(b) },
         );
       }
     });
@@ -609,7 +617,7 @@ export function createUiApp(
               low: b.low ?? "",
             },
           },
-          { draft: draftForForm(b) },
+          { draft: () => draftForForm(b) },
         );
       }
     });
