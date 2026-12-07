@@ -75,6 +75,23 @@ describe("assertProbeUrl (P1-2)", () => {
     await expect(assertProbeUrl("file:///etc/passwd")).rejects.toThrow();
   });
 
+  it("IPv6 ULA fc00::/7 y site-local fec0::/10 cuentan como privados (residual review)", async () => {
+    // Sin allowlist → rechazados (como los privados IPv4).
+    await expect(assertProbeUrl("http://[fc00::1]")).rejects.toThrow(/privado/);
+    await expect(assertProbeUrl("http://[fec0::1]")).rejects.toThrow(/privado/);
+    // Con allowlist → aceptados.
+    await expect(
+      assertProbeUrl("http://[fc00::1]", ["fc00::1"]),
+    ).resolves.toBeUndefined();
+    await expect(
+      assertProbeUrl("http://[fec0::1]", ["fec0::1"]),
+    ).resolves.toBeUndefined();
+    // fd00:ec2::254 (metadata AWS vía ULA) sigue bloqueado, con o sin allowlist.
+    await expect(
+      assertProbeUrl("http://[fd00:ec2::254]", ["fd00:ec2::254"]),
+    ).rejects.toThrow();
+  });
+
   it("rechaza URLs inválidas", async () => {
     await expect(assertProbeUrl("no-es-url")).rejects.toThrow();
   });

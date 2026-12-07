@@ -159,6 +159,20 @@ export async function assertProbeUrl(
       if (ip === "fd00:ec2::254") {
         throw new Error(`destino de probe bloqueado (metadata AWS): ${ip}`);
       }
+      // fc00::/7 (ULA) y fec0::/10 (site-local, obsoleto): reservados,
+      // cuentan como privados → allowlistables, nunca bloqueados por
+      // metadata. fd00:ec2::254 (metadata AWS vía ULA) ya se rechazó arriba.
+      const first = parseInt(ip.split(":")[0] ?? "", 16);
+      if (Number.isFinite(first)) {
+        const ula = (first & 0xfe00) === 0xfc00;
+        const siteLocal = (first & 0xffc0) === 0xfec0;
+        if ((ula || siteLocal) && !puedePrivado) {
+          throw new Error(
+            `destino de probe privado sin allowlist (IPv6): ${ip} ` +
+              "(si es un LLM legítimo, agregar el host a server.probe_allowed_hosts)",
+          );
+        }
+      }
       return;
     }
     if (isBlockedIPv4(ip)) {
