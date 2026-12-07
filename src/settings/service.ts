@@ -366,10 +366,12 @@ export class SettingsService {
   }
 
   /**
-   * Hosts permitidos para los probes (P1-2): `server.probe_allowed_hosts`
-   * + los hosts de las URLs guardadas (curator/decision). El loopback ya
-   * está permitido por `assertProbeUrl`; esto cubre LLMs legítimos en
-   * rangos privados que el operador haya allowlistado.
+   * Hosts permitidos para los probes (P1-2/B1): SOLO
+   * `server.probe_allowed_hosts` (operador, CLI/DB). NO se auto-agregan
+   * los hosts de las URLs guardadas: esas URLs son editables desde la UI
+   * y auto-allowlistarlas convertiría la allowlist de privados en
+   * "cualquier URL que pueda guardarse" (pivot a servicios internos).
+   * El loopback ya está permitido por `assertProbeUrl`.
    */
   private async probeAllowedHosts(): Promise<string[]> {
     const hosts: string[] = [];
@@ -379,20 +381,6 @@ export class SettingsService {
     if (Array.isArray(server?.probe_allowed_hosts)) {
       for (const h of server.probe_allowed_hosts) {
         if (typeof h === "string" && h.trim().length > 0) hosts.push(h.trim());
-      }
-    }
-    const curator = (await getConfig(this.pg, "curator")) as
-      | { url?: string }
-      | null;
-    const decision = (await getConfig(this.pg, "decision")) as
-      | { url?: string }
-      | null;
-    for (const u of [curator?.url, decision?.url]) {
-      if (!u) continue;
-      try {
-        hosts.push(new URL(u).hostname);
-      } catch {
-        // URL inválida: no hay host que agregar.
       }
     }
     return hosts;

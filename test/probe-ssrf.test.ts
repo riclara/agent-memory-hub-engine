@@ -53,6 +53,22 @@ describe("assertProbeUrl (P1-2)", () => {
     await expect(assertProbeUrl("http://192.168.1.10")).rejects.toThrow();
   });
 
+  it("B1: los rangos bloqueados ganan a la allowlist", async () => {
+    await expect(
+      assertProbeUrl("http://169.254.169.254", ["169.254.169.254"]),
+    ).rejects.toThrow();
+    await expect(
+      assertProbeUrl("http://100.100.100.200", ["100.100.100.200"]),
+    ).rejects.toThrow();
+    await expect(
+      assertProbeUrl("http://[fe80::1]", ["fe80::1"]),
+    ).rejects.toThrow();
+    // La allowlist SÍ habilita privados (no metadata).
+    await expect(
+      assertProbeUrl("http://10.0.0.5", ["10.0.0.5"]),
+    ).resolves.toBeUndefined();
+  });
+
   it("rechaza protocolos que no sean http/https", async () => {
     await expect(assertProbeUrl("ftp://x")).rejects.toThrow();
     await expect(assertProbeUrl("file:///etc/passwd")).rejects.toThrow();
@@ -110,3 +126,4 @@ describe("probeCurator no sigue redirects (P1-2)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+

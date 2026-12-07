@@ -110,10 +110,16 @@ function isPrivateIPv4(host: string): boolean {
 
 /**
  * Valida el destino de un probe ANTES del fetch. Lanza si el destino no es
- * http(s), resuelve a una IP bloqueada, o es privada sin estar en
- * `allowedHosts` (p. ej. un LLM legítimo en 10.x que el operador agregó a
- * `server.probe_allowed_hosts`). Los hosts de `allowedHosts` se aceptan
- * sin resolver DNS (son explícitos del operador).
+ * http(s), es metadata/link-local/CGNAT (SIEMPRE bloqueado, la allowlist no
+ * lo habilita), o es privado sin estar en `allowedHosts` (p. ej. un LLM
+ * legítimo en 10.x que el operador agregó a `server.probe_allowed_hosts`).
+ *
+ * Riesgo residual documentado (review P1-2): entre esta validación y el
+ * `fetch` hay una ventana TOCTOU — un DNS controlado por el atacante
+ * podría resolver a una IP pública en el check y a metadata en el fetch.
+ * Mitigarlo del todo requeriría pinear la IP validada (custom lookup en
+ * el agente de undici); se acepta el riesgo porque el guard ya corre
+ * sobre el destino final y la key guardada solo viaja a la URL guardada.
  */
 export async function assertProbeUrl(
   raw: string,
@@ -135,11 +141,11 @@ export async function assertProbeUrl(
   const allowed = new Set(
     allowedHosts.map((h) => h.trim().toLowerCase().replace(/^\[|\]$/g, "")),
   );
-  // Operador lo allowlisteó explícitamente: se acepta sin resolver DNS.
-  if (allowed.has(host) || allowed.has(hostNoPort)) return;
-  if (host === "localhost" || host.endsWith(".localhost")) return;
+  // La allowlist SOLO habilita rangos privados; los bloqueados (metadata,
+  // link-local, CGNAT) ganan siempre, incluso si el operador los lista.
+  const hostAllowed = allowed.has(host) || allowed.has(hostNoPort);
 
-  const checkIp = (ip: string): void => {
+  const checkIp = (ip: string, puedePrivado: boolean): void => {
     if (ip.includes(":")) {
       // IPv6: IPv4-mapeada → validar la v4 subyacente. El parser de URLs
       // normaliza `::ffff:169.254.169.254` a `::ffff:a9fe:a9fe`, así que
@@ -149,12 +155,13 @@ export async function assertProbeUrl(
       );
       if (mapped) {
         if (mapped[1]) {
-          checkIp(mapped[1]);
+          checkIp(mapped[1], puedePrivado);
         } else {
           const hi = parseInt(mapped[2]!, 16);
           const lo = parseInt(mapped[3]!, 16);
           checkIp(
             `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`,
+            puedePrivado,
           );
         }
         return;
@@ -173,7 +180,7 @@ export async function assertProbeUrl(
       throw new Error(`destino de probe bloqueado (metadata/CGNAT): ${ip}`);
     }
     if (isLoopbackIPv4(ip)) return;
-    if (isPrivateIPv4(ip)) {
+    if (isPrivateIPv4(ip) && !puedePrivado) {
       throw new Error(
         `destino de probe privado sin allowlist: ${ip} ` +
           "(si es un LLM legítimo, agregar el host a server.probe_allowed_hosts)",
@@ -182,10 +189,12 @@ export async function assertProbeUrl(
   };
 
   if (isIPv4(host) || host.includes(":")) {
-    checkIp(host);
+    checkIp(host, hostAllowed);
     return;
   }
+  if (host === "localhost" || host.endsWith(".localhost")) return;
   // Hostname: resolver y validar cada IP (evita DNS rebinding a metadata).
+  // La allowlist por nombre habilita privados, pero nunca lo bloqueados.
   let addresses: { address: string }[];
   try {
     addresses = await lookup(host, { all: true });
@@ -193,8 +202,7 @@ export async function assertProbeUrl(
     throw new Error(`no se pudo resolver el destino de probe: ${host}`);
   }
   for (const a of addresses) {
-    if (allowed.has(a.address)) continue;
-    checkIp(a.address);
+    checkIp(a.address, hostAllowed);
   }
 }
 

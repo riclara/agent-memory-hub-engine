@@ -27,6 +27,12 @@ import {
 } from "../src/curator/index.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
 
+// DNS hermético (P1-2): los hostnames resuelven a una IP pública ficticia.
+// Sin esto, `assertProbeUrl` haría lookup real (prohibido en tests).
+vi.mock("node:dns/promises", () => ({
+  lookup: vi.fn(async () => [{ address: "93.184.216.34", family: 4 }]),
+}));
+
 let dataDir: string;
 let store: Store;
 let settings: SettingsService;
@@ -1080,6 +1086,54 @@ describe("H9-fix: key/URL + guard SSRF (P1-2)", () => {
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).not.toContain("LLM OK");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("B1: la URL guardada de metadata no se probea (fetch NO llamado)", async () => {
+    await setConfig(store.pg, "curator", {
+      url: "http://169.254.169.254/v1/chat/completions",
+      model: "m",
+      timeout_ms: 0,
+      api_key: "saved",
+    });
+    const fetchMock = vi.fn(async () => new Response("ok"));
+    vi.stubGlobal("fetch", fetchMock);
+    const res = await post("/ui/config/curator/test", {});
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).not.toContain("LLM OK");
+    expect(html).toContain("destino");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("B1: URL privada sin probe_allowed_hosts se rechaza; con allowlist se permite", async () => {
+    await setConfig(store.pg, "curator", {
+      url: "http://10.0.0.5/v1/chat/completions",
+      model: "m",
+      timeout_ms: 0,
+    });
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: "OK" } }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const blocked = await post("/ui/config/curator/test", {});
+    expect(await blocked.text()).toContain("destino");
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const server = (await getConfig(store.pg, "server")) as Record<
+      string,
+      unknown
+    >;
+    await setConfig(store.pg, "server", {
+      ...server,
+      probe_allowed_hosts: ["10.0.0.5"],
+    });
+    const allowed = await post("/ui/config/curator/test", {});
+    expect(await allowed.text()).toContain("LLM OK");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
