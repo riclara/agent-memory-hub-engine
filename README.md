@@ -52,8 +52,12 @@ el host configurado (la auth protege la exposición).
 
 **Protección anti-DNS-rebinding**: `/mcp` y `/ui` validan `Host`/`Origin`
 contra allowlists derivadas del bind resuelto (host configurado +
-variantes loopback). Un `Host` no listado o un `Origin` ajeno reciben
-`403`; los clientes no-browser (sin `Origin`) pasan.
+variantes loopback; IPv6 entre corchetes, como lo envía node http).
+Un `Host` no listado o un `Origin` ajeno reciben `403`; los clientes
+no-browser (sin `Origin`) pasan. Bind **wildcard** (`0.0.0.0`/`::`) con
+token: no hay chequeo de `Host`/`Origin` (enumerar los hosts LAN de los
+clientes es frágil) — la protección es la auth bearer, que un rebinding
+no puede forjar. Sin token el bind se fuerza a loopback.
 
 **Límites de la v1 (fase 2)**: sin TLS ni CORS (D2) — exponer en LAN
 exige token y, para cifrado, un proxy inverso delante. `npm install`

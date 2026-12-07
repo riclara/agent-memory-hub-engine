@@ -1,6 +1,8 @@
 // Regresiones de la review externa de H8 (P1-1 DNS rebinding, P1-2 contrato
-// de errores, P2 sesiones/packaging/doctor). Cada test reproduce el hallazgo
-// que el fix cierra, siguiendo la regla del proyecto: todo fix lleva su test.
+// de errores, P2 sesiones/packaging/doctor) + la re-review posterior
+// (IPv6 entre corchetes, bind wildcard, tipos incorrectos en el contrato,
+// race de maxSessions, poda de sesiones testeable, token ""). Cada test
+// reproduce el hallazgo que el fix cierra: todo fix lleva su test.
 //
 // Estrategia:
 // - `bindAllowlists` y `recoverInterruptedJobs` se prueban directo (puros/DB).
@@ -26,7 +28,7 @@ import { openStore, type Store } from "../src/db/store.js";
 import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
 import type { SqlExecutor } from "../src/memory/repository.js";
 import { createUiApp } from "../src/ui/index.js";
-import { createMcpHandler } from "../src/mcp/index.js";
+import { createMcpHandler, pickPrunableSessions } from "../src/mcp/index.js";
 import { CuratorStore } from "../src/curator/index.js";
 import { ensureDefaults, setConfig, bindAllowlists } from "../src/config.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
@@ -101,6 +103,8 @@ async function listen(server: Server): Promise<number> {
   return typeof addr === "object" && addr ? addr.port : 0;
 }
 
+const TOKEN = "***";
+
 const MCP_HEADERS: Record<string, string> = {
   "content-type": "application/json",
   accept: "application/json, text/event-stream",
@@ -124,7 +128,11 @@ interface ServerCfg {
   allowedHosts?: string[];
   allowedOrigins?: string[];
   maxSessions?: number;
+  sessionIdleMs?: number;
+  cleanupIntervalMs?: number;
   ui?: boolean;
+  hostname?: string;
+  port?: number;
 }
 
 const serverCloses: Array<() => Promise<void>> = [];
@@ -141,6 +149,8 @@ async function makeServer(cfg: ServerCfg): Promise<number> {
     allowedHosts: cfg.allowedHosts,
     allowedOrigins: cfg.allowedOrigins,
     maxSessions: cfg.maxSessions,
+    sessionIdleMs: cfg.sessionIdleMs,
+    cleanupIntervalMs: cfg.cleanupIntervalMs,
   });
   const uiApp = cfg.ui
     ? createUiApp(service, {
@@ -156,8 +166,8 @@ async function makeServer(cfg: ServerCfg): Promise<number> {
       if (uiApp) return uiApp.fetch(req);
       return new Response("not found", { status: 404 });
     },
-    port: 0,
-    hostname: "127.0.0.1",
+    port: cfg.port ?? 0,
+    hostname: cfg.hostname ?? "127.0.0.1",
   });
   const port = await listen(server);
   serverCloses.push(async () => {
@@ -177,17 +187,41 @@ afterEach(async () => {
 // --- P1-1: derivación de allowlists -------------------------------------
 
 describe("P1-1: bindAllowlists deriva Host/Origin desde el bind", () => {
-  it("incluye el host configurado + variantes loopback, con corchetes solo en Origin", () => {
+  it("host configurado + loopback: IPv6 ENTRE CORCHETES en Host y Origin", () => {
     const { allowedHosts, allowedOrigins } = bindAllowlists("192.168.1.5", 8080);
-    // Host header: IPv6 sin corchetes (así lo arma node http).
     expect(allowedHosts).toContain("192.168.1.5:8080");
     expect(allowedHosts).toContain("127.0.0.1:8080");
     expect(allowedHosts).toContain("localhost:8080");
-    expect(allowedHosts).toContain("::1:8080");
-    // Origin header: notación URL (IPv6 entre corchetes).
+    // Regresión P1-1 re-review: node http envía `Host: [::1]:puerto` (CON
+    // corchetes); la versión anterior generaba "::1:puerto" y todo cliente
+    // IPv6 legítimo recibía 403 en /mcp y /ui.
+    expect(allowedHosts).toContain("[::1]:8080");
+    expect(allowedHosts).not.toContain("::1:8080");
+    // Origin header: notación URL (IPv6 también entre corchetes).
     expect(allowedOrigins).toContain("http://192.168.1.5:8080");
     expect(allowedOrigins).toContain("http://[::1]:8080");
     expect(allowedOrigins).not.toContain("http://::1:8080");
+  });
+
+  it("bind ::1 (con o sin corchetes) deriva la misma allowlist", () => {
+    const a = bindAllowlists("::1", 8787);
+    const b = bindAllowlists("[::1]", 8787);
+    expect(a).toEqual(b);
+    expect(a.allowedHosts).toContain("[::1]:8787");
+    expect(a.allowedHosts).not.toContain("::1:8787");
+  });
+
+  it("wildcard 0.0.0.0 / :: / * → listas vacías (sin chequeo)", () => {
+    // P1-1 re-review: enumerar los Hosts de los clientes LAN es frágil; un
+    // wildcard solo existe con token (resolveUiBind fuerza loopback sin
+    // token), así que la protección es la auth bearer. Listas vacías = el
+    // SDK/middleware omiten el chequeo. Antes `::` generaba ":::8787".
+    for (const h of ["0.0.0.0", "::", "*"]) {
+      expect(bindAllowlists(h, 8787)).toEqual({
+        allowedHosts: [],
+        allowedOrigins: [],
+      });
+    }
   });
 
   it("loopback: 127.0.0.1 se deriva sin duplicar ruido", () => {
@@ -273,6 +307,85 @@ describe("P1-1: /ui rechaza Host/Origin ajenos (DNS rebinding)", () => {
   });
 });
 
+// --- P1-1 re-review: IPv6 real, wildcard + token y Host LAN ------------
+
+describe("P1-1 re-review: IPv6 real, bind wildcard y cliente LAN", () => {
+  it("bind ::1 real + cliente IPv6 (Host [::1]:puerto) pasa el chequeo", async () => {
+    // ¿Hay IPv6 loopback en este host? (runners sin IPv6 → se omite).
+    const probe = http.createServer();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        probe.once("error", reject);
+        probe.listen(0, "::1", () => resolve());
+      });
+    } catch {
+      probe.close();
+      return;
+    }
+    const port = (probe.address() as { port: number }).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+
+    const allow = bindAllowlists("::1", port);
+    expect(allow.allowedHosts).toContain(`[::1]:${port}`);
+    await makeServer({
+      allowedHosts: allow.allowedHosts,
+      allowedOrigins: allow.allowedOrigins,
+      hostname: "::1",
+      port,
+    });
+    // Cliente real IPv6: fetch a http://[::1]:puerto envía
+    // `Host: [::1]:puerto` — exactamente el caso que el bug rompía.
+    const res = await fetch(`http://[::1]:${port}/mcp`, {
+      method: "POST",
+      headers: MCP_HEADERS,
+      body: initBody(),
+    });
+    expect(res.status).toBe(200);
+  }, 30_000);
+
+  it("wildcard + token: Host LAN pasa (sin chequeo) y la auth sigue aplicando", async () => {
+    const allow = bindAllowlists("0.0.0.0", 9999);
+    const port = await makeServer({
+      token: TOKEN,
+      allowedHosts: allow.allowedHosts,
+      allowedOrigins: allow.allowedOrigins,
+    });
+    // Cliente LAN legítimo (el acceptance "cliente MCP desde otro host con
+    // token" que el chequeo estricto rompía con 403).
+    const lan = await rawRequest(
+      port,
+      "POST",
+      "/mcp",
+      { ...MCP_HEADERS, host: "192.168.1.5:9999", authorization: `Bearer ${TOKEN}` },
+      initBody(),
+    );
+    expect(lan.status).toBe(200);
+    // Sin token → 401: la auth bearer es la protección del wildcard.
+    const anon = await rawRequest(
+      port,
+      "POST",
+      "/mcp",
+      { ...MCP_HEADERS, host: "192.168.1.5:9999" },
+      initBody(),
+    );
+    expect(anon.status).toBe(401);
+  });
+
+  it("/ui con wildcard + token: Host LAN no recibe 403", async () => {
+    const port = await makeServer({
+      token: TOKEN,
+      ui: true,
+      allowedHosts: [],
+      allowedOrigins: [],
+    });
+    const res = await rawRequest(port, "GET", "/ui", {
+      host: "192.168.1.5:9999",
+      authorization: `Bearer ${TOKEN}`,
+    });
+    expect(res.status).not.toBe(403);
+  });
+});
+
 // --- P2: auth, límite de sesiones y DELETE ------------------------------
 
 describe("P2: /mcp auth bearer, límite de sesiones y DELETE", () => {
@@ -296,6 +409,43 @@ describe("P2: /mcp auth bearer, límite de sesiones y DELETE", () => {
     const second = await rawRequest(port, "POST", "/mcp", MCP_HEADERS, initBody(2));
     expect(second.status).toBe(503);
     expect(second.text).toContain("Too many MCP sessions");
+  });
+
+  it("initialize concurrentes no superan maxSessions (race cerrado)", async () => {
+    // P2 re-review: el chequeo `sessions.size` no era atómico (la sesión se
+    // registra tras el await de server.connect); dos initialize en vuelo se
+    // colaban ambos. Ahora la reserva de slot es síncrona (counter).
+    const port = await makeServer({ maxSessions: 1 });
+    const [a, b] = await Promise.all([
+      rawRequest(port, "POST", "/mcp", MCP_HEADERS, initBody(1)),
+      rawRequest(port, "POST", "/mcp", MCP_HEADERS, initBody(2)),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 503]);
+  });
+
+  it("poda por idle: sesión inactiva muere y reusarla da 404", async () => {
+    // Idle 40ms + poda cada 20ms (test seams de McpDeps) para exercitar la
+    // poda real sin esperar 30 minutos.
+    const port = await makeServer({ sessionIdleMs: 40, cleanupIntervalMs: 20 });
+    const init = await rawRequest(port, "POST", "/mcp", MCP_HEADERS, initBody(1));
+    expect(init.status).toBe(200);
+    const sid = String(init.headers["mcp-session-id"]);
+    await new Promise((r) => setTimeout(r, 250));
+    const reuse = await rawRequest(
+      port,
+      "POST",
+      "/mcp",
+      { ...MCP_HEADERS, "mcp-session-id": sid },
+      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    );
+    expect(reuse.status).toBe(404);
+  }, 30_000);
+
+  it("token '' se normaliza a null (sin auth) en createMcpHandler directo", async () => {
+    // P2 re-review: la API pública normaliza igual que resolveUiBind/createUiApp.
+    const port = await makeServer({ token: "" });
+    const res = await rawRequest(port, "POST", "/mcp", MCP_HEADERS, initBody(1));
+    expect(res.status).toBe(200);
   });
 
   it("DELETE cierra la sesión; reusar el id → 404", async () => {
@@ -384,6 +534,54 @@ describe("P1-2: los errores semánticos vuelven en el contrato (no -32602 del SD
       justificacion: "porque sí",
     });
     expect(err.code).toBe("validation");
+  });
+});
+
+// --- P2 re-review: poda de sesiones (función pura) ----------------------
+
+describe("P2 re-review: pickPrunableSessions solo poda sesiones idle libres", () => {
+  it("inFlight > 0 conserva la sesión aunque supere el idle timeout", () => {
+    const now = 10_000;
+    const sessions = new Map<string, { inFlight: number; lastActive: number }>([
+      ["vieja-idle", { inFlight: 0, lastActive: now - 5_000 }],
+      ["vieja-ocupada", { inFlight: 1, lastActive: now - 5_000 }],
+      ["nueva", { inFlight: 0, lastActive: now - 100 }],
+      ["justo-en-cutoff", { inFlight: 0, lastActive: now - 1_000 }],
+    ]);
+    // cutoff = now - 1000; solo < cutoff y con inFlight 0 se poda.
+    expect(pickPrunableSessions(sessions, now, 1_000)).toEqual(["vieja-idle"]);
+  });
+});
+
+// --- P1-2 re-review: tipos incorrectos también vuelven en el contrato ---
+
+describe("P1-2 re-review: tipos incorrectos → validation (no -32602 del SDK)", () => {
+  it("string/number/array/entero con tipo incorrecto → { error.code = validation }", async () => {
+    const port = await makeServer({});
+    const client = await connectClient(port);
+
+    const texto = await callErr(client, "remember", { texto: 123, tipo: "fact" });
+    expect(texto.code).toBe("validation");
+
+    const keywords = await callErr(client, "remember", {
+      texto: "algo",
+      tipo: "fact",
+      keywords: "no-array",
+    });
+    expect(keywords.code).toBe("validation");
+
+    const id = await callErr(client, "get", { id: 123 });
+    expect(id.code).toBe("validation");
+
+    const limite = await callErr(client, "search", { query: "algo", limite: "5" });
+    expect(limite.code).toBe("validation");
+
+    // batch_size inválido debe dar validation ANTES que curator_unavailable.
+    const batch = await callErr(client, "run_curator", {
+      tareas: ["estados"],
+      batch_size: "1",
+    });
+    expect(batch.code).toBe("validation");
   });
 });
 

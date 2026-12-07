@@ -5,14 +5,19 @@
 // - La serialización SIEMPRE pasa por los presenters de `memory/presenters`
 //   (fechas → ISO, claves → snake_case); nunca se serializan los objetos
 //   del servicio directamente.
-// - La validación semántica (enums, presencia, formato) la hace
-//   `MemoryService`, que la devuelve en el formato del contrato
-//   `{ error: { code, message } }`. Los schemas zod son permisivos a
-//   propósito (P1 review H8): un `z.enum` o un campo requerido se rechaza
-//   ANTES del handler y el SDK responde con su propio formato (-32602),
-//   fuera del contrato. Por eso no hay enums ni campos requeridos en zod;
-//   los campos semánticos ausentes se mandan como "" para que el servicio
-//   los rechace con `validation`.
+// - Los schemas zod son TOTALMENTE permisivos (`z.unknown().optional()`;
+//   P1/P1-2 re-review H8): el SDK valida zod ANTES del handler (y un enum
+//   o un campo requerido se rechaza con su propio formato -32602, fuera del
+//   contrato; lo mismo pasa con un tipo incorrecto, p.ej. `texto: 123`).
+//   Por eso zod no valida NADA y la validación vive en dos capas, ambas en
+//   el formato del contrato `{ error: { code, message } }`:
+//     1. Tipos (este módulo): los helpers `str`/`strReq`/`strArr`/`int`
+//        rechazan tipos incorrectos con `ToolError("validation")`. El
+//        servicio es compartido con la UI/CLI (que ya pasan tipos correctos
+//        por estática), así que el chequeo de tipos pertenece al borde MCP.
+//     2. Semántica (`MemoryService`/curador): enums, presencia, formato,
+//        uuid… los campos ausentes se mandan como "" para que el servicio
+//        los rechace con `validation`.
 // - Identidad por conexión (D10): el `actor` se lee del `clientInfo.name`
 //   que declara el cliente MCP; si no se identifica, `anonymous`.
 import { z } from "zod";
@@ -45,6 +50,63 @@ export interface McpToolDeps {
   pg: PGlite;
   repo: PgMemoryRepository;
   provider: EmbeddingProvider;
+}
+
+/**
+ * Schema permisivo compartido: acepta cualquier valor (incluido tipos
+ * "incorrectos") para que el SDK NUNCA rechace antes del handler. La
+ * validación de tipos la hacen los helpers de abajo y la semántica,
+ * `MemoryService` — ambas devuelven el contrato `{ error: { code } }`.
+ */
+const LOOSE = z.unknown().optional();
+
+/** Nombre de tipo para los mensajes de error (sin depender de instanceof). */
+function typeName(v: unknown): string {
+  if (v === null) return "null";
+  if (Array.isArray(v)) return "array";
+  return typeof v;
+}
+
+/** String opcional con chequeo de tipo: un tipo incorrecto es un error de
+ * validación del CONTRATO (ToolError), no un rechazo -32602 del SDK. */
+function str(v: unknown, field: string): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== "string") {
+    throw new ToolError(
+      "validation",
+      `${field} debe ser string, recibido ${typeName(v)}`,
+    );
+  }
+  return v;
+}
+
+/** String con sentinel: ausente → "" (el servicio valida presencia/formato). */
+function strReq(v: unknown, field: string): string {
+  return str(v, field) ?? "";
+}
+
+/** Array de strings opcional con chequeo de tipo (y de elementos). */
+function strArr(v: unknown, field: string): string[] | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) {
+    throw new ToolError(
+      "validation",
+      `${field} debe ser un array de strings, recibido ${typeName(v)}`,
+    );
+  }
+  return v;
+}
+
+/** Entero opcional con chequeo de tipo. */
+function int(v: unknown, field: string): number | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== "number" || !Number.isInteger(v)) {
+    throw new ToolError(
+      "validation",
+      `${field} debe ser un entero, recibido ${typeName(v)}`,
+    );
+  }
+  return v;
 }
 
 /** Serializa un resultado de servicio al shape de `CallToolResult` del SDK. */
@@ -93,18 +155,18 @@ export function registerTools(server: McpServer, deps: McpToolDeps): void {
     "remember",
     "Crea un record curado directamente (estado inicial learning). Dedupe lite: reporta duplicados posibles (similitud ≥ umbral y keywords solapadas) pero el record se crea igual.",
     {
-      texto: z.string().optional(),
-      tipo: z.string().optional(),
-      keywords: z.array(z.string()).optional(),
-      fuente: z.string().optional(),
+      texto: LOOSE,
+      tipo: LOOSE,
+      keywords: LOOSE,
+      fuente: LOOSE,
     },
     async (args) =>
       run(() =>
         service().remember({
-          texto: args.texto ?? "",
-          tipo: args.tipo ?? "",
-          keywords: args.keywords,
-          fuente: args.fuente,
+          texto: strReq(args.texto, "texto"),
+          tipo: strReq(args.tipo, "tipo"),
+          keywords: strArr(args.keywords, "keywords"),
+          fuente: str(args.fuente, "fuente"),
         }),
       ),
   );
@@ -113,18 +175,22 @@ export function registerTools(server: McpServer, deps: McpToolDeps): void {
     "capture",
     "Vuelcado barato a la capa raw; lo destila el curador (D6/D10). No promueve nada.",
     {
-      texto: z.string().optional(),
-      fuente: z.string().optional(),
-      source: z.string().optional(),
-      session_id: z.string().optional(),
+      texto: LOOSE,
+      fuente: LOOSE,
+      source: LOOSE,
+      session_id: LOOSE,
     },
     async (args) =>
       run(() =>
         service().capture({
-          texto: args.texto ?? "",
-          fuente: args.fuente,
-          source: args.source as "capture" | "session" | "manual" | undefined,
-          session_id: args.session_id,
+          texto: strReq(args.texto, "texto"),
+          fuente: str(args.fuente, "fuente"),
+          source: str(args.source, "source") as
+            | "capture"
+            | "session"
+            | "manual"
+            | undefined,
+          session_id: str(args.session_id, "session_id"),
         }),
       ),
   );
@@ -133,19 +199,19 @@ export function registerTools(server: McpServer, deps: McpToolDeps): void {
     "update_record",
     "Edita contenido/metadata de un record. No cambia el estado (eso es set_state). Re-vectoriza solo si cambió el texto.",
     {
-      id: z.string().optional(),
-      texto: z.string().optional(),
-      tipo: z.string().optional(),
-      keywords: z.array(z.string()).optional(),
+      id: LOOSE,
+      texto: LOOSE,
+      tipo: LOOSE,
+      keywords: LOOSE,
     },
     async (args) =>
       run(async () =>
         presentUpdateRecord(
           await service().updateRecord({
-            id: args.id ?? "",
-            texto: args.texto,
-            tipo: args.tipo,
-            keywords: args.keywords,
+            id: strReq(args.id, "id"),
+            texto: str(args.texto, "texto"),
+            tipo: str(args.tipo, "tipo"),
+            keywords: strArr(args.keywords, "keywords"),
           }),
         ),
       ),
@@ -155,17 +221,17 @@ export function registerTools(server: McpServer, deps: McpToolDeps): void {
     "set_state",
     "Cambia el estado epistémico con justificación obligatoria (auditada). Reactivar desde debunked exige justificación.",
     {
-      id: z.string().optional(),
-      estado: z.string().optional(),
-      justificacion: z.string().optional(),
+      id: LOOSE,
+      estado: LOOSE,
+      justificacion: LOOSE,
     },
     async (args) =>
       run(async () =>
         presentSetState(
           await service().setState({
-            id: args.id ?? "",
-            estado: args.estado ?? "",
-            justificacion: args.justificacion ?? "",
+            id: strReq(args.id, "id"),
+            estado: strReq(args.estado, "estado"),
+            justificacion: strReq(args.justificacion, "justificacion"),
           }),
         ),
       ),
@@ -175,19 +241,19 @@ export function registerTools(server: McpServer, deps: McpToolDeps): void {
     "feedback",
     "Reporta uso real de un record (bucle de confianza, D10). contradicts con contradice_id marca la otra cara y transiciona a disputed.",
     {
-      id: z.string().optional(),
-      veredicto: z.string().optional(),
-      nota: z.string().optional(),
-      contradice_id: z.string().optional(),
+      id: LOOSE,
+      veredicto: LOOSE,
+      nota: LOOSE,
+      contradice_id: LOOSE,
     },
     async (args) =>
       run(async () =>
         presentFeedback(
           await service().feedback({
-            id: args.id ?? "",
-            veredicto: args.veredicto ?? "",
-            nota: args.nota,
-            contradice_id: args.contradice_id,
+            id: strReq(args.id, "id"),
+            veredicto: strReq(args.veredicto, "veredicto"),
+            nota: str(args.nota, "nota"),
+            contradice_id: str(args.contradice_id, "contradice_id"),
           }),
         ),
       ),
@@ -199,20 +265,24 @@ export function registerTools(server: McpServer, deps: McpToolDeps): void {
     "search",
     "Búsqueda híbrida (pgvector + FTS, RRF k=60). Capa records|raw|all (grafo primero). debunked excluido salvo filtro explícito.",
     {
-      query: z.string().optional(),
-      capa: z.string().optional(),
-      tipos: z.array(z.string()).optional(),
-      estados: z.array(z.string()).optional(),
-      limite: z.number().int().optional(),
+      query: LOOSE,
+      capa: LOOSE,
+      tipos: LOOSE,
+      estados: LOOSE,
+      limite: LOOSE,
     },
     async (args) =>
       run(() =>
         service().search({
-          query: args.query ?? "",
-          capa: args.capa as "records" | "raw" | "all" | undefined,
-          tipos: args.tipos,
-          estados: args.estados,
-          limite: args.limite,
+          query: strReq(args.query, "query"),
+          capa: str(args.capa, "capa") as
+            | "records"
+            | "raw"
+            | "all"
+            | undefined,
+          tipos: strArr(args.tipos, "tipos"),
+          estados: strArr(args.estados, "estados"),
+          limite: int(args.limite, "limite"),
         }),
       ),
   );
@@ -220,23 +290,23 @@ export function registerTools(server: McpServer, deps: McpToolDeps): void {
   server.tool(
     "get",
     "Record completo + provenance descendente (NapMem exact-fetch).",
-    { id: z.string().optional() },
+    { id: LOOSE },
     async (args) =>
-      run(async () => presentRecord(await service().get(args.id ?? ""))),
+      run(async () => presentRecord(await service().get(strReq(args.id, "id")))),
   );
 
   server.tool(
     "read",
     "Capa narrativa alta: un topic track (destino=track, id) o el profile (destino=profile).",
     {
-      destino: z.string().optional(),
-      id: z.string().optional(),
+      destino: LOOSE,
+      id: LOOSE,
     },
     async (args) =>
       run(async () => {
         const r = await service().read({
-          destino: (args.destino ?? "") as "profile" | "track",
-          id: args.id,
+          destino: strReq(args.destino, "destino") as "profile" | "track",
+          id: str(args.id, "id"),
         });
         return r.destino === "profile" ? presentProfile(r) : presentTrack(r);
       }),
@@ -250,15 +320,15 @@ export function registerTools(server: McpServer, deps: McpToolDeps): void {
     "review_queue",
     "Lista items pendientes de revisión humana (promociones, contradicciones, duplicados, baja confianza). D13.",
     {
-      estado: z.string().optional(),
-      limite: z.number().int().optional(),
+      estado: LOOSE,
+      limite: LOOSE,
     },
     async (args) =>
       run(async () =>
         presentReviewQueue(
           await service().reviewQueue({
-            estado: args.estado,
-            limite: args.limite,
+            estado: str(args.estado, "estado"),
+            limite: int(args.limite, "limite"),
           }),
         ),
       ),
@@ -268,17 +338,17 @@ export function registerTools(server: McpServer, deps: McpToolDeps): void {
     "resolve_review",
     "Cierra un item de revisión. accepted ejecuta la acción sugerida en la misma tx (promotion/link/merge/retype); si falla, se revierte.",
     {
-      id: z.string().optional(),
-      resolucion: z.string().optional(),
-      nota: z.string().optional(),
+      id: LOOSE,
+      resolucion: LOOSE,
+      nota: LOOSE,
     },
     async (args) =>
       run(async () =>
         presentResolveReview(
           await service().resolveReview({
-            id: args.id ?? "",
-            resolucion: args.resolucion ?? "",
-            nota: args.nota,
+            id: strReq(args.id, "id"),
+            resolucion: strReq(args.resolucion, "resolucion"),
+            nota: str(args.nota, "nota"),
           }),
         ),
       ),
@@ -290,19 +360,19 @@ export function registerTools(server: McpServer, deps: McpToolDeps): void {
     "run_curator",
     "Dispara una corrida del curador manualmente (el schedule ya corre solo). Corridas concurrentes se serializan (lock in-process).",
     {
-      tareas: z.array(z.string()).optional(),
-      batch_size: z.number().int().optional(),
+      tareas: LOOSE,
+      batch_size: LOOSE,
     },
     async (args) =>
       run(async () => {
-        const tareas = args.tareas as CuratorTask[] | undefined;
+        // Validar TODOS los inputs antes de tocar el curador: un tipo
+        // incorrecto debe volver `validation`, no `curator_unavailable`.
+        const tareas = strArr(args.tareas, "tareas") as CuratorTask[] | undefined;
+        const batchSize = int(args.batch_size, "batch_size");
         const curatorDeps = await buildCuratorDeps(deps.pg, deps.provider, {
           tareas,
         });
-        return runCuratorTool(curatorDeps, {
-          tareas,
-          batchSize: args.batch_size,
-        });
+        return runCuratorTool(curatorDeps, { tareas, batchSize });
       }),
   );
 }

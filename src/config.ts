@@ -135,23 +135,43 @@ export function resolveUiBind(
  *
  * El `Host` que envía un cliente es `host:puerto` al que se conectó; se
  * permiten el host configurado y las variantes loopback (`127.0.0.1`,
- * `localhost`, `[::1]`). El `Origin` usa la notación de URL (IPv6 entre
- * corchetes). Los requests **sin** `Origin` (clientes no-browser) se
- * permiten: el transporte del SDK solo valida `Origin` cuando está
- * presente, y la protección contra rebinding se apoya en `Host`.
+ * `localhost`, `[::1]`). **IPv6 va entre corchetes en Host Y en Origin**
+ * (node http envía `Host: [::1]:puerto`; verificado empíricamente en la
+ * re-review de H8 — antes se generaba `::1:puerto` sin corchetes y todo
+ * cliente IPv6 legítimo recibía 403). Los requests **sin** `Origin`
+ * (clientes no-browser) se permiten: el transporte del SDK solo valida
+ * `Origin` cuando está presente, y la protección contra rebinding se
+ * apoya en `Host`.
+ *
+ * Bind wildcard (`0.0.0.0`/`::`/`*`): listas vacías = SIN chequeo.
+ * `resolveUiBind` garantiza que un wildcard solo existe con token (sin
+ * token fuerza loopback), así que la protección es la auth bearer — un
+ * rebinding no puede forjarla. Enumerar los Hosts de los clientes LAN
+ * (IP real, hostname, multi-homing, Docker) es frágil, por eso no se
+ * aplica chequeo en ese caso.
  */
+const WILDCARD_HOSTS = new Set(["0.0.0.0", "::", "*"]);
+
+/** `[::1]` → `::1` (la notación entre corchetes es de URLs, no de binds). */
+function bareHost(h: string): string {
+  return /^\[.*\]$/.test(h) ? h.slice(1, -1) : h;
+}
+
 export function bindAllowlists(
   host: string,
   port: number,
 ): { allowedHosts: string[]; allowedOrigins: string[] } {
+  const h0 = bareHost(host.trim());
+  if (WILDCARD_HOSTS.has(h0)) {
+    return { allowedHosts: [], allowedOrigins: [] };
+  }
   const allowedHosts = new Set<string>();
   const allowedOrigins = new Set<string>();
-  for (const h of [host, "127.0.0.1", "localhost", "::1"]) {
-    // Host header: IPv6 sin corchetes (así lo arma node http).
-    allowedHosts.add(`${h}:${port}`);
-    // Origin header: IPv6 entre corchetes (notación URL).
-    const originHost = h.includes(":") && !h.startsWith("[") ? `[${h}]` : h;
-    allowedOrigins.add(`http://${originHost}:${port}`);
+  for (const h of [h0, "127.0.0.1", "localhost", "::1"]) {
+    // IPv6 entre corchetes tanto en `Host` como en `Origin`.
+    const hp = h.includes(":") ? `[${h}]` : h;
+    allowedHosts.add(`${hp}:${port}`);
+    allowedOrigins.add(`http://${hp}:${port}`);
   }
   return { allowedHosts: [...allowedHosts], allowedOrigins: [...allowedOrigins] };
 }

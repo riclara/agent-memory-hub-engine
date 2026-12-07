@@ -6,6 +6,9 @@
 >   por la conexión MCP; si el cliente no se identifica, se usa
 >   `anonymous` (configurable).
 > - Errores: toda respuesta de error trae `{ error: { code, message } }`.
+>   Incluye **tipos incorrectos** (p.ej. `texto: 123`, `limite: "5"`):
+>   los schemas del transporte son permisivos y la validación de tipos y
+>   semántica devuelve este mismo formato, nunca el `-32602` del SDK.
 
 ## Códigos de error (comunes)
 

@@ -28,6 +28,29 @@ export interface McpDeps extends McpToolDeps {
   allowedOrigins?: string[];
   /** Máximo de sesiones MCP vivas (P2 review H8). Default 100. */
   maxSessions?: number;
+  /** Test seam: idle timeout de sesiones en ms (default 30 min). */
+  sessionIdleMs?: number;
+  /** Test seam: intervalo de la poda en ms (default 60 s). */
+  cleanupIntervalMs?: number;
+}
+
+/**
+ * Poda pura (testeable sin timers — P2 re-review H8): ids de sesiones
+ * inactivas más de `idleMs` SIN requests en vuelo. Una sesión con
+ * `inFlight > 0` (p.ej. un run_curator largo) se conserva aunque supere el
+ * idle timeout.
+ */
+export function pickPrunableSessions(
+  sessions: Map<string, { inFlight: number; lastActive: number }>,
+  now: number,
+  idleMs: number,
+): string[] {
+  const cutoff = now - idleMs;
+  const prunable: string[] = [];
+  for (const [id, s] of sessions) {
+    if (s.inFlight === 0 && s.lastActive < cutoff) prunable.push(id);
+  }
+  return prunable;
 }
 
 interface McpSession {
@@ -69,21 +92,31 @@ export interface McpHttpHandler {
 }
 
 export function createMcpHandler(deps: McpDeps): McpHttpHandler {
+  // Normalización del token (P2 re-review H8): ""/espacios → null = sin
+  // auth, igual que resolveUiBind/createUiApp (defensa en profundidad en la
+  // API pública: createMcpHandler({ token: "" }) NO debe dejar /mcp libre).
+  const token = deps.token?.trim() || null;
+
   const sessions = new Map<string, McpSession>();
   const maxSessions = deps.maxSessions ?? DEFAULT_MAX_SESSIONS;
+  // Inicializaciones en vuelo: reservan su slot ANTES del primer await.
+  // Sin esto, dos `initialize` concurrentes pasaban ambos el chequeo
+  // `sessions.size` (la sesión solo se registra tras el await de
+  // server.connect) y se superaba maxSessions (race — P2 re-review H8).
+  let initializing = 0;
 
   // Poda de sesiones inactivas. `unref` para no mantener vivo el proceso.
   // Una sesión con requests en vuelo (inFlight > 0, p.ej. un run_curator
   // largo) NO se poda aunque supere el idle timeout.
+  const idleMs = deps.sessionIdleMs ?? SESSION_IDLE_MS;
   const cleanup = setInterval(() => {
-    const cutoff = Date.now() - SESSION_IDLE_MS;
-    for (const [id, s] of sessions) {
-      if (s.inFlight === 0 && s.lastActive < cutoff) {
-        sessions.delete(id);
-        void s.transport.close().catch(() => {});
-      }
+    for (const id of pickPrunableSessions(sessions, Date.now(), idleMs)) {
+      const s = sessions.get(id);
+      if (s === undefined) continue;
+      sessions.delete(id);
+      void s.transport.close().catch(() => {});
     }
-  }, CLEANUP_INTERVAL_MS);
+  }, deps.cleanupIntervalMs ?? CLEANUP_INTERVAL_MS);
   cleanup.unref?.();
 
   const close = async (): Promise<void> => {
@@ -94,7 +127,7 @@ export function createMcpHandler(deps: McpDeps): McpHttpHandler {
   };
 
   const handle = async (req: Request): Promise<Response> => {
-    if (!authorized(req, deps.token)) {
+    if (!authorized(req, token)) {
       // 401 con WWW-Authenticate (estándar HTTP; P2 review H8).
       return new Response(
         JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "Unauthorized" }, id: null }),
@@ -135,45 +168,53 @@ export function createMcpHandler(deps: McpDeps): McpHttpHandler {
     // transport+server por sesión y, tras atender la request, se registra la
     // sesión con el sessionId que generó el transporte. Si la request no es
     // un initialize válido el transporte responde 4xx y liberamos recursos.
-    if (sessions.size >= maxSessions) {
+    // Chequeo + reserva de slot SIN awaits en medio: atómico en el modelo
+    // de un solo hilo de Node (cierra el race de maxSessions).
+    if (sessions.size + initializing >= maxSessions) {
       return jsonError(503, -32002, "Too many MCP sessions");
     }
-    const server = new McpServer(SERVER_INFO);
-    registerTools(server, deps);
-    const transport = new WebStandardStreamableHTTPServerTransport({
-      sessionIdGenerator: () => crypto.randomUUID(),
-      // Protección contra DNS rebinding (P1 review H8): rechaza Host/Origin
-      // ajenos; las requests sin Origin (clientes no-browser) pasan.
-      enableDnsRebindingProtection: true,
-      allowedHosts: deps.allowedHosts ?? [],
-      allowedOrigins: deps.allowedOrigins ?? [],
-    });
-    await server.connect(transport);
-
-    let res: Response;
+    initializing += 1;
     try {
-      res = await transport.handleRequest(req);
-    } catch (err) {
-      await server.close().catch(() => {});
-      await transport.close().catch(() => {});
-      throw err;
-    }
+      const server = new McpServer(SERVER_INFO);
+      registerTools(server, deps);
+      const transport = new WebStandardStreamableHTTPServerTransport({
+        sessionIdGenerator: () => crypto.randomUUID(),
+        // Protección contra DNS rebinding (P1 review H8): rechaza Host/Origin
+        // ajenos; las requests sin Origin (clientes no-browser) pasan. Listas
+        // vacías (bind wildcard + token, P1-1 re-review) = sin chequeo.
+        enableDnsRebindingProtection: true,
+        allowedHosts: deps.allowedHosts ?? [],
+        allowedOrigins: deps.allowedOrigins ?? [],
+      });
+      await server.connect(transport);
 
-    if (transport.sessionId !== undefined) {
-      // initialize exitoso: la sesión queda viva para sus requests futuras.
-      if (!sessions.has(transport.sessionId)) {
-        sessions.set(transport.sessionId, {
-          transport,
-          lastActive: Date.now(),
-          inFlight: 0,
-        });
+      let res: Response;
+      try {
+        res = await transport.handleRequest(req);
+      } catch (err) {
+        await server.close().catch(() => {});
+        await transport.close().catch(() => {});
+        throw err;
       }
-    } else {
-      // No fue un initialize válido: liberar para no filtrar recursos.
-      await server.close().catch(() => {});
-      await transport.close().catch(() => {});
+
+      if (transport.sessionId !== undefined) {
+        // initialize exitoso: la sesión queda viva para sus requests futuras.
+        if (!sessions.has(transport.sessionId)) {
+          sessions.set(transport.sessionId, {
+            transport,
+            lastActive: Date.now(),
+            inFlight: 0,
+          });
+        }
+      } else {
+        // No fue un initialize válido: liberar para no filtrar recursos.
+        await server.close().catch(() => {});
+        await transport.close().catch(() => {});
+      }
+      return res;
+    } finally {
+      initializing -= 1;
     }
-    return res;
   };
 
   return { handle, close };

@@ -443,23 +443,25 @@ de la re-review de H7).
 Hallazgos de la review externa de H8. Estado: **cerrados**.
 
 - **P1-1 DNS rebinding** (`/mcp` y `/ui`): nuevo `bindAllowlists(host,
-  port)` en `config.ts` deriva allowlists de `Host` (IPv6 sin corchetes)
-  y `Origin` (IPv6 entre corchetes) para el bind y las variantes
-  loopback. `/mcp` activa `enableDnsRebindingProtection` del transporte
-  del SDK con esas allowlists; `/ui` agrega un middleware opt-in que
-  rechaza `Host`/`Origin` ajenos con 403. Requests **sin** `Origin`
+  port)` en `config.ts` deriva allowlists de `Host` y `Origin` para el
+  bind y las variantes loopback (**IPv6 entre corchetes en ambos**,
+  como lo envía node http — ver re-review abajo). `/mcp` activa
+  `enableDnsRebindingProtection` del transporte del SDK con esas
+  allowlists; `/ui` agrega un middleware opt-in que rechaza
+  `Host`/`Origin` ajenos con 403. Requests **sin** `Origin`
   (clientes no-browser) pasan; la protección anti-rebinding se apoya en
   `Host`. `amh start` deriva las allowlists del bind resuelto y las pasa
   a ambas superficies.
 - **P1-2 contrato de errores**: los schemas zod de `tools.ts` son
-  permisivos a propósito (`.optional()` + sentinels `?? ""`, sin enums
-  ni campos requeridos): el SDK valida zod **antes** del handler y
-  respondería con su propio formato (`-32602`), rompiendo el contrato
-  `{ error: { code, message } }`. La validación semántica (enums,
-  presencia, formato) vive en `MemoryService`, que la devuelve en el
-  formato del contrato. Los inputs con uniones (`destino`, `capa`,
-  `tareas`, `source`) se castean en el borde MCP y se validan aguas
-  abajo.
+  totalmente permisivos (`z.unknown().optional()`, sin enums ni campos
+  requeridos — ver re-review abajo): el SDK valida zod **antes** del
+  handler y respondería con su propio formato (`-32602`), rompiendo el
+  contrato `{ error: { code, message } }`. La validación de tipos vive
+  en el adaptador (`str`/`strArr`/`int` → `ToolError("validation")`)
+  y la semántica (enums, presencia, formato) en `MemoryService`, que la
+  devuelven en el formato del contrato. Los inputs con uniones
+  (`destino`, `capa`, `tareas`, `source`) se castean en el borde MCP y
+  se validan aguas abajo.
 - **P2 sesiones**: límite `maxSessions` (default 100) → `503 -32002
   "Too many MCP sessions"`; contador `inFlight` para no podar sesiones
   con requests en vuelo; `401` ahora emite `WWW-Authenticate: Bearer`;
@@ -474,6 +476,55 @@ Hallazgos de la review externa de H8. Estado: **cerrados**.
   límite de sesiones, `DELETE`, contrato P1-2, `recoverInterruptedJobs`,
   `doctor` sin init y `npm pack`; `test/install-service.test.ts` (6)
   cubre `systemdQuote`/`buildServiceUnit`.
+
+### H8 — re-review externa: fixes aplicados
+
+Segunda review sobre `9d1d35b`. Estado: **cerrados** (P1-1, P1-2 y los P2
+accionables; el timeout de `run_curator` sigue siendo deuda diferida por
+diseño — requiere semántica de cancelación).
+
+- **P1-1 IPv6 y binds wildcard** (`bindAllowlists`): IPv6 va **entre
+  corchetes tanto en `Host` como en `Origin`** (node http envía
+  `Host: [::1]:puerto`; la versión anterior generaba `::1:puerto` y todo
+  cliente IPv6 legítimo recibía 403). Bind wildcard (`0.0.0.0`/`::`/`*`)
+  → listas vacías = **sin chequeo**: `resolveUiBind` garantiza que un
+  wildcard solo existe con token (sin token fuerza loopback), así que la
+  protección es la auth bearer — enumerar los Hosts LAN de los clientes
+  (IP real, hostname, multi-homing, Docker) es frágil. Esto cierra el
+  acceptance "cliente MCP desde otro host con token" y elimina el
+  `":::8787"` basura que armaba `::`.
+- **P1-2 tipos incorrectos → contrato**: schemas 100 % permisivos
+  (`z.unknown().optional()`; verificado empíricamente que zod v4 los
+  deja pasar todos) + validación de tipos en el adaptador MCP
+  (`str`/`strReq`/`strArr`/`int` lanzan `ToolError("validation")`).
+  `texto: 123`, `keywords: "no-array"`, `get {id: 123}`,
+  `search {limite: "5"}` y `run_curator {batch_size: "1"}` vuelven ahora
+  `{ error: { code: "validation" } }`, nunca el `-32602` del SDK. En
+  `run_curator` los inputs se validan **antes** de `buildCuratorDeps`
+  (un tipo incorrecto debe dar `validation`, no `curator_unavailable`).
+- **P2 race de `maxSessions`**: la reserva de slot es síncrona (counter
+  `initializing` incrementado antes del primer await); dos `initialize`
+  concurrentes ya no superan el límite. Test con `Promise.all`.
+- **P2 poda de sesiones testeable**: `pickPrunableSessions` exportada
+  como función pura (test unitario del caso `inFlight > 0` conserva la
+  sesión) + test seams `sessionIdleMs`/`cleanupIntervalMs` en `McpDeps`
+  para exercitar la poda real (idle 40 ms → reusar sesión da 404).
+- **P2 `token: ""`**: `createMcpHandler` normaliza `""`/espacios →
+  `null` (sin auth), igual que `resolveUiBind` y `createUiApp` —
+  defensa en profundidad en la API pública.
+- **P2 `systemd-analyze`**: test automatizado verifica la unit generada
+  (con paths que llevan espacios y `%` a la vez) contra
+  `systemd-analyze verify` real; solo exige que no se queje de nuestra
+  unit (el exit code puede ser ≠ 0 por unidades del sistema ajenas).
+  **Decisión D14 confirmada**: `install-service` solo **genera** la
+  unit; el CLI imprime los comandos `systemctl` (sin side-effects en
+  containers/CI).
+- **P2 empaquetado end-to-end**: nuevo `test/pack-install.test.ts`
+  (excluido de `test:hermetic` por requerir red): `npm pack` →
+  `npm install` del tarball en proyecto limpio → `amh --version`,
+  `amh doctor`, `amh init` y `amh start` (spawn real + `GET /ui`).
+- **Tests**: `h8-security` 16 → **26**, `install-service` 6 → **7**,
+  `pack-install` nuevo (1). Suite completa: **226 tests**.
 
 ---
 

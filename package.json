@@ -21,7 +21,7 @@
     "prepublishOnly": "npm run build",
     "dev": "tsx src/cli.ts",
     "test": "vitest run",
-    "test:hermetic": "vitest run --exclude 'test/h2.test.ts' --exclude 'test/h3.test.ts' --exclude 'test/h4-model.test.ts'",
+    "test:hermetic": "vitest run --exclude 'test/h2.test.ts' --exclude 'test/h3.test.ts' --exclude 'test/h4-model.test.ts' --exclude 'test/pack-install.test.ts'",
     "test:watch": "vitest",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json"
