@@ -736,21 +736,23 @@ describe("H8 deuda cerrada: run_curator timeout → curator_timeout (no internal
         arguments: { texto: "material lento" },
       });
 
-      // timeout_ms 50: el fetch al provider colgado se aborta y el error
+      // timeout_ms 200: el fetch al provider colgado se aborta y el error
       // debe volver como `curator_timeout` del contrato, no `internal`.
+      // (200 ms y no 50: margen para CI lento — la corrida debe llegar al
+      // fetch colgado antes de que expire el timeout.)
       const err = await callErr(client, "run_curator", {
         tareas: ["destilar"],
-        timeout_ms: 50,
+        timeout_ms: 200,
       });
       expect(err.code).toBe("curator_timeout");
-      expect(err.message).toContain("run_curator excedió 50 ms");
+      expect(err.message).toContain("run_curator excedió 200 ms");
 
       // El job quedó failed con el error de timeout (data consistente).
       const job = await store.pg.query<{ status: string; error: string | null }>(
         "SELECT status, error FROM jobs ORDER BY scheduled_at DESC LIMIT 1",
       );
       expect(job.rows[0].status).toBe("failed");
-      expect(job.rows[0].error).toContain("run_curator excedió 50 ms");
+      expect(job.rows[0].error).toContain("run_curator excedió 200 ms");
     } finally {
       hang.close();
       await setConfig(store.pg, "curator", prevCurator);

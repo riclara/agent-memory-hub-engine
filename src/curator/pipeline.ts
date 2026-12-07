@@ -246,6 +246,11 @@ async function runCuratorInner(
     if (tareas.has("tracks")) await runTracks(deps, resumen, signal);
     throwIfAborted(signal);
     if (tareas.has("profile")) await runProfile(deps, resumen, signal);
+    // Chequeo FINAL antes de marcar done: `runProfile` puede retornar
+    // temprano (early-return por "sin records nuevos") con el timeout ya
+    // disparado; sin este chequeo el job quedaría `done` pese a haber
+    // expirado (P1 de la review del cierre).
+    throwIfAborted(signal);
 
     await root.markJobDone(jobId, resumen);
     return { jobId, resumen };
@@ -758,6 +763,9 @@ async function runEstados(
         resumen.transiciones_estado += 1;
       }
     }
+    // Timeout disparado DURANTE la última transición: la tx debe
+    // revertir, no commitear (P2 de la review del cierre).
+    throwIfAborted(signal);
   });
 }
 
@@ -882,6 +890,9 @@ async function runProfile(
       valid: valido,
     });
     await c.setCuratorState(LAST_PROFILE_KEY, new Date().toISOString());
+    // Timeout disparado durante la escritura: revertir (no commitear el
+    // nuevo profile ni el LAST_PROFILE_KEY) — P2 de la review del cierre.
+    throwIfAborted(signal);
     if (valido) resumen.profile_refrescado = true;
   });
 }

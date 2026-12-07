@@ -308,6 +308,24 @@ program
     "timeout de la corrida en ms (0 = sin timeout; default: config.curator.timeout_ms)",
   )
   .action(async (opts) => {
+    // `--timeout-ms` se valida ANTES de abrir el store: un valor inválido
+    // no debe adquirir el lock ni depender de la config de providers
+    // (review del cierre de la deuda: antes el process.exit(1) dentro del
+    // try saltaba el finally y dejaba hub.lock atrás).
+    const timeoutMs =
+      opts.timeoutMs !== undefined ? Number(opts.timeoutMs) : undefined;
+    if (
+      timeoutMs !== undefined &&
+      (!Number.isInteger(timeoutMs) ||
+        timeoutMs < 0 ||
+        timeoutMs > CURATOR_MAX_TIMEOUT_MS)
+    ) {
+      console.error(
+        `✗ --timeout-ms inválido: ${opts.timeoutMs}. Debe ser entero entre 0 y ${CURATOR_MAX_TIMEOUT_MS} (0 = sin timeout)`,
+      );
+      process.exitCode = 1;
+      return;
+    }
     const store = await openStore(opts.dataDir);
     try {
       const tareas = opts.tareas
@@ -325,19 +343,6 @@ program
       // pedidas van a usar (estados sola no necesita LLM ni Jev).
       const deps = await buildCuratorDeps(store.pg, provider, { tareas });
       // `--timeout-ms` sobreescribe el default de config para esta corrida.
-      const timeoutMs =
-        opts.timeoutMs !== undefined ? Number(opts.timeoutMs) : undefined;
-      if (
-        timeoutMs !== undefined &&
-        (!Number.isInteger(timeoutMs) ||
-          timeoutMs < 0 ||
-          timeoutMs > CURATOR_MAX_TIMEOUT_MS)
-      ) {
-        console.error(
-          `✗ --timeout-ms inválido: ${opts.timeoutMs}. Debe ser entero entre 0 y ${CURATOR_MAX_TIMEOUT_MS} (0 = sin timeout)`,
-        );
-        process.exit(1);
-      }
       const { jobId, resumen } = await runCurator(deps, {
         tareas,
         batchSize: Number(opts.batchSize),

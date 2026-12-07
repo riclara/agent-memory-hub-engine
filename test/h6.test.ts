@@ -11,6 +11,7 @@ import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
 import {
   runCurator,
   buildCuratorDeps,
+  CuratorStore,
   CURATOR_MAX_TIMEOUT_MS,
   type CuratorDeps,
   type CuratorLLMProvider,
@@ -25,6 +26,7 @@ import {
   startScheduler,
 } from "../src/curator/index.js";
 import { ToolError } from "../src/memory/errors.js";
+import type { SqlExecutor } from "../src/memory/repository.js";
 import type { RecordType } from "../src/memory/types.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
 import {
@@ -1293,12 +1295,12 @@ describe("H8 deuda cerrada: timeout cooperativo de run_curator", () => {
   it("timeout antes de escribir: la corrida se aborta de verdad, job failed, cero records y watermark nulo", async () => {
     await service.capture({ texto: "material lento" });
     const slow = new SlowLLM();
-    const err = await runCurator({ ...deps(), llm: slow }, { timeoutMs: 30 })
+    const err = await runCurator({ ...deps(), llm: slow }, { timeoutMs: 300 })
       .then(() => null)
       .catch((e) => e);
     expect(err).toBeInstanceOf(ToolError);
     expect((err as ToolError).code).toBe("curator_timeout");
-    expect((err as ToolError).message).toContain("run_curator excedió 30 ms");
+    expect((err as ToolError).message).toContain("run_curator excedió 300 ms");
 
     // El signal se propagó al provider y este recibió la llamada.
     expect(slow.sawSignal).toBe(true);
@@ -1309,7 +1311,7 @@ describe("H8 deuda cerrada: timeout cooperativo de run_curator", () => {
     expect(await watermarkRow()).toHaveLength(0);
     const job = await lastJob();
     expect(job.status).toBe("failed");
-    expect(job.error).toContain("run_curator excedió 30 ms");
+    expect(job.error).toContain("run_curator excedió 300 ms");
   });
 
   it("timeout con lote parcial: el primer lote commitea, el retry procesa solo lo pendiente", async () => {
@@ -1319,7 +1321,7 @@ describe("H8 deuda cerrada: timeout cooperativo de run_curator", () => {
     slow.hangFrom = 2; // primer lote rápido; el segundo cuelga.
     const err = await runCurator(
       { ...deps(), llm: slow },
-      { batchSize: 1, timeoutMs: 80 },
+      { batchSize: 1, timeoutMs: 400 },
     )
       .then(() => null)
       .catch((e) => e);
@@ -1362,7 +1364,7 @@ describe("H8 deuda cerrada: timeout cooperativo de run_curator", () => {
     };
     const err = await runCurator(
       { ...deps(), llm: customLLM, decision: new HangingDecision() },
-      { timeoutMs: 60 },
+      { timeoutMs: 300 },
     )
       .then(() => null)
       .catch((e) => e);
@@ -1375,25 +1377,25 @@ describe("H8 deuda cerrada: timeout cooperativo de run_curator", () => {
     expect(await watermarkRow()).toHaveLength(0);
     const job = await lastJob();
     expect(job.status).toBe("failed");
-    expect(job.error).toContain("run_curator excedió 60 ms");
+    expect(job.error).toContain("run_curator excedió 300 ms");
   });
 
   it("deps.timeoutMs es el default de la corrida (opts lo sobreescribe)", async () => {
     await service.capture({ texto: "lento por default" });
     const slow = new SlowLLM();
-    const d: CuratorDeps = { ...deps(), llm: slow, timeoutMs: 30 };
+    const d: CuratorDeps = { ...deps(), llm: slow, timeoutMs: 300 };
     // Sin opts.timeoutMs → usa el de deps.
     const err = await runCurator(d).then(() => null).catch((e) => e);
     expect((err as ToolError).code).toBe("curator_timeout");
-    expect((err as ToolError).message).toContain("excedió 30 ms");
+    expect((err as ToolError).message).toContain("excedió 300 ms");
 
     // Con opts.timeoutMs explícito → manda el de opts.
     const slow2 = new SlowLLM();
-    const err2 = await runCurator({ ...deps(), llm: slow2, timeoutMs: 0 }, { timeoutMs: 40 })
+    const err2 = await runCurator({ ...deps(), llm: slow2, timeoutMs: 0 }, { timeoutMs: 400 })
       .then(() => null)
       .catch((e) => e);
     expect((err2 as ToolError).code).toBe("curator_timeout");
-    expect((err2 as ToolError).message).toContain("excedió 40 ms");
+    expect((err2 as ToolError).message).toContain("excedió 400 ms");
   });
 
   it("timeoutMs inválido → validation y no se crea ningún job", async () => {
@@ -1411,14 +1413,77 @@ describe("H8 deuda cerrada: timeout cooperativo de run_curator", () => {
 
   it("timer limpio: una corrida rápida con timeout amplio no deja aborts pendientes", async () => {
     await service.capture({ texto: "rápido" });
-    const { jobId } = await runCurator(deps(), { timeoutMs: 50 });
+    const { jobId } = await runCurator(deps(), { timeoutMs: 200 });
     // Esperar más del doble del timeout: el timer fue limpiado
     // (clearTimeout + unref); no hay abort pendiente ni errores.
-    await new Promise((r) => setTimeout(r, 130));
+    await new Promise((r) => setTimeout(r, 450));
     const res = await store.pg.query<{ status: string }>(
       "SELECT status FROM jobs WHERE id = $1",
       [jobId],
     );
     expect(res.rows[0].status).toBe("done");
+  });
+
+  // P1 de la review del cierre: `runProfile` tiene un early-return
+  // ("sin records nuevos") que saltea TODOS los chequeos internos. Si el
+  // timeout dispara durante `countRecordsSince`, la corrida debe quedar
+  // failed — no puede terminar `done` pese a haber expirado.
+  it("profile con early-return y query lenta: el timeout también gana (job failed, nunca done)", async () => {
+    // last_profile_at presente → runProfile pasa por countRecordsSince y
+    // hace early-return (no hay records nuevos en una DB recién inicializada).
+    const cur = new CuratorStore(store.pg as unknown as SqlExecutor);
+    const seeded = new Date().toISOString();
+    await cur.setCuratorState("last_profile_at", seeded);
+
+    // Proxy de PGlite que retrasa SOLO la query de countRecordsSince
+    // (mismo patrón que usó la review para reproducir el bug).
+    const slowPg = new Proxy(store.pg, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver);
+        if (prop === "query" && typeof value === "function") {
+          return async (sql: string, params?: unknown[]) => {
+            if (
+              sql.includes("FROM records") &&
+              sql.includes("created_at >")
+            ) {
+              await new Promise((r) => setTimeout(r, 400));
+            }
+            return (value as (...a: unknown[]) => Promise<unknown>).call(
+              target,
+              sql,
+              params,
+            );
+          };
+        }
+        return typeof value === "function"
+          ? (value as (...a: unknown[]) => unknown).bind(target)
+          : value;
+      },
+    });
+
+    const err = await runCurator(
+      { ...deps(), pg: slowPg as unknown as typeof store.pg },
+      { tareas: ["profile"], timeoutMs: 100 },
+    )
+      .then(() => null)
+      .catch((e) => e);
+    expect((err as ToolError).code).toBe("curator_timeout");
+
+    // El job quedó failed (NO done) y el early-return no escribió nada.
+    const jobs = await store.pg.query<{ status: string; n: number }>(
+      "SELECT status, count(*)::int AS n FROM jobs GROUP BY status",
+    );
+    const byStatus = new Map(jobs.rows.map((r) => [r.status, Number(r.n)]));
+    expect(byStatus.get("failed")).toBe(1);
+    expect(byStatus.get("done")).toBeUndefined();
+
+    // Sin profile_refrescado ni historial: el early-return no escribió.
+    const hist = await store.pg.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM profile_history",
+    );
+    expect(Number(hist.rows[0].n)).toBe(0);
+    // last_profile_at intacto (no se pisó con un timestamp nuevo).
+    const wm = await cur.getCuratorState<string>("last_profile_at");
+    expect(wm).toBe(seeded);
   });
 });

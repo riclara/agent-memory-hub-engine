@@ -634,6 +634,40 @@ aborto **cooperativo** (no `Promise.race`, que dejaría la corrida viva):
 - **Verificación**: suite completa **237/237**, hermética **218/218**,
   typecheck/lint/build limpios.
 
+### H8 — review del cierre de la deuda: fixes finales
+
+Review externa del commit del timeout. Veredicto: el cierre estaba bien
+encaminado pero incompleto. Estado: **cerrados**.
+
+- **P1 `runProfile` podía terminar `done` tras el timeout**: el
+  early-return de `runProfile` ("sin records nuevos") saltea todos los
+  chequeos internos, y `runCuratorInner` no chequeaba el signal entre
+  `runProfile` y `markJobDone` → con la query lenta, la corrida tardaba
+  más que el timeout y el job quedaba `done`. Fix: `throwIfAborted`
+  final antes de `markJobDone`. Test de regresión con proxy de PGlite que
+  retrasa `countRecordsSince` (verificado: falla sin el fix).
+- **P2 tx de `runEstados`/`runProfile` podían commitear tras el abort**:
+  faltaba `throwIfAborted` al final de sus tx (si el timeout disparaba
+  durante la última transición/escritura, la tx commiteaba y después el
+  job quedaba `failed` — dato consistente pero aplicado tras el timeout).
+  Fix: chequeo final dentro de ambas tx (mismo patrón que `runTracks`/
+  `runBatchLoop`, que ya lo tenían).
+- **P2 CLI `--timeout-ms` inválido dejaba `hub.lock`**: el
+  `process.exit(1)` vivía dentro del try/finally (el finally nunca
+  corría) y la validación ocurría después de `openStore`/
+  `buildCuratorDeps` (con providers mal configurados podía salir
+  `curator_unavailable` en vez del error de validación). Fix: validar
+  **antes** de `openStore` y usar `process.exitCode = 1; return` (nada
+  que cerrar). Test nuevo `test/cli-curate.test.ts`: exit 1, mensaje y
+  data dir sin `hub.lock` (no numérico, negativo, no entero, fuera de
+  rango).
+- **P2 tests con timers frágiles**: los timeouts de 30–80 ms contra
+  PGlite real podían expirar antes de llegar al provider lento en CI de
+  2 cores. Subidos a 200–400 ms (h6 y el end-to-end de h8-security);
+  los proveedores siguen bloqueados hasta el abort.
+- **Tests**: +1 h6 (P1 profile), +2 cli-curate (nuevo archivo).
+  Suite completa: **240 tests**.
+
 ---
 
 ## Review H1–H3 — fixes aplicados antes de H4
