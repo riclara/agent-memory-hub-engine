@@ -1027,6 +1027,40 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
     // La key tampoco se re-renderiza en la página de error.
     expect(html).not.toContain("K1");
   });
+
+  it("P2-5: el draft sobrevive si 'Ver modelos' falla", async () => {
+    // 1) models OK con K1 → draft d1.
+    const okFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ data: [{ id: "m1" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", okFetch);
+    const first = await post("/ui/config/curator/models", {
+      url: URL_X,
+      model: "",
+      timeout_ms: "0",
+      api_key: "K1",
+    });
+    const d1 = DRAFT_RE.exec(await first.text())?.[1];
+    expect(d1).toBeTruthy();
+
+    // 2) 'Ver modelos' con fetch que falla 500 → 400 y el hidden draft
+    //    debe seguir siendo d1 (regresión de F1: los 2 caminos de error
+    //    de /ui/config/curator/models deben propagar el draft).
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("boom", { status: 500 })),
+    );
+    const res = await post("/ui/config/curator/models", {
+      url: URL_X,
+      draft: d1 ?? "",
+    });
+    expect(res.status).toBe(400);
+    const hidden = DRAFT_RE.exec(await res.text())?.[1];
+    expect(hidden).toBe(d1);
+  });
 });
 
 describe("H9-fix: key/URL + guard SSRF (P1-2)", () => {
