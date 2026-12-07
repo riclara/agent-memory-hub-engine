@@ -183,6 +183,16 @@ export function startScheduler(opts: ScheduleOptions): Scheduler {
   let staticApplied = false;
   let lastRunMinute = "";
   let running: Promise<void> | null = null;
+  // P2-3: con config inválida el refresh corre cada `checkIntervalMs`
+  // (30 s) y logueaba el mismo error una y otra vez. Log-once por
+  // mensaje; se resetea cuando la config vuelve a ser válida.
+  let lastLogged: string | null = null;
+  const logOnce = (err: unknown): void => {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg === lastLogged) return;
+    lastLogged = msg;
+    log(err);
+  };
 
   /** Aplica una config; lanza si el cron es inválido. */
   const apply = (cfg: ScheduleConfig): void => {
@@ -206,12 +216,15 @@ export function startScheduler(opts: ScheduleOptions): Scheduler {
     if (!opts.getSchedule) return;
     try {
       apply(await opts.getSchedule());
+      // Config válida otra vez: el "once" se resetea para que un error
+      // nuevo (aunque repita el mensaje viejo) se loguee de nuevo.
+      lastLogged = null;
     } catch (err) {
       // Config inválida o DB caída: se desactiva hasta que vuelva a ser
       // válida (nunca se corre con un cron que no se pudo parsear).
       enabled = false;
       expr = null;
-      log(err);
+      logOnce(err);
     }
   };
 

@@ -554,6 +554,36 @@ describe("H6: schedule (cron mínimo)", () => {
     expect(runs).toBe(0);
     scheduler.stop();
   });
+
+  it("P2-3: cron inválido loguea una sola vez, no cada tick", async () => {
+    const errors: string[] = [];
+    let schedule: { cron: string; enabled: boolean } = {
+      cron: "a b c", // inválida
+      enabled: true,
+    };
+    const scheduler = startScheduler({
+      getSchedule: async () => schedule,
+      now: () => new Date(2026, 0, 5, 3, 0, 30),
+      run: async () => {},
+      onError: (err) => errors.push(String(err)),
+    });
+    // 3 ticks con la misma config inválida → 1 log (antes: 3).
+    await scheduler.tick();
+    await scheduler.tick();
+    await scheduler.tick();
+    expect(errors).toHaveLength(1);
+
+    // Vuelve a config válida → el "once" se resetea.
+    schedule = { cron: "0 3 * * *", enabled: true };
+    await scheduler.tick();
+    expect(errors).toHaveLength(1);
+
+    // Se rompe de nuevo (mismo mensaje) → loguea otra vez.
+    schedule = { cron: "a b c", enabled: true };
+    await scheduler.tick();
+    expect(errors).toHaveLength(2);
+    scheduler.stop();
+  });
 });
 
 // =====================================================================
