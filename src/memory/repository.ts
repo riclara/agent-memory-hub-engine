@@ -499,7 +499,8 @@ export class PgMemoryRepository implements MemoryRepository {
        )
        SELECT f.id, f.score, rec.text, rec.keywords, rec.type, rec.state
        FROM fused f JOIN records rec ON rec.id = f.id
-       ORDER BY f.score DESC
+       -- P2-7: desempate determinista en empates RRF (mismo score).
+       ORDER BY f.score DESC, rec.updated_at DESC, rec.id
        LIMIT $3`,
       [vecToSql(params.embedding), buildFtsTsquery(params.query), params.limite],
     );
@@ -540,7 +541,8 @@ export class PgMemoryRepository implements MemoryRepository {
        )
        SELECT f.id, f.score, raw.text
        FROM fused f JOIN raw_entries raw ON raw.id = f.id
-       ORDER BY f.score DESC
+       -- P2-7: desempate determinista en empates RRF (mismo score).
+       ORDER BY f.score DESC, raw.created_at DESC, raw.id
        LIMIT $3`,
       [vecToSql(params.embedding), buildFtsTsquery(params.query), params.limite],
     );

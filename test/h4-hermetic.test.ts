@@ -372,3 +372,73 @@ describe("H4: read y list_tracks", () => {
     });
   });
 });
+// =====================================================================
+// Regresiones del QA adversarial dic 2026 (Paso 3d).
+// =====================================================================
+
+describe("H4 fix QA dic2026: P2-9 stopword-only y P2-7 desempate", () => {
+  async function insertRecordWith(
+    text: string,
+    embedding: Float32Array,
+    updatedAt: string,
+  ): Promise<string> {
+    const id = crypto.randomUUID();
+    await store.pg.query(
+      `INSERT INTO records (id, type, state, text, keywords, embedding, created_by, updated_at)
+       VALUES ($1, 'fact', 'learning', $2, '{}', $3::vector, 'test', $4)`,
+      [id, text, vecToSql(embedding), updatedAt],
+    );
+    await store.pg.query(
+      `INSERT INTO index_meta (id, model_id, dim) VALUES (1, 'fake-model', 384)
+       ON CONFLICT (id) DO NOTHING`,
+    );
+    return id;
+  }
+
+  it("P2-9: query stopword-only devuelve [] (no degrada a vector-only)", async () => {
+    // Un record cuyo texto ES la stopword: con el provider fake la rama
+    // vector lo matchea exacto → antes del fix la query "que" devolvía
+    // basura vector-only. Debe devolver [].
+    await insertRecord("que");
+    const res = await service.search({ query: "que" });
+    expect(res.hits).toEqual([]);
+  });
+
+  it("P2-9: 'no' (no es stopword) sigue devolviendo", async () => {
+    await insertRecord("no me gusta");
+    const res = await service.search({ query: "no" });
+    expect(res.hits.length).toBeGreaterThan(0);
+  });
+
+  it("P2-7: empate RRF → orden determinista (updated_at DESC, id)", async () => {
+    // Empate con ranks cruzados:
+    //  - A: embedding == query (vec r=1) pero 'alpha' con baja frecuencia
+    //    en texto largo (ts_rank bajo → kw r=2)
+    //  - B: 'alpha' con mayor frecuencia (ts_rank alto → kw r=1) pero
+    //    embedding más lejos (vec r=2)
+    // Scores RRF idénticos (1/61 + 1/62) → el ORDER BY necesita desempate.
+    const [vecAlpha] = await provider.embed(["alpha"]);
+    const [vecMix] = await provider.embed(["alpha beta"]);
+    const idA = await insertRecordWith(
+      "alpha beta gamma",
+      vecAlpha,
+      "2026-01-01T00:00:00Z",
+    );
+    const idB = await insertRecordWith(
+      "alpha alpha",
+      vecMix,
+      "2026-06-01T00:00:00Z",
+    );
+
+    const orders: string[][] = [];
+    for (let i = 0; i < 10; i++) {
+      const res = await service.search({ query: "alpha", limite: 10 });
+      expect(res.hits).toHaveLength(2);
+      expect(res.hits[0].score).toBe(res.hits[1].score); // empate real
+      orders.push(res.hits.map((h) => h.id));
+    }
+    for (const o of orders) expect(o).toEqual(orders[0]);
+    // Desempate documentado: updated_at DESC (B es más nuevo que A).
+    expect(orders[0]).toEqual([idB, idA]);
+  });
+});

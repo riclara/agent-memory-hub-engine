@@ -2,7 +2,10 @@ import type { EmbeddingProvider } from "../embeddings/provider.js";
 import { ToolError } from "./errors.js";
 import { reportFeedback, type FeedbackInput, type FeedbackResult } from "./feedback.js";
 import { guard } from "./guard.js";
-import type { MemoryRepository } from "./repository.js";
+import {
+  buildFtsTsquery,
+  type MemoryRepository,
+} from "./repository.js";
 import {
   reviewQueue,
   resolveReview,
@@ -338,6 +341,13 @@ export class MemoryService {
       }
 
       await this.assertEmbedding();
+      // P2-9: consulta sin tokens de contenido (solo stopwords, p. ej.
+      // "que") → resultado vacío. Sin esto, la rama vectorial sola
+      // devuelve "basura" (textos semánticamente cercanos a una query
+      // que no dice nada) con score plausible.
+      if (buildFtsTsquery(input.query) === "") {
+        return { hits: [] };
+      }
       const [vec] = await this.provider.embed([input.query]);
       const params = {
         query: input.query,
