@@ -468,6 +468,7 @@ export class SettingsService {
       provider: text(input.provider) || (cfg.provider ?? "jev").trim(),
       model: text(input.model) || cfg.model,
       apiKey,
+      allowedHosts: await this.probeAllowedHosts(),
     });
   }
 

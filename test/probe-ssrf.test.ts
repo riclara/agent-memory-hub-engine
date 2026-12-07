@@ -9,6 +9,7 @@ import {
   assertProbeUrl,
   readCapped,
   probeCurator,
+  probeDecision,
 } from "../src/settings/probe.js";
 
 afterEach(() => {
@@ -124,6 +125,70 @@ describe("probeCurator no sigue redirects (P1-2)", () => {
     });
     expect(r.ok).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("probeDecision pasa por el guard (B2)", () => {
+  it("metadata → ok:false y fetch no llamado", async () => {
+    const fetchMock = vi.fn(async () => new Response("ok"));
+    vi.stubGlobal("fetch", fetchMock);
+    const r = await probeDecision({
+      url: "http://169.254.169.254/v1/systemone",
+      provider: "jev",
+      apiKey: "K",
+    });
+    expect(r.ok).toBe(false);
+    expect(r.detail).toContain("destino");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("privado sin allowlist → ok:false y fetch no llamado", async () => {
+    const fetchMock = vi.fn(async () => new Response("ok"));
+    vi.stubGlobal("fetch", fetchMock);
+    const r = await probeDecision({
+      url: "http://10.0.0.5/v1/systemone",
+      provider: "jev",
+      apiKey: "K",
+    });
+    expect(r.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("privado con allowlist → fetch sí llamado", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          answers: { duplicate: { type: "noul", noul: 0.9 } },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const r = await probeDecision({
+      url: "http://10.0.0.5/v1/systemone",
+      provider: "jev",
+      apiKey: "K",
+      allowedHosts: ["10.0.0.5"],
+    });
+    expect(r.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("302 a metadata → ok:false y un solo fetch", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response("", {
+        status: 302,
+        headers: { location: "http://169.254.169.254/latest/meta-data" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const r = await probeDecision({
+      url: "http://127.0.0.1:9/v1/systemone",
+      provider: "jev",
+      apiKey: "K",
+    });
+    expect(r.ok).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 

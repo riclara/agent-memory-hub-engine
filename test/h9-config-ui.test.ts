@@ -1136,4 +1136,18 @@ describe("H9-fix: key/URL + guard SSRF (P1-2)", () => {
     expect(await allowed.text()).toContain("LLM OK");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it("B2: decision/test a URL privada se rechaza sin fetch", async () => {
+    await setConfig(store.pg, "decision", {
+      provider: "jev",
+      url: "http://10.0.0.5/v1/systemone",
+      model: "jev-latest",
+      thresholds: { high: 0.9, low: 0.5 },
+    });
+    const fetchMock = vi.fn(async () => new Response("ok"));
+    vi.stubGlobal("fetch", fetchMock);
+    const res = await post("/ui/config/decision/test", {});
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await res.text()).toContain("destino");
+  });
 });

@@ -11,8 +11,14 @@
 import {
   chatCompletionsUrl,
   createDecisionProvider,
+  systemOneUrl,
 } from "../curator/providers.js";
+import { readCapped } from "../http/read-capped.js";
 import { lookup } from "node:dns/promises";
+
+// Re-export para consumidores existentes (tests): el helper vive en un
+// módulo neutro para que `curator/providers.ts` lo use sin ciclo.
+export { readCapped };
 
 export interface ProbeResult {
   target: "curator" | "decision";
@@ -30,27 +36,6 @@ const DETAIL_MAX = 300;
 // Sin esto, una URL arbitraria permitía exfiltrar la key guardada (Bearer)
 // y escancar rangos internos (metadata 169.254.169.254, CGNAT, link-local).
 // ---------------------------------------------------------------------------
-
-/** Lee a lo sumo `max` bytes del body y cancela el stream (no `res.text()`). */
-export async function readCapped(
-  res: Response,
-  max = 8192,
-): Promise<string> {
-  if (!res.body) return "";
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let out = "";
-  try {
-    while (out.length < max) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      out += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-  }
-  return out.slice(0, max);
-}
 
 function isIPv4(host: string): boolean {
   return /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
@@ -361,6 +346,8 @@ export interface DecisionProbeConfig {
   provider: string;
   model?: string;
   apiKey?: string;
+  /** Hosts permitidos para privados (P1-2/B2); metadata nunca se permite. */
+  allowedHosts?: string[];
 }
 
 /**
@@ -368,22 +355,51 @@ export interface DecisionProbeConfig {
  * (`createDecisionProvider`: TypeSafe para `jev`/`typesafe`, legacy para
  * otros ids) con una pregunta trivial. Así verifica contrato real,
  * modelo y auth.
+ *
+ * P1-2/B2: el destino pasa por `assertProbeUrl` ANTES de construir el
+ * provider (si no, el `postJson` de `curator/providers.ts` sería SSRF
+ * pleno: URL arbitraria + key + body de respuesta a la flash). El request
+ * del probe tampoco sigue redirects y captea el body.
  */
 export async function probeDecision(
   cfg: DecisionProbeConfig,
 ): Promise<ProbeResult> {
   const started = Date.now();
+  // El endpoint real que va a tocar el provider: TypeSafe normaliza con
+  // `systemOneUrl`; el legacy usa la URL tal cual.
+  const provider = cfg.provider.trim().toLowerCase();
+  const endpoint =
+    provider === "jev" || provider === "typesafe" || provider === "systemone"
+      ? systemOneUrl(cfg.url)
+      : cfg.url;
+  try {
+    await assertProbeUrl(endpoint, cfg.allowedHosts ?? []);
+  } catch (err) {
+    return {
+      target: "decision",
+      ok: false,
+      latency_ms: 0,
+      detail: `Destino rechazado: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
   try {
     const d = await createDecisionProvider({
       provider: cfg.provider,
       url: cfg.url,
       model: cfg.model,
       apiKey: cfg.apiKey,
-    }).decide({
-      kind: "duplicate",
-      a: "El cielo es azul.",
-      b: "El cielo es azul.",
-    });
+    }).decide(
+      {
+        kind: "duplicate",
+        a: "El cielo es azul.",
+        b: "El cielo es azul.",
+      },
+      {
+        redirect: "manual",
+        maxBytes: 8192,
+        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      },
+    );
     return {
       target: "decision",
       ok: true,

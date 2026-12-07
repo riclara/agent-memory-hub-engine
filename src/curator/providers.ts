@@ -4,6 +4,7 @@
 // `types.ts` (regla anti-dependencia: si Jev no convence, se
 // reemplaza sin tocar el resto). Los tests usan mocks (sin red).
 import { ToolError } from "../memory/errors.js";
+import { readCapped } from "../http/read-capped.js";
 import type {
   CuratorLLMProvider,
   Decision,
@@ -40,9 +41,10 @@ async function postJson(
   url: string,
   body: unknown,
   what: string,
-  outerSignal?: AbortSignal,
+  opts?: ProviderCallOptions,
   apiKey?: string,
 ): Promise<unknown> {
+  const outerSignal = opts?.signal;
   const httpTimeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
   const signal = outerSignal
     ? AbortSignal.any([outerSignal, httpTimeout])
@@ -53,12 +55,24 @@ async function postJson(
       headers: { "content-type": "application/json", ...authHeaders(apiKey) },
       body: JSON.stringify(body),
       signal,
+      redirect: opts?.redirect ?? "follow",
     });
+    // Solo probes (P1-2/B2): un 3xx con `redirect: "manual"` es un intento
+    // de exfiltración vía redirect (p. ej. 302 → metadata). No se sigue.
+    if (opts?.redirect === "manual" && res.status >= 300 && res.status < 400) {
+      throw new ToolError(
+        "curator_unavailable",
+        `${what}: HTTP ${res.status} no seguido (redirect rechazado)`,
+      );
+    }
     if (!res.ok) {
       throw new ToolError(
         "curator_unavailable",
         `${what}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`,
       );
+    }
+    if (opts?.maxBytes !== undefined) {
+      return JSON.parse(await readCapped(res, opts.maxBytes));
     }
     return await res.json();
   } catch (err) {
@@ -196,7 +210,7 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
         temperature: 0.2,
       },
       "curador LLM",
-      opts?.signal,
+      opts,
       this.apiKey,
     );
     return chatContent(res);
@@ -410,7 +424,7 @@ export class TypeSafeDecisionProvider implements DecisionProvider {
       this.url,
       this.buildRequest(question),
       "decisión (TypeSafe/SystemOne)",
-      opts?.signal,
+      opts,
       this.apiKey,
     )) as { answers?: Record<string, TypeSafeAnswer> };
     const answers = res.answers;
@@ -526,7 +540,7 @@ export class HttpDecisionProvider implements DecisionProvider {
       this.url,
       { question },
       "decisión (Jev)",
-      opts?.signal,
+      opts,
       this.apiKey,
     );
     const d = res as Record<string, unknown>;

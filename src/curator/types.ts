@@ -41,9 +41,16 @@ export interface DecisionProvider {
   ): Promise<Decision>;
 }
 
-/** Opciones de llamada a un provider (aborto cooperativo). */
+/** Opciones de llamada a un provider (aborto cooperativo + probes). */
 export interface ProviderCallOptions {
   signal?: AbortSignal;
+  /**
+   * Solo probes: no seguir redirects (3xx → error). Default "follow"
+   * (el comportamiento de la curaduría no cambia).
+   */
+  redirect?: "follow" | "manual" | "error";
+  /** Solo probes: cap de lectura del body en bytes. Default sin cap. */
+  maxBytes?: number;
 }
 
 // --- CuratorLLMProvider (generativo) ---
