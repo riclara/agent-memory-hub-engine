@@ -75,6 +75,25 @@ describe("assertProbeUrl (P1-2)", () => {
     await expect(assertProbeUrl("file:///etc/passwd")).rejects.toThrow();
   });
 
+  it("R4: la allowlist matchea IPv4 mapeada (dotted y hex normalizado)", async () => {
+    // El parser de URLs normaliza ::ffff:10.0.0.5 → ::ffff:a00:5.
+    await expect(assertProbeUrl("http://[::ffff:10.0.0.5]")).rejects.toThrow(
+      /privado/,
+    );
+    // Allowlist con la v4 dotted → debe aceptar.
+    await expect(
+      assertProbeUrl("http://[::ffff:10.0.0.5]", ["10.0.0.5"]),
+    ).resolves.toBeUndefined();
+    // Allowlist con la forma hex normalizada → debe aceptar.
+    await expect(
+      assertProbeUrl("http://[::ffff:10.0.0.5]", ["::ffff:a00:5"]),
+    ).resolves.toBeUndefined();
+    // Metadata mapeada sigue bloqueada CON o sin allowlist.
+    await expect(
+      assertProbeUrl("http://[::ffff:169.254.169.254]", ["169.254.169.254"]),
+    ).rejects.toThrow();
+  });
+
   it("IPv6 ULA fc00::/7 y site-local fec0::/10 cuentan como privados (residual review)", async () => {
     // Sin allowlist → rechazados (como los privados IPv4).
     await expect(assertProbeUrl("http://[fc00::1]")).rejects.toThrow(/privado/);

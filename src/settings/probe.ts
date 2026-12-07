@@ -94,6 +94,24 @@ function isPrivateIPv4(host: string): boolean {
 }
 
 /**
+ * IPv6 IPv4-mapeada → la v4 subyacente en forma dotted, o null si no lo es.
+ * Acepta las dos formas que produce el parser (`::ffff:169.254.169.254`
+ * y la normalizada `::ffff:a9fe:a9fe`). R4: la allowlist debe poder
+ * matchear la v4 subyacente (el operador escribe "10.0.0.5", no
+ * "::ffff:a00:5").
+ */
+function mappedIPv4Dotted(ip: string): string | null {
+  const m = /^::ffff:(?:(\d{1,3}(?:\.\d{1,3}){3})|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(
+    ip,
+  );
+  if (!m) return null;
+  if (m[1]) return m[1];
+  const hi = parseInt(m[2]!, 16);
+  const lo = parseInt(m[3]!, 16);
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
+/**
  * Valida el destino de un probe ANTES del fetch. Lanza si el destino no es
  * http(s), es metadata/link-local/CGNAT (SIEMPRE bloqueado, la allowlist no
  * lo habilita), o es privado sin estar en `allowedHosts` (p. ej. un LLM
@@ -128,27 +146,20 @@ export async function assertProbeUrl(
   );
   // La allowlist SOLO habilita rangos privados; los bloqueados (metadata,
   // link-local, CGNAT) ganan siempre, incluso si el operador los lista.
-  const hostAllowed = allowed.has(host) || allowed.has(hostNoPort);
+  // R4: una IPv4-mapeada también matchea por su forma dotted
+  // (`[::ffff:10.0.0.5]` con allowlist ["10.0.0.5"]).
+  const mappedHost = mappedIPv4Dotted(host);
+  const hostAllowed =
+    allowed.has(host) ||
+    allowed.has(hostNoPort) ||
+    (mappedHost !== null && allowed.has(mappedHost));
 
   const checkIp = (ip: string, puedePrivado: boolean): void => {
     if (ip.includes(":")) {
-      // IPv6: IPv4-mapeada → validar la v4 subyacente. El parser de URLs
-      // normaliza `::ffff:169.254.169.254` a `::ffff:a9fe:a9fe`, así que
-      // se aceptan las dos formas (dotted y hex en los 2 últimos grupos).
-      const mapped = /^::ffff:(?:(\d{1,3}(?:\.\d{1,3}){3})|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(
-        ip,
-      );
-      if (mapped) {
-        if (mapped[1]) {
-          checkIp(mapped[1], puedePrivado);
-        } else {
-          const hi = parseInt(mapped[2]!, 16);
-          const lo = parseInt(mapped[3]!, 16);
-          checkIp(
-            `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`,
-            puedePrivado,
-          );
-        }
+      // IPv6: IPv4-mapeada → validar la v4 subyacente.
+      const v4 = mappedIPv4Dotted(ip);
+      if (v4) {
+        checkIp(v4, puedePrivado);
         return;
       }
       if (ip === "::1") return; // loopback
@@ -201,7 +212,9 @@ export async function assertProbeUrl(
     throw new Error(`no se pudo resolver el destino de probe: ${host}`);
   }
   for (const a of addresses) {
-    checkIp(a.address, hostAllowed);
+    // R4: una IP resuelta IPv4-mapeada también matchea por su forma dotted.
+    const v4 = mappedIPv4Dotted(a.address);
+    checkIp(a.address, hostAllowed || (v4 !== null && allowed.has(v4)));
   }
 }
 
