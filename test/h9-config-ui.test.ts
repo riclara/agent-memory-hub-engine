@@ -1061,6 +1061,48 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
     const hidden = DRAFT_RE.exec(await res.text())?.[1];
     expect(hidden).toBe(d1);
   });
+
+  it("R5: el draft sobrevive al catch de validación de 'Ver modelos'", async () => {
+    // Regresión del CAMINO catch (ToolError de validación) del handler
+    // /ui/config/curator/models: la política P1-2 (URL ajena a la guardada
+    // sin key tipeada) lanza ANTES de listar; el 400 debe llevar el hidden
+    // draft. (El test F1 cubre el camino `!lookup.result.ok`.)
+    await setConfig(store.pg, "curator", {
+      url: URL_X,
+      model: "m",
+      timeout_ms: 0,
+      api_key: "saved",
+    });
+    const okFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ data: [{ id: "m1" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", okFetch);
+    const first = await post("/ui/config/curator/models", {
+      url: URL_X,
+      model: "",
+      timeout_ms: "0",
+      api_key: "K1",
+    });
+    const d1 = DRAFT_RE.exec(await first.text())?.[1];
+    expect(d1).toBeTruthy();
+
+    // URL ajena a la guardada y sin key tipeada → validation antes de fetch.
+    const fetchMock = vi.fn(async () => new Response("boom"));
+    vi.stubGlobal("fetch", fetchMock);
+    const res = await post("/ui/config/curator/models", {
+      url: "http://evil.local",
+      draft: d1 ?? "",
+    });
+    expect(res.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const html = await res.text();
+    expect(html).toContain("API key explícitamente");
+    const hidden = DRAFT_RE.exec(html)?.[1];
+    expect(hidden).toBe(d1);
+  });
 });
 
 describe("H9-fix: Cache-Control no-store (P2-4)", () => {
