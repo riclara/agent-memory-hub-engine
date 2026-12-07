@@ -745,6 +745,39 @@ Hallazgos de la review externa (A1–A6, M1–M11). Estado:
 
 ---
 
+## H9. Configuración de modelos y schedule desde la UI
+**Docs**: `ui-spec.md` §Configuración, `schema.md` §2, `curator.md`,
+`diseno.md` D11 (excepción de escritura).
+**Entregable**: `/ui/config` con formularios POST (sin JS) para los
+modelos del curador (LLM OpenAI-compatible: url/model/api_key/timeout;
+decision provider: provider/url/api_key/thresholds) y para el horario
+(`cron` + `enabled`); validación por clave con los mismos validadores de
+`validateConfig`; API key nunca re-renderizada; scheduler con fuente
+dinámica que re-lee la config en cada tick (30 s) sin reiniciar.
+**Aceptación**:
+- [x] `/ui/config` renderiza la config actual y guarda LLM, decision
+      provider y schedule con redirect 303 + flash
+- [x] Errores de validación devuelven 400 con el detalle y no persisten
+      (timeout fuera de rango, URL no http(s), umbrales invertidos,
+      cron inválido)
+- [x] `api_key` se envía como `Authorization: Bearer` (providers) y
+      nunca se muestra; vacío conserva, `clear_api_key` borra
+- [x] Activar/desactivar/cambiar el cron aplica en el próximo tick sin
+      reiniciar (`startScheduler({ getSchedule })`)
+- [x] CSRF: POST same-origin; `SameSite=Strict` + allowlist de `Origin`
+- [x] Probar conexión de providers (request real, sin persistir) y
+      normalización de URLs (base → `/v1/chat/completions`,
+      `/v1/systemone`)
+- [x] Adaptador real de TypeSafe System One para `provider=jev|typesafe`
+      (`noul`/`choice`, `model` configurable) + legacy `{question}`
+      para otros providers
+- [x] Descubrimiento de modelos (`GET /v1/models`) con dropdown para el
+      LLM, usando URL/key del formulario sin persistir (draft server-side
+      para conservar la key al guardar); Jev mantiene `model` como texto
+- [x] Tests herméticos (`test/h9-config-ui.test.ts`, 44)
+
+---
+
 ## Estado
 
 | Hito | Estado |
@@ -757,3 +790,4 @@ Hallazgos de la review externa (A1–A6, M1–M11). Estado:
 | H6 Curador | [x] |
 | H7 UI MD | [x] |
 | H8 MCP HTTP + empaquetado | [x] |
+| H9 Config de modelos + schedule en /ui/config | [x] |

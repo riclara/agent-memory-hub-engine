@@ -5,10 +5,7 @@ import type { PGlite } from "@electric-sql/pglite";
 import { getConfig } from "../config.js";
 import type { EmbeddingProvider } from "../embeddings/provider.js";
 import { ToolError } from "../memory/errors.js";
-import {
-  HttpDecisionProvider,
-  OpenAICompatibleLLM,
-} from "./providers.js";
+import { createDecisionProvider, OpenAICompatibleLLM } from "./providers.js";
 import { runCurator, type CuratorDeps } from "./pipeline.js";
 import { CURATOR_MAX_TIMEOUT_MS } from "./types.js";
 import type {
@@ -22,11 +19,17 @@ interface CuratorConfig {
   model: string;
   /** Timeout de corrida (ms; 0/ausente = sin timeout). */
   timeout_ms?: number;
+  /** Opcional: se envía como Authorization: Bearer al LLM. */
+  api_key?: string;
 }
 
 interface DecisionConfig {
   provider: string;
   url: string;
+  /** Modelo TypeSafe (default jev-latest); ignorado por el legacy. */
+  model?: string;
+  /** Opcional: se envía como Authorization: Bearer al provider. */
+  api_key?: string;
   thresholds: { high: number; low: number };
 }
 
@@ -67,7 +70,11 @@ export async function buildCuratorDeps(
         "config.curator.url no configurada (el curador LLM es obligatorio para destilar/tracks/profile)",
       );
     }
-    llm = new OpenAICompatibleLLM(curator.url, curator.model);
+    llm = new OpenAICompatibleLLM(
+      curator.url,
+      curator.model,
+      curator.api_key,
+    );
   }
 
   let decisionProvider: DecisionProvider | undefined;
@@ -78,7 +85,12 @@ export async function buildCuratorDeps(
         "config.decision.url no configurada (el provider de decisiones es obligatorio para el dictamen)",
       );
     }
-    decisionProvider = new HttpDecisionProvider(decision.url, decision.provider);
+    decisionProvider = createDecisionProvider({
+      provider: decision.provider,
+      url: decision.url,
+      model: decision.model,
+      apiKey: decision.api_key,
+    });
   }
 
   // Timeout de corrida: el default viene de `config.curator.timeout_ms`

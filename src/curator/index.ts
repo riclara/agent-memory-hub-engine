@@ -14,7 +14,15 @@ export {
   CURATOR_MAX_TIMEOUT_MS,
   type ProviderCallOptions,
 } from "./types.js";
-export { HttpDecisionProvider, OpenAICompatibleLLM } from "./providers.js";
+export {
+  HttpDecisionProvider,
+  OpenAICompatibleLLM,
+  TypeSafeDecisionProvider,
+  createDecisionProvider,
+  chatCompletionsUrl,
+  systemOneUrl,
+  RECORD_TYPES,
+} from "./providers.js";
 export {
   runCurator,
   type CuratorDeps,
@@ -27,10 +35,12 @@ export { CuratorStore, type TrackRow, type RecordLiteRow } from "./store.js";
 export {
   parseCron,
   cronMatches,
+  nextRuns,
   startScheduler,
   type CronExpr,
   type Scheduler,
   type ScheduleOptions,
+  type ScheduleConfig,
 } from "./schedule.js";
 export {
   buildCuratorDeps,

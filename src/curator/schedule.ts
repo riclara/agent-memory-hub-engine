@@ -4,6 +4,10 @@
 // rangos y pasos — suficiente para "0 3 * * *" y variantes, sin
 // dependencia externa. El scheduler revisa cada 30s y ejecuta como
 // máximo una vez por minuto-caso (guarda el último minuto disparado).
+//
+// H9: además de la config estática (tests), acepta `getSchedule`: una
+// fuente dinámica que se re-lee en cada tick. Así el horario se puede
+// cambiar desde `/ui/config` sin reiniciar el hub.
 import type { CuratorTask } from "./types.js";
 
 export interface CronExpr {
@@ -104,21 +108,63 @@ export function cronMatches(expr: CronExpr, when: Date): boolean {
   return domMatch || dowMatch;
 }
 
-export interface ScheduleOptions {
+/** Configuración mínima del schedule (subconjunto de config.schedule). */
+export interface ScheduleConfig {
   cron: string;
   enabled: boolean;
+}
+
+export interface ScheduleOptions {
+  /** Config estática (tests / usos sin DB). Ignorada si hay getSchedule. */
+  cron?: string;
+  enabled?: boolean;
+  /**
+   * Fuente dinámica: se re-lee en CADA tick (30 s por defecto). Permite
+   * cambiar el horario desde la UI (`/ui/config`) sin reiniciar el hub.
+   * Una config inválida desactiva el schedule y se loguea (no tumba el
+   * proceso).
+   */
+  getSchedule?: () => Promise<ScheduleConfig>;
   /** Ejecuta una corrida del curador. */
   run: (tareas?: CuratorTask[]) => Promise<void>;
   /** Intervalo de revisión (default 30s). */
   checkIntervalMs?: number;
   /** Inyectable para tests. */
   now?: () => Date;
+  /** Inyectable para tests/logs. */
+  onError?: (err: unknown) => void;
 }
 
 export interface Scheduler {
   stop(): void;
   /** Dispara una revisión manual (tests). */
   tick(): Promise<void>;
+  /** Aplica una config sin esperar al próximo tick (cron/enabled). */
+  reload(cfg: ScheduleConfig): void;
+}
+
+/**
+ * Próximas `count` ocurrencias de `expr` desde `from` (zona local del
+ * proceso). Se usa en `/ui/config` para previsualizar el horario. El
+ * tope de 366 días evita un loop infinito con expresiones que nunca
+ * matchean (p. ej. 30 de febrero).
+ */
+export function nextRuns(
+  expr: CronExpr,
+  from: Date,
+  count = 3,
+  maxDays = 366,
+): Date[] {
+  const out: Date[] = [];
+  const cursor = new Date(from.getTime());
+  cursor.setSeconds(0, 0);
+  cursor.setMinutes(cursor.getMinutes() + 1);
+  const limit = maxDays * 24 * 60;
+  for (let i = 0; i < limit && out.length < count; i += 1) {
+    if (cronMatches(expr, cursor)) out.push(new Date(cursor));
+    cursor.setMinutes(cursor.getMinutes() + 1);
+  }
+  return out;
 }
 
 /**
@@ -127,18 +173,51 @@ export interface Scheduler {
  * curador. Un fallo de corrida se loguea y no tumba el scheduler.
  */
 export function startScheduler(opts: ScheduleOptions): Scheduler {
-  if (!opts.enabled) {
-    return {
-      stop: () => {},
-      tick: async () => {},
-    };
-  }
-  const expr = parseCron(opts.cron);
   const now = opts.now ?? (() => new Date());
+  const log =
+    opts.onError ??
+    ((err: unknown) =>
+      console.error(`[amh] schedule del curador: ${String(err)}`));
+  let enabled = false;
+  let expr: CronExpr | null = null;
+  let staticApplied = false;
   let lastRunMinute = "";
   let running: Promise<void> | null = null;
 
+  /** Aplica una config; lanza si el cron es inválido. */
+  const apply = (cfg: ScheduleConfig): void => {
+    if (!cfg.enabled) {
+      enabled = false;
+      expr = null;
+      return;
+    }
+    const parsed = parseCron(cfg.cron);
+    enabled = true;
+    expr = parsed;
+  };
+
+  // Config estática: fail loud al arrancar (comportamiento histórico).
+  if (!opts.getSchedule) {
+    apply({ cron: opts.cron ?? "", enabled: opts.enabled ?? false });
+    staticApplied = true;
+  }
+
+  const refresh = async (): Promise<void> => {
+    if (!opts.getSchedule) return;
+    try {
+      apply(await opts.getSchedule());
+    } catch (err) {
+      // Config inválida o DB caída: se desactiva hasta que vuelva a ser
+      // válida (nunca se corre con un cron que no se pudo parsear).
+      enabled = false;
+      expr = null;
+      log(err);
+    }
+  };
+
   const tick = async (): Promise<void> => {
+    if (!staticApplied) await refresh();
+    if (!enabled || !expr) return;
     const when = now();
     const key = `${when.getFullYear()}-${when.getMonth()}-${when.getDate()}-${when.getHours()}:${when.getMinutes()}`;
     if (lastRunMinute === key) return;
@@ -146,9 +225,10 @@ export function startScheduler(opts: ScheduleOptions): Scheduler {
     lastRunMinute = key;
     // Serializa corridas: si una está en vuelo, no arranca otra.
     if (running) return;
-    running = opts
-      .run().catch((err) => {
-        console.error(`[amh] corrida del curador falló: ${String(err)}`);
+    running = Promise.resolve()
+      .then(() => opts.run())
+      .catch((err) => {
+        log(err);
       })
       .finally(() => {
         running = null;
@@ -156,6 +236,8 @@ export function startScheduler(opts: ScheduleOptions): Scheduler {
     await running;
   };
 
+  // El timer corre siempre: con `getSchedule` es la única forma de
+  // reaccionar a un `enabled` que cambia desde la UI sin reiniciar.
   const timer = setInterval(() => {
     void tick();
   }, opts.checkIntervalMs ?? 30_000);
@@ -164,5 +246,6 @@ export function startScheduler(opts: ScheduleOptions): Scheduler {
   return {
     stop: () => clearInterval(timer),
     tick,
+    reload: apply,
   };
 }

@@ -1,0 +1,426 @@
+// H9: configuración editable desde la UI (`/ui/config`).
+//
+// La UI v1 era de solo lectura (D11). H9 agrega UNA superficie de
+// escritura acotada: los modelos del curador (LLM + decision provider) y
+// el horario del schedule. Todo pasa por validadores por clave
+// (`validate*Value`) y se persiste en la tabla `config`; no toca
+// embeddings (cambiarlos exige reindexación, D4) ni el bind del server.
+import type { PGlite } from "@electric-sql/pglite";
+import {
+  getConfig,
+  setConfig,
+  validateCuratorValue,
+  validateDecisionValue,
+  validateScheduleValue,
+} from "../config.js";
+import { CURATOR_MAX_TIMEOUT_MS } from "../curator/types.js";
+import { ToolError } from "../memory/errors.js";
+import {
+  listModels,
+  probeCurator as runCuratorProbe,
+  probeDecision as runDecisionProbe,
+  type ModelsResult,
+  type ProbeResult,
+} from "./probe.js";
+
+export interface EmbeddingSettings {
+  model_id: string;
+  dim: number;
+}
+
+export interface CuratorSettings {
+  url: string;
+  model: string;
+  hasApiKey: boolean;
+  timeout_ms: number;
+}
+
+export interface DecisionSettings {
+  provider: string;
+  url: string;
+  model: string;
+  hasApiKey: boolean;
+  thresholds: { high: number; low: number };
+}
+
+export interface ScheduleSettings {
+  cron: string;
+  enabled: boolean;
+}
+
+export interface LastCuratorJob {
+  id: string;
+  status: string;
+  scheduled_at: Date;
+  finished_at: Date | null;
+  error: string | null;
+}
+
+export interface SettingsSnapshot {
+  embedding: EmbeddingSettings;
+  curator: CuratorSettings;
+  decision: DecisionSettings;
+  schedule: ScheduleSettings;
+  dedupe: { remember_threshold: number; candidate_threshold: number };
+  /** Última corrida del curador (para saber si el schedule está vivo). */
+  lastJob: LastCuratorJob | null;
+}
+
+/** Entrada del formulario de modelos del curador. */
+export interface CuratorUpdateInput {
+  url: unknown;
+  model: unknown;
+  timeoutMs: unknown;
+  /** Vacío/ausente = conservar la key actual. */
+  apiKey?: unknown;
+  /** Si es truthy, borra la key guardada. */
+  clearApiKey?: unknown;
+}
+
+/** Entrada del formulario del decision provider. */
+export interface DecisionUpdateInput {
+  provider: unknown;
+  url: unknown;
+  model: unknown;
+  high: unknown;
+  low: unknown;
+  apiKey?: unknown;
+  clearApiKey?: unknown;
+}
+
+/** Entrada del probe del LLM (campos del formulario, opcionales). */
+export interface CuratorProbeInput {
+  url?: unknown;
+  model?: unknown;
+  apiKey?: unknown;
+  clearApiKey?: unknown;
+}
+
+/** Entrada del probe del decision provider. */
+export interface DecisionProbeInput {
+  provider?: unknown;
+  url?: unknown;
+  model?: unknown;
+  apiKey?: unknown;
+  clearApiKey?: unknown;
+}
+
+/** Entrada del listado de modelos del LLM. */
+export interface CuratorModelsInput {
+  url?: unknown;
+  apiKey?: unknown;
+  clearApiKey?: unknown;
+}
+
+export interface CuratorModelsLookup {
+  result: ModelsResult;
+  /** Valores efectivos para el draft server-side (NO se serializa). */
+  connection: { url: string; apiKey: string };
+}
+
+/** Entrada del formulario del schedule. */
+export interface ScheduleUpdateInput {
+  cron: unknown;
+  enabled: unknown;
+}
+
+interface CuratorConfig {
+  url?: string;
+  model?: string;
+  timeout_ms?: number;
+  api_key?: string;
+  [key: string]: unknown;
+}
+
+interface DecisionConfig {
+  provider?: string;
+  url?: string;
+  model?: string;
+  api_key?: string;
+  thresholds?: { high: number; low: number };
+  [key: string]: unknown;
+}
+
+interface ScheduleConfig {
+  cron?: string;
+  enabled?: boolean;
+  [key: string]: unknown;
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function truthy(value: unknown): boolean {
+  return value === true || value === "1" || value === "on" || value === "true";
+}
+
+function validationError(errors: string[]): ToolError {
+  return new ToolError("validation", [...new Set(errors)].join("; "));
+}
+
+/** URL opcional: vacía se permite; si hay valor debe ser http(s). */
+function checkUrl(url: string, field: string, errors: string[]): void {
+  if (!url) return;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "http:" && u.protocol !== "https:") {
+      errors.push(`${field} debe usar http(s): ${url}`);
+    }
+  } catch {
+    errors.push(`${field} no es una URL válida: ${url}`);
+  }
+}
+
+function numberOr(value: unknown, field: string, errors: string[]): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  // Se tolera coma decimal (`0,85`, común en teclados es-*): el form
+  // usa type=number con step=any, pero un valor pegado puede venir con
+  // coma. Solo se reemplaza si no hay punto (evita tocar separadores de
+  // miles ambiguos).
+  const raw = text(value).replace(/(?<=\d),(?=\d+$)/, ".");
+  if (!raw) {
+    errors.push(`${field} es obligatorio`);
+    return Number.NaN;
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n)) {
+    errors.push(`${field} no es un número válido: ${raw}`);
+    return Number.NaN;
+  }
+  return n;
+}
+
+/**
+ * Resuelve la API key: el formulario nunca re-renderiza la key guardada
+ * (solo `hasApiKey`). Vacío = conservar; `clearApiKey` = borrar.
+ */
+function resolveApiKey(current: string, input: {
+  apiKey?: unknown;
+  clearApiKey?: unknown;
+}): string {
+  if (truthy(input.clearApiKey)) return "";
+  const next = text(input.apiKey);
+  return next.length > 0 ? next : current;
+}
+
+/**
+ * Servicio de configuración de la UI. Lee/escribe las claves `curator`,
+ * `decision` y `schedule` de `config`; lo demás es de solo lectura.
+ */
+export class SettingsService {
+  constructor(private readonly pg: PGlite) {}
+
+  async snapshot(): Promise<SettingsSnapshot> {
+    const embedding = (await getConfig(this.pg, "embedding")) as
+      | { model_id?: string; dim?: number }
+      | null;
+    const curator = (await getConfig(this.pg, "curator")) as
+      | CuratorConfig
+      | null;
+    const decision = (await getConfig(this.pg, "decision")) as
+      | DecisionConfig
+      | null;
+    const schedule = (await getConfig(this.pg, "schedule")) as
+      | ScheduleConfig
+      | null;
+    const dedupe = (await getConfig(this.pg, "dedupe")) as
+      | { remember_threshold?: number; candidate_threshold?: number }
+      | null;
+
+    const job = await this.pg.query<LastCuratorJob>(
+      `SELECT id::text AS id, status, scheduled_at, finished_at, error
+       FROM jobs
+       WHERE kind = 'curate'
+       ORDER BY coalesce(finished_at, started_at, scheduled_at) DESC
+       LIMIT 1`,
+    );
+
+    return {
+      embedding: {
+        model_id: embedding?.model_id ?? "(sin configurar)",
+        dim: embedding?.dim ?? 0,
+      },
+      curator: {
+        url: curator?.url ?? "",
+        model: curator?.model ?? "",
+        hasApiKey: Boolean(curator?.api_key && curator.api_key.trim()),
+        timeout_ms: curator?.timeout_ms ?? 0,
+      },
+      decision: {
+        provider: decision?.provider ?? "jev",
+        url: decision?.url ?? "",
+        model: decision?.model ?? "jev-latest",
+        hasApiKey: Boolean(decision?.api_key && decision.api_key.trim()),
+        thresholds: {
+          high: decision?.thresholds?.high ?? 0.9,
+          low: decision?.thresholds?.low ?? 0.5,
+        },
+      },
+      schedule: {
+        cron: schedule?.cron ?? "0 3 * * *",
+        enabled: schedule?.enabled ?? false,
+      },
+      dedupe: {
+        remember_threshold: dedupe?.remember_threshold ?? 0.5,
+        candidate_threshold: dedupe?.candidate_threshold ?? 0.45,
+      },
+      lastJob: job.rows[0] ?? null,
+    };
+  }
+
+  /** Guarda los modelos del curador (LLM generativo). */
+  async updateCurator(input: CuratorUpdateInput): Promise<void> {
+    const current =
+      ((await getConfig(this.pg, "curator")) as CuratorConfig | null) ?? {};
+    const errors: string[] = [];
+    const url = text(input.url);
+    const model = text(input.model);
+    const timeout_ms = numberOr(
+      typeof input.timeoutMs === "number"
+        ? input.timeoutMs
+        : text(input.timeoutMs) === ""
+          ? 0
+          : input.timeoutMs,
+      "curator.timeout_ms",
+      errors,
+    );
+    checkUrl(url, "curator.url", errors);
+    if (url && !model) errors.push("curator.model es obligatorio si hay URL");
+    if (Number.isFinite(timeout_ms) && !Number.isInteger(timeout_ms)) {
+      errors.push("curator.timeout_ms debe ser entero");
+    }
+    if (
+      Number.isFinite(timeout_ms) &&
+      (timeout_ms < 0 || timeout_ms > CURATOR_MAX_TIMEOUT_MS)
+    ) {
+      errors.push(
+        `curator.timeout_ms debe estar entre 0 y ${CURATOR_MAX_TIMEOUT_MS}`,
+      );
+    }
+
+    const next: CuratorConfig = {
+      ...current,
+      url,
+      model,
+      timeout_ms,
+      api_key: resolveApiKey(current.api_key ?? "", input),
+    };
+    errors.push(...validateCuratorValue(next));
+    if (errors.length > 0) throw validationError(errors);
+    await setConfig(this.pg, "curator", next);
+  }
+
+  /** Guarda el decision provider (Jev u otro System One). */
+  async updateDecision(input: DecisionUpdateInput): Promise<void> {
+    const current =
+      ((await getConfig(this.pg, "decision")) as DecisionConfig | null) ?? {};
+    const errors: string[] = [];
+    const provider = text(input.provider) || "jev";
+    const url = text(input.url);
+    // TypeSafe requiere model; el legacy lo ignora.
+    const model = text(input.model) || "jev-latest";
+    const high = numberOr(input.high, "decision.thresholds.high", errors);
+    const low = numberOr(input.low, "decision.thresholds.low", errors);
+    checkUrl(url, "decision.url", errors);
+    if (url && !provider) errors.push("decision.provider es obligatorio");
+    if (Number.isFinite(high) && Number.isFinite(low) && !(low < high)) {
+      errors.push("decision.thresholds: low debe ser menor que high");
+    }
+
+    const next: DecisionConfig = {
+      ...current,
+      provider,
+      url,
+      model,
+      api_key: resolveApiKey(current.api_key ?? "", input),
+      thresholds: { high, low },
+    };
+    errors.push(...validateDecisionValue(next));
+    if (errors.length > 0) throw validationError(errors);
+    await setConfig(this.pg, "decision", next);
+  }
+
+  /**
+   * Prueba la conexión al LLM. Usa los valores del formulario si vienen
+   * (así se puede probar antes de guardar) y cae a la config guardada.
+   * No persiste nada.
+   */
+  async probeCurator(input: CuratorProbeInput = {}): Promise<ProbeResult> {
+    const cfg =
+      ((await getConfig(this.pg, "curator")) as CuratorConfig | null) ?? {};
+    const url = text(input.url) || (cfg.url ?? "").trim();
+    if (!url) {
+      throw new ToolError(
+        "validation",
+        "Ingresá la URL del LLM (o guardala) antes de probar la conexión.",
+      );
+    }
+    const model = text(input.model) || (cfg.model ?? "").trim();
+    if (!model) {
+      throw new ToolError(
+        "validation",
+        "Ingresá o elegí un modelo antes de probar la conexión.",
+      );
+    }
+    return runCuratorProbe({
+      url,
+      model,
+      apiKey: resolveApiKey(cfg.api_key ?? "", input),
+    });
+  }
+
+  /** Prueba el decision provider (formulario > config guardada). */
+  async probeDecision(input: DecisionProbeInput = {}): Promise<ProbeResult> {
+    const cfg =
+      ((await getConfig(this.pg, "decision")) as DecisionConfig | null) ?? {};
+    const url = text(input.url) || (cfg.url ?? "").trim();
+    if (!url) {
+      throw new ToolError(
+        "validation",
+        "Ingresá la URL del decision provider (o guardala) antes de probar.",
+      );
+    }
+    return runDecisionProbe({
+      url,
+      provider: text(input.provider) || (cfg.provider ?? "jev").trim(),
+      model: text(input.model) || cfg.model,
+      apiKey: resolveApiKey(cfg.api_key ?? "", input),
+    });
+  }
+
+  /**
+   * Lista los modelos del LLM con los valores del formulario (url/key
+   * escritos, o los guardados). Devuelve también la conexión efectiva en
+   * un campo interno para que el server arme un draft y no se pierda la
+   * API key recién ingresada (nunca viaja al cliente).
+   */
+  async lookupCuratorModels(
+    input: CuratorModelsInput,
+  ): Promise<CuratorModelsLookup> {
+    const cfg =
+      ((await getConfig(this.pg, "curator")) as CuratorConfig | null) ?? {};
+    const url = text(input.url) || (cfg.url ?? "").trim();
+    const errors: string[] = [];
+    if (!url) errors.push("Ingresá la URL del LLM para listar modelos");
+    checkUrl(url, "curator.url", errors);
+    if (errors.length > 0) throw validationError(errors);
+    const apiKey = resolveApiKey(cfg.api_key ?? "", input);
+    const result = await listModels({ url, apiKey });
+    return { result, connection: { url, apiKey } };
+  }
+
+  /** Guarda el horario del curador (cron + enabled). */
+  async updateSchedule(input: ScheduleUpdateInput): Promise<void> {
+    const current =
+      ((await getConfig(this.pg, "schedule")) as ScheduleConfig | null) ?? {};
+    const next: ScheduleConfig = {
+      ...current,
+      cron: text(input.cron),
+      enabled: truthy(input.enabled),
+    };
+    const errors = validateScheduleValue(next);
+    if (errors.length > 0) throw validationError(errors);
+    await setConfig(this.pg, "schedule", next);
+  }
+}

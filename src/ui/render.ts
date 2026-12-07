@@ -49,6 +49,18 @@ export function fmtDateTime(d: Date | string): string {
   return `${date.toISOString().slice(0, 10)} ${date.toISOString().slice(11, 16)}`;
 }
 
+/**
+ * Fecha y hora en la zona local del proceso (a diferencia de
+ * `fmtDateTime`, que es UTC). El cron del curador se evalúa en hora
+ * local, así que la UI de configuración muestra las próximas corridas
+ * con esta función para no confundir al operador.
+ */
+export function fmtLocalDateTime(d: Date | string): string {
+  const date = typeof d === "string" ? new Date(d) : d;
+  const p = (n: number): string => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())} ${p(date.getHours())}:${p(date.getMinutes())}`;
+}
+
 /** Trunca texto para listados (sin cortar entidades escapadas). */
 export function truncate(text: string, max = 160): string {
   const clean = (text ?? "").replace(/\s+/g, " ").trim();
@@ -93,6 +105,7 @@ const NAV: { href: string; label: string }[] = [
   { href: "/ui/profile", label: "Profile" },
   { href: "/ui/search", label: "Buscar" },
   { href: "/ui/review", label: "Revisión" },
+  { href: "/ui/config", label: "Configuración" },
 ];
 
 /** Página completa: head + CSS embebido + nav + contenido + footer. */
@@ -119,7 +132,7 @@ export function layout(content: string, opts: LayoutOptions): string {
 <main>
 ${content}
 </main>
-<footer class="site">Agent Memory Hub — solo lectura (D11). Escritura y resolución vía MCP.</footer>
+<footer class="site">Agent Memory Hub — lectura general; escritura vía MCP y configuración de modelos/schedule en <a href="/ui/config">/ui/config</a>.</footer>
 </body>
 </html>`;
 }

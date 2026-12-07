@@ -82,7 +82,7 @@ describe("H3: remember", () => {
     ).rejects.toThrow(/tipo inválido/);
   });
 
-  it("dedupe lite: casi-duplicado con keywords solapadas se reporta pero se crea igual", async () => {
+  it("dedupe lite: casi-duplicado se reporta por similitud pura (aunque las keywords difieran)", async () => {
     const primero = await service.remember({
       texto: "El proyecto agent-memory-hub usa PGlite con pgvector como storage",
       tipo: "decision",
@@ -99,13 +99,18 @@ describe("H3: remember", () => {
     expect(dup.id).toBe(primero.id);
     expect(dup.similitud).toBeGreaterThanOrEqual(0.92);
 
-    // Sin keywords solapadas no se reporta (aunque la similitud sea alta).
+    // Recalibrado dic 2026: ya NO se exige solape de keywords (el doble
+    // filtro nunca disparaba con paráfrasis reales). Keywords distintas
+    // con alta similitud TAMPOCO se reporta.
     const tercero = await service.remember({
       texto: "El proyecto agent-memory-hub usa PGlite con pgvector como persistencia",
       tipo: "decision",
       keywords: ["otra-cosa"],
     });
-    expect(tercero.duplicados_posibles).toHaveLength(0);
+    expect(tercero.duplicados_posibles.length).toBeGreaterThanOrEqual(1);
+    expect(
+      tercero.duplicados_posibles.some((d) => d.id === primero.id),
+    ).toBe(true);
   });
 
   it("textos disimiles no generan duplicados", async () => {

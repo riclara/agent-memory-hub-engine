@@ -8,6 +8,12 @@
 > Se dispara por schedule (`config.schedule`) o manualmente vía
 > `run_curator` (D10). Cada corrida es un job en la tabla `jobs`
 > (idempotente por watermark, reintentos seguros).
+>
+> **H9**: los providers y el horario se configuran desde `/ui/config`.
+> `config.curator.api_key` / `config.decision.api_key` (opcionales) se
+> envían como `Authorization: Bearer` a los endpoints. El scheduler
+> re-lee `config.schedule` en cada tick (30 s), así que activar,
+> desactivar o cambiar el cron aplica **sin reiniciar** el hub.
 
 ## Pipeline de una corrida
 
@@ -40,6 +46,38 @@ batch, no en vivo).
   consolidar → candidatos a promoción.
 
 ## Etapa 3 — Dictamen (DecisionProvider / Jev)
+
+`config.decision.provider = jev | typesafe | systemone` usa el **contrato
+real de TypeSafe System One** (`POST /v1/systemone`):
+
+```json
+{
+  "model": "jev-latest",
+  "state": { "afirmacion_a": "...", "afirmacion_b": "..." },
+  "questions": {
+    "duplicate": { "type": "noul", "instructions": "¿Son duplicados?" },
+    "action": {
+      "type": "choice",
+      "instructions": "¿Qué acción corresponde?",
+      "criteria": { "skip": "...", "update": "...", "merge": "...", "store": "..." }
+    }
+  }
+}
+```
+
+Respuesta: `{answers: {duplicate: {noul: 0.99}, action: {choice: "merge",
+confidence: 0.9}}, model, usage}`. Mapeo a `Decision`: `noul` es la
+probabilidad de “sí” → `yes = noul >= 0.5`, `confidence = noul`; la
+pregunta `type` usa un `choice` con los 6 record types.
+
+Cualquier **otro** `provider` usa el contrato legacy
+`POST {question}` → `{yes, confidence, action?, type?}` (para
+implementaciones propias; ver `HttpDecisionProvider`). `model` se ignora
+en el legacy.
+
+La URL de TypeSafe también se normaliza: base → `/v1/systemone`,
+`.../v1` → `/v1/systemone`, endpoint completo se respeta. Lo mismo para
+el LLM: base → `/v1/chat/completions`.
 
 Por cada par candidato, una pregunta tipada. Salidas esperadas:
 
@@ -133,6 +171,11 @@ de insertarse (misma ronda o la siguiente).
   serializa corridas con un mutex in-process. Scheduler, CLI (`amh
   curate`) y MCP (`run_curator`) pasan por el mismo camino, así que dos
   corridas concurrentes no procesan el mismo raw dos veces.
+- **Horario en caliente (H9):** `amh start` arranca el scheduler con una
+  fuente dinámica (`getSchedule`); si `enabled` es false no corre nada y
+  un cambio desde `/ui/config` se aplica en el próximo tick (≤30 s). Un
+  cron inválido guardado por fuera de la UI desactiva el schedule y se
+  loguea (nunca se corre con una expresión que no parsea).
 - **Timeout cooperativo (deuda H8 cerrada):** `config.curator.timeout_ms`
   (default de todas las corridas; 0 = sin timeout) y `run_curator.
   timeout_ms` / `amh curate --timeout-ms` (sobreescriben por corrida).

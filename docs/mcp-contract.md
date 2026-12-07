@@ -73,13 +73,18 @@ Crea un record curado directamente (estado inicial `learning`).
 ```
 
 - Dedupe lite (NapMem): si existe un record con similitud coseno
-  ≥ **remember_threshold** y al menos una keyword en común, se retorna
-  en `duplicados_posibles` pero el record **se crea igual**. El agente
-  puede luego `update_record` en vez de duplicar.
-  Sin keywords del lado nuevo no hay solapamiento posible → no se
-  reporta (review M1).
+  ≥ **remember_threshold**, se retorna en `duplicados_posibles` pero el
+  record **se crea igual**. El agente puede luego `update_record` en vez
+  de duplicar.
+- **Similitud pura, sin exigir keywords** (recalibrado dic 2026, dogfood):
+  antes se exigía además solape exacto de keywords y umbral 0.92; con el
+  modelo real (MiniLM multilingual) las paráfrasis equivalentes miden
+  ~0.6 y el dedupe nunca disparaba. Medición: mismo hecho ≥ 0.62,
+  hecho distinto ≤ 0.30 → default 0.5. Misma decisión que P0-4 en el
+  curador.
 - Umbrales configurables en `config.dedupe` (`remember_threshold` para
-  la escritura, `candidate_threshold` para las candidatas del curador).
+  la escritura, `candidate_threshold` para las candidatas del curador;
+  defaults 0.5 / 0.45).
 - `fuente` se persiste en `records.source` (review A2).
 
 ### `capture`
@@ -225,6 +230,19 @@ Búsqueda híbrida (pgvector + FTS, RRF k=60, D5).
 ```
 
 - `debunked` excluido salvo que se pida explícitamente en `estados`.
+- **Piso de relevancia** (dogfood dic 2026): la rama vectorial exige
+  similitud ≥ `SEARCH_MIN_SIMILARITY` (0.3, calibrado con MiniLM:
+  relevantes ≥ 0.44, fuera de dominio ≤ 0.14). Una consulta sin nada
+  relevante devuelve `hits: []` en vez de basura con score normal. El
+  piso NO aplica a la rama FTS: un match exacto de keywords (ej.
+  "405") entra igual.
+- **FTS con tsquery OR construido en la app** (`buildFtsTsquery`):
+  antes `plainto_tsquery` unía TODAS las palabras con `&`, así que una
+  pregunta como "qué modelos puedo usar con litellm" no matcheaba nada
+  por texto y el híbrido degradaba a vector-only en silencio
+  (`websearch_to_tsquery` tampoco servía: también produce `&`). Ahora se
+  tokenizea la consulta (acentos preservados), se filtran stopwords ES
+  y se unen con `|`.
 - Si un hit está `disputed`, `relaciones` incluye la otra cara
   (D9: el agente ve el gap, no se elige un bando).
 - Capa `all`: **grafo primero** (D10). Los hits de `records` van

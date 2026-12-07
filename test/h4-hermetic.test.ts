@@ -157,6 +157,23 @@ describe("H4: search híbrido", () => {
     expect(resAll.hits.filter((h) => h.capa === "raw")).toHaveLength(2);
   });
 
+  it("piso de relevancia: consulta fuera de dominio devuelve [] (no basura con score)", async () => {
+    // Fake provider: similitud vectorial 0.26 (< 0.30) y sin match FTS.
+    await insertRecord("dato completamente distinto xyz");
+    const res = await service.search({ query: "zorse qat" });
+    expect(res.hits).toEqual([]);
+  });
+
+  it("piso solo aplica a la rama vectorial: match FTS exacto entra aunque la similitud sea baja", async () => {
+    // Fake provider: similitud 0.28 (< 0.30) pero el texto contiene
+    // el término de la consulta → la rama kw lo rescata.
+    const id = await insertRecord(
+      "El usuario corre LiteLLM proxy en localhost:4000",
+    );
+    const res = await service.search({ query: "litellm modelos" });
+    expect(res.hits.map((h) => h.id)).toContain(id);
+  });
+
   it("DB vacía: search no explota", async () => {
     const res = await service.search({ query: "lo que sea" });
     expect(res.hits).toEqual([]);

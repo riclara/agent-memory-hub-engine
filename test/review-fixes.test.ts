@@ -60,17 +60,22 @@ describe("A1: identidad del índice (index_meta)", () => {
   });
 });
 
-describe("M1/M2: dedupe estricto", () => {
-  it("sin keywords no se reporta duplicado aunque el texto sea idéntico", async () => {
+describe("M1/M2: dedupe por similitud pura (recalibrado dic 2026)", () => {
+  // Antes: doble filtro (similitud ≥ 0.92 Y keyword exacta en común).
+  // Dogfood demostró que con paráfrasis reales nunca disparaba (el
+  // modelo da ~0.6 a frases equivalentes). Ahora: similitud pura ≥
+  // remember_threshold (default 0.5), sin exigir keywords.
+  it("sin keywords también reporta duplicados (similitud pura)", async () => {
     await service.remember({ texto: "texto idéntico", tipo: "fact" });
     const r = await service.remember({
       texto: "texto idéntico",
       tipo: "fact",
     });
-    expect(r.duplicados_posibles).toHaveLength(0);
+    expect(r.duplicados_posibles.length).toBeGreaterThanOrEqual(1);
+    expect(r.duplicados_posibles[0].similitud).toBeGreaterThanOrEqual(0.5);
   });
 
-  it("filtra por solapamiento de keywords en la consulta", async () => {
+  it("keywords distintas NO filtran el aviso (ya no se exige solape)", async () => {
     await service.remember({
       texto: "primera nota sobre pglite",
       tipo: "fact",
@@ -81,7 +86,7 @@ describe("M1/M2: dedupe estricto", () => {
       tipo: "fact",
       keywords: ["otro-tema"],
     });
-    expect(r.duplicados_posibles).toHaveLength(0);
+    expect(r.duplicados_posibles.length).toBeGreaterThanOrEqual(1);
   });
 });
 

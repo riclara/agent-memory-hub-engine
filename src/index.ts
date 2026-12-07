@@ -19,7 +19,9 @@ export * as embeddings from "./embeddings/index.js";
 // P2-7 (review H6): el curador es API pública del paquete, igual que
 // memory y embeddings (CLI y tests importaban la ruta interna).
 export * as curator from "./curator/index.js";
-// H7: la UI MD (solo lectura) es API pública del paquete.
+// H7: la UI MD es API pública del paquete. H9 suma la configuración
+// editable (modelos del curador + schedule).
 export * as ui from "./ui/index.js";
+export * as settings from "./settings/index.js";
 // H8: el transporte MCP Streamable HTTP + las 12 tools del contrato.
 export * as mcp from "./mcp/index.js";

@@ -1,9 +1,9 @@
 # Agent Memory Hub
 
 Hub de memoria a largo plazo para agentes. Un servicio que corre como
-proceso único (MCP por Streamable HTTP + interfaz web de solo lectura)
-con **Postgres embebido (PGlite + pgvector)** y **embeddings in-process**
-— cero Docker, cero bases de datos gestionadas.
+proceso único (MCP por Streamable HTTP + interfaz web) con **Postgres
+embebido (PGlite + pgvector)** y **embeddings in-process** — cero Docker,
+cero bases de datos gestionadas.
 
 Diseño basado en [NapMem](https://arxiv.org/abs/2607.05794)
 (navegación sobre pirámide de memoria) y el concepto
@@ -22,7 +22,9 @@ Docs completos en [`docs/`](docs/).
 - **Curador en background** (schedule o manual): destila, reconcilia y
   actualiza tracks/profile usando un LLM externo OpenAI-compatible
   (Qwen/DeepSeek) + decisiones tipadas (Jev) con umbrales de confianza.
-- **Interfaz web de solo lectura** para navegar las memorias como MD.
+- **Interfaz web** para navegar las memorias como MD y **configurar los
+  modelos y el horario del curador** desde `/ui/config` (URL, modelo,
+  API key opcional, umbrales y cron), sin reiniciar el hub.
 
 ## Instalación
 
@@ -49,8 +51,12 @@ Un solo proceso (`amh start`) sirve dos superficies bajo `config.server`
   (`config.server.token`); los clientes MCP envían
   `Authorization: Bearer <token>`. `config.server.maxSessions` (opcional,
   default 100) limita las sesiones concurrentes.
-- **`/ui`** — **interfaz web de solo lectura**: navegar records, raws,
-  topic tracks, profile, búsqueda híbrida y la cola de revisión. Si hay
+- **`/ui`** — **interfaz web**: navegar records, raws, topic tracks,
+  profile, búsqueda híbrida y cola de revisión. `/ui/config` es la única
+  superficie de escritura: modelos del curador (LLM OpenAI-compatible +
+  decision provider, con `api_key` opcional y botón "Probar conexión") y
+  horario (cron + enabled).
+  Los cambios de schedule se re-leen cada 30 s, sin reiniciar. Si hay
   `token`, la exige (header `Authorization: Bearer`, cookie o `?token=`).
 
 **Sin token, el bind se fuerza a `127.0.0.1`** (loopback): ni `/ui` ni
@@ -60,11 +66,17 @@ el host configurado (la auth protege la exposición).
 **Protección anti-DNS-rebinding**: `/mcp` y `/ui` validan `Host`/`Origin`
 contra allowlists derivadas del bind resuelto (host configurado +
 variantes loopback; IPv6 entre corchetes, como lo envía node http).
-Un `Host` no listado o un `Origin` ajeno reciben `403`; los clientes
-no-browser (sin `Origin`) pasan. Bind **wildcard** (`0.0.0.0`/`::`) con
-token: no hay chequeo de `Host`/`Origin` (enumerar los hosts LAN de los
-clientes es frágil) — la protección es la auth bearer, que un rebinding
-no puede forjar. Sin token el bind se fuerza a loopback.
+Un `Host` no listado o un `Origin` remoto ajeno reciben `403`; los
+clientes no-browser (sin `Origin`) pasan. Un `Origin: null` (iframe
+sandbox, webview, `file://`) se acepta solo en los POST de `/ui/config`,
+que exigen un token CSRF embebido en el formulario. Para proxies/túneles se acepta
+un `Origin` same-origin (mismo authority que el `Host`) o loopback en
+cualquier puerto; si entrás por un hostname/TLS propio, agregá el origen
+a `server.allowed_origins` (o `AMH_ALLOWED_ORIGINS=...` al arrancar).
+Bind **wildcard** (`0.0.0.0`/`::`) con token: no hay chequeo implícito de
+`Host`/`Origin` (enumerar los hosts LAN de los clientes es frágil) — la
+protección es la auth bearer, que un rebinding no puede forjar. Sin token
+el bind se fuerza a loopback.
 
 **Límites de la v1 (fase 2)**: sin TLS ni CORS (D2) — exponer en LAN
 exige token y, para cifrado, un proxy inverso delante. `npm install`
@@ -108,9 +120,11 @@ npm run lint                           # eslint
 
 ## Estado
 
-Fase inicial **cerrada (H1–H8)**: schema + store, embeddings in-process,
-escrituras, lecturas híbridas, estados/feedback, curador, UI MD de solo
-lectura y transporte MCP Streamable HTTP + empaquetado. Ver
+Fase inicial **cerrada (H1–H8)** más **H9** (configuración de modelos y
+schedule desde la UI): schema + store, embeddings in-process,
+escrituras, lecturas híbridas, estados/feedback, curador, UI MD,
+transporte MCP Streamable HTTP + empaquetado y `/ui/config` con recarga
+en caliente del schedule. Ver
 [`docs/plan.md`](docs/plan.md) para el plan por hitos y
 [`docs/diseno.md`](docs/diseno.md) para las decisiones (D1–D14).
 

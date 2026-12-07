@@ -34,18 +34,12 @@ export interface MemoryRepository {
   insertRecord(row: InsertRecordRow): Promise<void>;
   updateRecordFields(id: string, fields: UpdateRecordFields): Promise<void>;
   insertRawEntry(row: InsertRawEntryRow): Promise<void>;
-  /** Candidatos de duplicado: similitud >= minSim y keywords solapadas. */
-  findDuplicateCandidates(
-    embedding: Float32Array,
-    minSim: number,
-    keywords: string[],
-    limit: number,
-  ): Promise<DuplicateCandidate[]>;
   /**
-   * P0-4 (review H6): candidatos por SOLO similitud vectorial, sin
-   * exigir keywords solapadas. Lo usa el curador (curator.md etapa 2:
-   * top-K por coseno >= candidate_threshold); el filtro estricto de
-   * keywords se mantiene solo para el dedupe de `remember`.
+   * Candidatos por SOLO similitud vectorial, sin exigir keywords
+   * solapadas. Lo usan el curador (P0-4: top-K por coseno >=
+   * candidate_threshold, curator.md etapa 2) y el dedupe de `remember`
+   * (dogfood dic 2026: el doble filtro similitud+keywords nunca
+   * disparaba con paráfrasis reales).
    */
   findSimilarRecords(
     embedding: Float32Array,
@@ -221,6 +215,50 @@ export interface SearchHitRow {
 const RRF_K = 60;
 const RRF_CANDIDATES = 50;
 
+/**
+ * Piso de relevancia de la rama vectorial (dogfood dic 2026): sin él,
+ * cualquier consulta devuelve "algo" con score normal (medido:
+ * "quantum chromodynamics" top-1 = 0.13, igual que las buenas). Con el
+ * modelo real (MiniLM multilingual) las consultas relevantes rankean
+ * su record correcto ≥ 0.44 y las fuera de dominio ≤ 0.14 → 0.30 cae
+ * en el hueco. SOLO afecta a la rama vec: un match exacto de keywords
+ * (p. ej. "405") entra igual aunque su similitud vectorial sea baja.
+ * Si se cambia el modelo de embeddings, recalibrar (mismo método).
+ */
+const SEARCH_MIN_SIMILARITY = 0.3;
+
+/**
+ * Stopwords mínimas (ES + frases de pregunta) para la rama FTS con OR:
+ * sin filtrar, "qué... con... para" matchearía media base y el ts_rank
+ * (que no tiene IDF) rankearía por frecuencia de palabras vacías.
+ */
+const FTS_STOPWORDS = new Set([
+  "el", "la", "los", "las", "un", "una", "unos", "unas",
+  "de", "del", "a", "y", "o", "en", "por", "para", "con", "sin",
+  "que", "qué", "es", "son", "se", "su", "sus", "al", "lo",
+  "me", "te", "le", "nos", "les", "yo", "tú", "tu", "él", "ella",
+  "este", "esta", "esto", "ese", "esa", "eso",
+  "cómo", "como", "cuál", "cuales", "cuáles", "dónde", "cuándo",
+  "cuanto", "cuanto", "cual", "cualquiera",
+]);
+
+/**
+ * tsquery OR para lenguaje natural (dogfood dic 2026): `plainto` y
+ * `websearch` unen TODAS las palabras con &, así que una pregunta como
+ * "qué modelos puedo usar con litellm" no matcheaba nada por texto y
+ * el híbrido degradaba a vector-only en silencio. Se tokenizea la
+ * consulta (conservando acentos: el config 'simple' los preserva en el
+ * tsv), se filtran stopwords y se unen con |. Entrada vacía → "",
+ * que como tsquery matchea nada (verificado en PGlite).
+ */
+export function buildFtsTsquery(query: string): string {
+  const tokens = query
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((t) => t.length > 0 && !FTS_STOPWORDS.has(t));
+  return tokens.map((t) => `'${t}'`).join(" | ");
+}
+
 const RECORD_SELECT = `SELECT id, type, state, text, keywords, source,
                               created_by, created_at, updated_at`;
 
@@ -321,35 +359,6 @@ export class PgMemoryRepository implements MemoryRepository {
         vecToSql(row.embedding),
       ],
     );
-  }
-
-  async findDuplicateCandidates(
-    embedding: Float32Array,
-    minSim: number,
-    keywords: string[],
-    limit: number,
-  ): Promise<DuplicateCandidate[]> {
-    const res = await this.exec.query<{
-      id: string;
-      sim: number;
-      text: string;
-      keywords: string[];
-    }>(
-      `SELECT id, 1 - (embedding <=> $1::vector) AS sim, text, keywords
-       FROM records
-       WHERE state <> 'debunked'
-         AND embedding <=> $1::vector <= $2
-         AND keywords && $3::text[]
-       ORDER BY embedding <=> $1::vector
-       LIMIT $4`,
-      [vecToSql(embedding), 1 - minSim, keywords, limit],
-    );
-    return res.rows.map((r) => ({
-      id: r.id,
-      similitud: Number(r.sim.toFixed(4)),
-      text: r.text,
-      keywords: r.keywords,
-    }));
   }
 
   async findSimilarRecords(
@@ -470,15 +479,17 @@ export class PgMemoryRepository implements MemoryRepository {
     }>(
       `WITH vec AS (
          SELECT id, row_number() OVER (ORDER BY embedding <=> $1::vector) AS r
-         FROM records WHERE ${where}
+         FROM records
+         WHERE ${where}
+           AND embedding <=> $1::vector <= ${1 - SEARCH_MIN_SIMILARITY}
          LIMIT ${RRF_CANDIDATES}
        ),
        kw AS (
          SELECT id, row_number() OVER (
-                  ORDER BY ts_rank(tsv, plainto_tsquery('simple'::regconfig, $2)) DESC
+                  ORDER BY ts_rank(tsv, $2::tsquery) DESC
                 ) AS r
          FROM records
-         WHERE tsv @@ plainto_tsquery('simple'::regconfig, $2) AND ${where}
+         WHERE tsv @@ $2::tsquery AND ${where}
          LIMIT ${RRF_CANDIDATES}
        ),
        fused AS (
@@ -490,7 +501,7 @@ export class PgMemoryRepository implements MemoryRepository {
        FROM fused f JOIN records rec ON rec.id = f.id
        ORDER BY f.score DESC
        LIMIT $3`,
-      [vecToSql(params.embedding), params.query, params.limite],
+      [vecToSql(params.embedding), buildFtsTsquery(params.query), params.limite],
     );
     return res.rows.map((r) => ({
       id: r.id,
@@ -511,14 +522,15 @@ export class PgMemoryRepository implements MemoryRepository {
       `WITH vec AS (
          SELECT id, row_number() OVER (ORDER BY embedding <=> $1::vector) AS r
          FROM raw_entries
+         WHERE embedding <=> $1::vector <= ${1 - SEARCH_MIN_SIMILARITY}
          LIMIT ${RRF_CANDIDATES}
        ),
        kw AS (
          SELECT id, row_number() OVER (
-                  ORDER BY ts_rank(tsv, plainto_tsquery('simple'::regconfig, $2)) DESC
+                  ORDER BY ts_rank(tsv, $2::tsquery) DESC
                 ) AS r
          FROM raw_entries
-         WHERE tsv @@ plainto_tsquery('simple'::regconfig, $2)
+         WHERE tsv @@ $2::tsquery
          LIMIT ${RRF_CANDIDATES}
        ),
        fused AS (
@@ -530,7 +542,7 @@ export class PgMemoryRepository implements MemoryRepository {
        FROM fused f JOIN raw_entries raw ON raw.id = f.id
        ORDER BY f.score DESC
        LIMIT $3`,
-      [vecToSql(params.embedding), params.query, params.limite],
+      [vecToSql(params.embedding), buildFtsTsquery(params.query), params.limite],
     );
     return res.rows.map((r) => ({
       id: r.id,

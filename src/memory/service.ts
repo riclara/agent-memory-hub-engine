@@ -152,8 +152,13 @@ export class MemoryService {
 
   /**
    * `remember`: record curado directo, estado `learning`.
-   * Dedupe lite: reportar duplicados solo con similitud ≥ umbral Y
-   * keywords solapadas (en SQL). El record se crea siempre.
+   * Dedupe lite: reportar duplicados por SIMILITUD PURA (≥ umbral), sin
+   * exigir keywords solapadas. Motivo (dogfood dic 2026): el doble
+   * filtro (similitud ≥ 0.92 Y keyword exacta en común) nunca disparaba
+   * con paráfrasis reales — el modelo da ~0.6 a frases equivalentes y
+   * las keywords son metadata frágil ("conciso" vs "concisas"). El
+   * record se crea siempre; el aviso es orientativo. Misma decisión que
+   * P0-4 en el curador (findSimilarRecords, sin filtro de keywords).
    */
   async remember(input: RememberInput): Promise<RememberResult> {
     return this.guard(async () => {
@@ -171,30 +176,20 @@ export class MemoryService {
       const dedupe = await this.repo.getConfigValue<{
         remember_threshold: number;
       }>("dedupe");
-      const threshold = dedupe?.remember_threshold ?? 0.92;
-      const keywords = input.keywords ?? [];
+      const threshold = dedupe?.remember_threshold ?? 0.5;
 
       const [vec] = await this.provider.embed([input.texto]);
 
-      const duplicados: DuplicateHit[] = [];
-      if (keywords.length > 0) {
-        const candidatos = await this.repo.findDuplicateCandidates(
-          vec,
-          threshold,
-          keywords,
-          10,
-        );
-        for (const c of candidatos) {
-          const solapa = c.keywords.some((k) => keywords.includes(k));
-          if (solapa) {
-            duplicados.push({
-              id: c.id,
-              similitud: c.similitud,
-              texto_corto: c.text.slice(0, 120),
-            });
-          }
-        }
-      }
+      const candidatos = await this.repo.findSimilarRecords(
+        vec,
+        threshold,
+        10,
+      );
+      const duplicados: DuplicateHit[] = candidatos.map((c) => ({
+        id: c.id,
+        similitud: c.similitud,
+        texto_corto: c.text.slice(0, 120),
+      }));
 
       const id = crypto.randomUUID();
       await this.repo.transaction(async (tx) => {
@@ -202,7 +197,7 @@ export class MemoryService {
           id,
           type: input.tipo as RecordType,
           text: input.texto,
-          keywords,
+          keywords: input.keywords ?? [],
           embedding: vec,
           source: input.fuente ?? null,
           createdBy: this.actor,

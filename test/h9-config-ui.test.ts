@@ -1,0 +1,916 @@
+// H9 hermético: configuración de modelos + horario desde /ui/config y
+// recarga en caliente del schedule. Sin red (fetch stubbeado) y con el
+// provider de embeddings fake.
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { openStore, type Store } from "../src/db/store.js";
+import {
+  bindAllowlists,
+  ensureDefaults,
+  getConfig,
+  setConfig,
+  validateConfig,
+} from "../src/config.js";
+import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
+import { createUiApp } from "../src/ui/index.js";
+import { SettingsService } from "../src/settings/index.js";
+import {
+  HttpDecisionProvider,
+  OpenAICompatibleLLM,
+  TypeSafeDecisionProvider,
+  chatCompletionsUrl,
+  createDecisionProvider,
+  startScheduler,
+  type ScheduleConfig,
+} from "../src/curator/index.js";
+import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
+
+let dataDir: string;
+let store: Store;
+let settings: SettingsService;
+let app: ReturnType<typeof createUiApp>;
+
+function req(urlPath: string, init?: RequestInit): Promise<Response> {
+  return app.fetch(new Request(`http://localhost${urlPath}`, init));
+}
+
+const CSRF_RE = /name="csrf" value="([^"]+)"/;
+
+/** Token CSRF de la app (se embebe en el GET de /ui/config). */
+async function csrfOf(
+  application: ReturnType<typeof createUiApp> = app,
+  host?: string,
+): Promise<string> {
+  const res = await application.fetch(
+    new Request("http://localhost/ui/config", {
+      headers: host ? { Host: host } : undefined,
+    }),
+  );
+  const m = CSRF_RE.exec(await res.text());
+  if (!m) throw new Error("token CSRF no encontrado en /ui/config");
+  return m[1];
+}
+
+async function post(
+  urlPath: string,
+  fields: Record<string, string>,
+): Promise<Response> {
+  const body = new URLSearchParams({ ...fields, csrf: await csrfOf() });
+  return req(urlPath, { method: "POST", body });
+}
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(path.join(tmpdir(), "amh-h9-"));
+  store = await openStore(dataDir);
+  await ensureDefaults(store.pg);
+  await setConfig(store.pg, "embedding", { model_id: "fake-model", dim: 384 });
+  settings = new SettingsService(store.pg);
+  const service = new MemoryService(
+    PgMemoryRepository.fromStore(store.pg),
+    new FakeEmbeddingProvider("fake-model", 384),
+  );
+  app = createUiApp(service, { token: null, settings });
+});
+
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  await store.close();
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+describe("H9: vista /ui/config", () => {
+  it("renderiza los formularios con la config actual", async () => {
+    await setConfig(store.pg, "curator", {
+      url: "http://127.0.0.1:11434/v1/chat/completions",
+      model: "qwen-35b",
+      timeout_ms: 5000,
+      api_key: "sk-secreto",
+    });
+    const res = await req("/ui/config");
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('action="/ui/config/curator"');
+    expect(html).toContain('action="/ui/config/decision"');
+    expect(html).toContain('action="/ui/config/schedule"');
+    expect(html).toContain("qwen-35b");
+    expect(html).toContain("5000");
+    expect(html).toContain("fake-model");
+    // La API key NUNCA se re-renderiza.
+    expect(html).not.toContain("sk-secreto");
+    expect(html).toContain("guardada: dejar vacío para conservar");
+  });
+
+  it("sin SettingsService la ruta no existe (UI v1 intacta)", async () => {
+    const service = new MemoryService(
+      PgMemoryRepository.fromStore(store.pg),
+      new FakeEmbeddingProvider("fake-model", 384),
+    );
+    const v1 = createUiApp(service, { token: null });
+    const res = await v1.fetch(new Request("http://localhost/ui/config"));
+    expect(res.status).toBe(404);
+  });
+});
+
+describe("H9: guardar modelos del curador", () => {
+  it("POST válido persiste y redirige con flash", async () => {
+    const res = await post("/ui/config/curator", {
+      url: "https://api.deepseek.com/v1/chat/completions",
+      model: "deepseek-chat",
+      api_key: "sk-nueva",
+      timeout_ms: "60000",
+    });
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe("/ui/config?saved=curator");
+
+    const cfg = (await getConfig(store.pg, "curator")) as Record<string, unknown>;
+    expect(cfg.url).toBe("https://api.deepseek.com/v1/chat/completions");
+    expect(cfg.model).toBe("deepseek-chat");
+    expect(cfg.timeout_ms).toBe(60000);
+    expect(cfg.api_key).toBe("sk-nueva");
+    // El snapshot no expone la key, solo hasApiKey.
+    expect((await settings.snapshot()).curator.hasApiKey).toBe(true);
+  });
+
+  it("api_key vacía conserva la guardada; clear_api_key la borra", async () => {
+    await post("/ui/config/curator", {
+      url: "",
+      model: "",
+      api_key: "sk-vieja",
+      timeout_ms: "0",
+    });
+    await post("/ui/config/curator", {
+      url: "",
+      model: "",
+      api_key: "",
+      timeout_ms: "0",
+    });
+    let cfg = (await getConfig(store.pg, "curator")) as Record<string, unknown>;
+    expect(cfg.api_key).toBe("sk-vieja");
+
+    await post("/ui/config/curator", {
+      url: "",
+      model: "",
+      clear_api_key: "1",
+      timeout_ms: "0",
+    });
+    cfg = (await getConfig(store.pg, "curator")) as Record<string, unknown>;
+    expect(cfg.api_key).toBe("");
+  });
+
+  it("timeout inválido → 400, no persiste y muestra el error", async () => {
+    const before = await getConfig(store.pg, "curator");
+    const res = await post("/ui/config/curator", {
+      url: "",
+      model: "",
+      timeout_ms: "99999999999",
+    });
+    expect(res.status).toBe(400);
+    const html = await res.text();
+    expect(html).toContain("timeout_ms");
+    expect(await getConfig(store.pg, "curator")).toEqual(before);
+  });
+
+  it("URL inválida → 400", async () => {
+    const res = await post("/ui/config/curator", {
+      url: "ftp://no-es-http",
+      model: "x",
+      timeout_ms: "0",
+    });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("http(s)");
+  });
+
+  it("URL sin modelo → 400", async () => {
+    const res = await post("/ui/config/curator", {
+      url: "http://localhost:1234/v1/chat/completions",
+      model: "",
+      timeout_ms: "0",
+    });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("model");
+  });
+});
+
+describe("H9: guardar decision provider", () => {
+  it("persiste provider, url, umbrales y api key", async () => {
+    const res = await post("/ui/config/decision", {
+      provider: "jev",
+      url: "http://127.0.0.1:8000/decide",
+      high: "0.8",
+      low: "0.4",
+      api_key: "sk-jev",
+    });
+    expect(res.status).toBe(303);
+    const cfg = (await getConfig(store.pg, "decision")) as Record<string, unknown>;
+    expect(cfg.thresholds).toEqual({ high: 0.8, low: 0.4 });
+    expect(cfg.api_key).toBe("sk-jev");
+    expect((await validateConfig(store.pg)).ok).toBe(true);
+  });
+
+  it("acepta umbrales decimales (step=any en el form)", async () => {
+    const html = await (await req("/ui/config")).text();
+    expect(html).toContain('name="high"');
+    expect(html).toContain('step="any"');
+
+    const res = await post("/ui/config/decision", {
+      provider: "jev",
+      url: "",
+      high: "0.85",
+      low: "0.45",
+    });
+    expect(res.status).toBe(303);
+    const cfg = (await getConfig(store.pg, "decision")) as Record<string, unknown>;
+    expect(cfg.thresholds).toEqual({ high: 0.85, low: 0.45 });
+  });
+
+  it("tolera coma decimal (0,8 / 0,4)", async () => {
+    const res = await post("/ui/config/decision", {
+      provider: "jev",
+      url: "",
+      high: "0,8",
+      low: "0,4",
+    });
+    expect(res.status).toBe(303);
+    const cfg = (await getConfig(store.pg, "decision")) as Record<string, unknown>;
+    expect(cfg.thresholds).toEqual({ high: 0.8, low: 0.4 });
+  });
+
+  it("umbrales invertidos → 400 y no persiste", async () => {
+    const res = await post("/ui/config/decision", {
+      provider: "jev",
+      url: "",
+      high: "0.4",
+      low: "0.6",
+    });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("low");
+  });
+});
+
+describe("H9: guardar horario del curador", () => {
+  it("persiste cron + enabled y muestra las próximas corridas", async () => {
+    const res = await post("/ui/config/schedule", {
+      cron: "*/15 * * * *",
+      enabled: "1",
+    });
+    expect(res.status).toBe(303);
+    const cfg = (await getConfig(store.pg, "schedule")) as Record<string, unknown>;
+    expect(cfg).toEqual({ cron: "*/15 * * * *", enabled: true });
+
+    const html = await (await req("/ui/config?saved=schedule")).text();
+    expect(html).toContain("Horario del curador guardado");
+    expect(html).toContain("Próximas corridas");
+  });
+
+  it("desmarcar el checkbox desactiva el schedule", async () => {
+    await setConfig(store.pg, "schedule", { cron: "0 3 * * *", enabled: true });
+    const res = await post("/ui/config/schedule", { cron: "0 3 * * *" });
+    expect(res.status).toBe(303);
+    const cfg = (await getConfig(store.pg, "schedule")) as Record<string, unknown>;
+    expect(cfg.enabled).toBe(false);
+  });
+
+  it("cron inválido → 400, no persiste", async () => {
+    const before = await getConfig(store.pg, "schedule");
+    const res = await post("/ui/config/schedule", {
+      cron: "0 25 * * *",
+      enabled: "1",
+    });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("cron");
+    expect(await getConfig(store.pg, "schedule")).toEqual(before);
+  });
+});
+
+describe("H9: schedule dinámico (sin reiniciar)", () => {
+  it("re-lee la config en cada tick: activar/desactivar/cambiar cron", async () => {
+    let cfg: ScheduleConfig = { cron: "0 3 * * *", enabled: false };
+    let now = new Date(2026, 0, 5, 2, 59, 0);
+    let runs = 0;
+    const scheduler = startScheduler({
+      getSchedule: async () => cfg,
+      now: () => now,
+      onError: () => {},
+      run: async () => {
+        runs += 1;
+      },
+    });
+
+    await scheduler.tick(); // desactivado
+    expect(runs).toBe(0);
+
+    cfg = { cron: "0 3 * * *", enabled: true };
+    now = new Date(2026, 0, 5, 3, 0, 5);
+    await scheduler.tick(); // 03:00 → corre
+    expect(runs).toBe(1);
+
+    await scheduler.tick(); // mismo minuto → no repite
+    expect(runs).toBe(1);
+
+    // Cambio de horario en caliente (como lo haría /ui/config).
+    cfg = { cron: "30 4 * * *", enabled: true };
+    now = new Date(2026, 0, 5, 4, 30, 1);
+    await scheduler.tick();
+    expect(runs).toBe(2);
+
+    // Desactivar en caliente.
+    cfg = { cron: "30 4 * * *", enabled: false };
+    now = new Date(2026, 0, 6, 4, 30, 1);
+    await scheduler.tick();
+    expect(runs).toBe(2);
+
+    scheduler.stop();
+  });
+
+  it("config inválida desactiva el schedule y no tumba el proceso", async () => {
+    const errors: unknown[] = [];
+    let runs = 0;
+    const scheduler = startScheduler({
+      getSchedule: async () => ({ cron: "no-es-cron", enabled: true }),
+      now: () => new Date(2026, 0, 5, 3, 0, 0),
+      onError: (err) => errors.push(err),
+      run: async () => {
+        runs += 1;
+      },
+    });
+    await scheduler.tick();
+    expect(runs).toBe(0);
+    expect(errors.length).toBe(1);
+    scheduler.stop();
+  });
+});
+
+describe("H9: API key en los providers", () => {
+  it("OpenAICompatibleLLM envía Authorization: Bearer", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: "profile nuevo" } }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const llm = new OpenAICompatibleLLM(
+      "http://llm.local/v1/chat/completions",
+      "deepseek-chat",
+      "sk-llm",
+    );
+    const out = await llm.refreshProfile(null, []);
+    expect(out).toBe("profile nuevo");
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect((init.headers as Record<string, string>).authorization).toBe(
+      "Bearer sk-llm",
+    );
+  });
+
+  it("sin api_key no envía el header", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: "ok" } }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const llm = new OpenAICompatibleLLM("http://llm.local/v1", "m");
+    await llm.refreshProfile(null, []);
+    const [, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect((init.headers as Record<string, string>).authorization).toBeUndefined();
+  });
+
+  it("HttpDecisionProvider envía Authorization: Bearer", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ yes: true, confidence: 0.9 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const dp = new HttpDecisionProvider("http://jev.local", "jev", "sk-jev");
+    const d = await dp.decide({ kind: "duplicate", a: "a", b: "b" });
+    expect(d.yes).toBe(true);
+    const [, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect((init.headers as Record<string, string>).authorization).toBe(
+      "Bearer sk-jev",
+    );
+  });
+});
+
+describe("H9: CSRF", () => {
+  it("POST con Origin ajeno → 403 (allowlist del bind)", async () => {
+    const service = new MemoryService(
+      PgMemoryRepository.fromStore(store.pg),
+      new FakeEmbeddingProvider("fake-model", 384),
+    );
+    const guarded = createUiApp(service, {
+      token: null,
+      settings,
+      allowedHosts: ["localhost:8787"],
+      allowedOrigins: ["http://localhost:8787"],
+    });
+    const res = await guarded.fetch(
+      new Request("http://localhost/ui/config/schedule", {
+        method: "POST",
+        headers: {
+          Host: "localhost:8787",
+          Origin: "http://evil.example",
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({ cron: "* * * * *", enabled: "1" }),
+      }),
+    );
+    expect(res.status).toBe(403);
+  });
+});
+
+describe("H9-fix: Origin (proxy/túnel/hostname)", () => {
+  function guardedApp() {
+    const service = new MemoryService(
+      PgMemoryRepository.fromStore(store.pg),
+      new FakeEmbeddingProvider("fake-model", 384),
+    );
+    return createUiApp(service, {
+      token: null,
+      settings,
+      allowedHosts: ["localhost:8787"],
+      allowedOrigins: ["http://localhost:8787"],
+    });
+  }
+
+  async function postGuarded(
+    origin: string,
+    opts: { withCsrf?: boolean } = {},
+  ): Promise<Response> {
+    const guarded = guardedApp();
+    const token = await csrfOf(guarded, "localhost:8787");
+    return guarded.fetch(
+      new Request("http://localhost:8787/ui/config/schedule", {
+        method: "POST",
+        headers: {
+          Host: "localhost:8787",
+          Origin: origin,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          cron: "0 3 * * *",
+          enabled: "1",
+          csrf: opts.withCsrf === false ? "" : token,
+        }),
+      }),
+    );
+  }
+
+  it("same-origin con otro esquema (https del proxy local) → pasa", async () => {
+    expect((await postGuarded("https://localhost:8787")).status).toBe(303);
+  });
+
+  it("loopback con otro puerto (SSH -L / port-forward) → pasa", async () => {
+    expect((await postGuarded("http://localhost:9999")).status).toBe(303);
+    expect((await postGuarded("http://127.0.0.1:9000")).status).toBe(303);
+  });
+
+  it("Origin: null (iframe sandbox/webview) + CSRF válido → pasa", async () => {
+    expect((await postGuarded("null")).status).toBe(303);
+  });
+
+  it("Origin: null sin token CSRF → 403 (no abre CSRF)", async () => {
+    const res = await postGuarded("null", { withCsrf: false });
+    expect(res.status).toBe(403);
+    expect(await res.text()).toContain("CSRF");
+  });
+
+  it("dominio remoto sigue bloqueado y el error dice qué Origin llegó", async () => {
+    const res = await postGuarded("https://evil.example");
+    expect(res.status).toBe(403);
+    const body = await res.text();
+    expect(body).toContain("https://evil.example");
+    expect(body).toContain("allowed_origins");
+  });
+
+  it("allowed_origins/allowed_hosts extra se suman a la allowlist", () => {
+    const a = bindAllowlists("127.0.0.1", 8787, {
+      allowedHosts: ["hub.example.com"],
+      allowedOrigins: ["https://hub.example.com"],
+    });
+    expect(a.allowedHosts).toContain("hub.example.com");
+    expect(a.allowedOrigins).toContain("https://hub.example.com");
+    // Se normaliza (sin path ni slash final).
+    const b = bindAllowlists("127.0.0.1", 8787, {
+      allowedOrigins: ["https://hub.example.com/"],
+    });
+    expect(b.allowedOrigins).toContain("https://hub.example.com");
+    // Wildcard: sin chequeo implícito, pero respeta las listas extra.
+    const w = bindAllowlists("0.0.0.0", 8787, {
+      allowedOrigins: ["https://hub.example.com"],
+    });
+    expect(w.allowedOrigins).toEqual(["https://hub.example.com"]);
+  });
+
+  it("validateConfig acepta listas extra válidas y rechaza inválidas", async () => {
+    const server = (await getConfig(store.pg, "server")) as Record<string, unknown>;
+
+    await setConfig(store.pg, "server", {
+      ...server,
+      allowed_origins: ["https://hub.example.com"],
+      allowed_hosts: ["hub.example.com"],
+    });
+    expect((await validateConfig(store.pg)).ok).toBe(true);
+
+    await setConfig(store.pg, "server", {
+      ...server,
+      allowed_origins: ["no-es-url"],
+    });
+    const bad = await validateConfig(store.pg);
+    expect(bad.ok).toBe(false);
+    expect(bad.errors.some((e) => e.includes("allowed_origins"))).toBe(true);
+  });
+});
+
+describe("H9: probar conexión de providers", () => {
+  it("LLM OK: request mínima y flash con latencia", async () => {
+    await post("/ui/config/curator", {
+      url: "http://llm.local/v1/chat/completions",
+      model: "modelo-x",
+      timeout_ms: "0",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ choices: [{ message: { content: "OK" } }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+    const res = await post("/ui/config/curator/test", {});
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("LLM OK");
+    expect(html).toContain("modelo-x");
+  });
+
+  it("LLM con HTTP 401 muestra el status en el flash", async () => {
+    await post("/ui/config/curator", {
+      url: "http://llm.local/v1/chat/completions",
+      model: "m",
+      timeout_ms: "0",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("unauthorized", { status: 401 })),
+    );
+    const res = await post("/ui/config/curator/test", {});
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("HTTP 401");
+  });
+
+  it("legacy (provider custom) OK con {yes, confidence}", async () => {
+    await post("/ui/config/decision", {
+      provider: "custom",
+      url: "http://custom.local/decide",
+      high: "0.9",
+      low: "0.5",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ yes: false, confidence: 0.1 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    const res = await post("/ui/config/decision/test", {});
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("Decision provider OK");
+    expect(html).toContain("confidence=0.1");
+  });
+
+  it("legacy con shape inválido → error claro", async () => {
+    await post("/ui/config/decision", {
+      provider: "custom",
+      url: "http://custom.local/decide",
+      high: "0.9",
+      low: "0.5",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    const res = await post("/ui/config/decision/test", {});
+    expect(await res.text()).toContain("confianza inválida");
+  });
+
+  it("TypeSafe/Jev real: probe manda model/state/questions y lee answers", async () => {
+    await post("/ui/config/decision", {
+      provider: "jev",
+      url: "https://api.typesafe.ai",
+      model: "jev-latest",
+      high: "0.9",
+      low: "0.5",
+    });
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          model: "jev-1.14.0",
+          answers: {
+            duplicate: { type: "noul", noul: 0.93 },
+            action: {
+              type: "choice",
+              choice: "merge",
+              confidence: 0.9,
+              probabilities: { merge: 0.9, store: 0.1 },
+            },
+          },
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await post("/ui/config/decision/test", {});
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("Decision provider OK");
+    expect(html).toContain("yes=true");
+    expect(html).toContain("action=merge");
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(url).toBe("https://api.typesafe.ai/v1/systemone");
+    const body = JSON.parse(String(init.body)) as {
+      model: string;
+      state: unknown;
+      questions: Record<string, { type: string }>;
+    };
+    expect(body.model).toBe("jev-latest");
+    expect(body.questions.duplicate.type).toBe("noul");
+    expect(body.questions.action.type).toBe("choice");
+  });
+
+  it("probar sin URL guardada → 400 con instrucción", async () => {
+    const res = await post("/ui/config/curator/test", {});
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("Ingresá la URL");
+  });
+
+  it("el probe no persiste cambios en config", async () => {
+    await post("/ui/config/curator", {
+      url: "http://llm.local/v1/chat/completions",
+      model: "m",
+      timeout_ms: "0",
+      api_key: "sk-x",
+    });
+    const before = await getConfig(store.pg, "curator");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ choices: [{ message: { content: "OK" } }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+    await post("/ui/config/curator/test", {});
+    expect(await getConfig(store.pg, "curator")).toEqual(before);
+  });
+});
+
+describe("H9: adaptadores reales (LiteLLM + TypeSafe)", () => {
+  it("chatCompletionsUrl normaliza base, /v1 y endpoint completo", () => {
+    expect(chatCompletionsUrl("http://localhost:4000")).toBe(
+      "http://localhost:4000/v1/chat/completions",
+    );
+    expect(chatCompletionsUrl("http://localhost:4000/")).toBe(
+      "http://localhost:4000/v1/chat/completions",
+    );
+    expect(chatCompletionsUrl("https://openrouter.ai/api/v1")).toBe(
+      "https://openrouter.ai/api/v1/chat/completions",
+    );
+    expect(
+      chatCompletionsUrl("http://localhost:4000/v1/chat/completions"),
+    ).toBe("http://localhost:4000/v1/chat/completions");
+    // Ruta custom: no se adivina.
+    expect(chatCompletionsUrl("http://host/custom/chat")).toBe(
+      "http://host/custom/chat",
+    );
+  });
+
+  it("OpenAICompatibleLLM con URL base postea al endpoint normalizado", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: "OK" } }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const llm = new OpenAICompatibleLLM("http://localhost:4000", "pico-agent");
+    await llm.refreshProfile(null, []);
+    const [url] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("http://localhost:4000/v1/chat/completions");
+  });
+
+  it("createDecisionProvider elige TypeSafe para jev/typesafe y legacy para otros", () => {
+    expect(
+      createDecisionProvider({ provider: "jev", url: "http://x", model: "jev-latest" }),
+    ).toBeInstanceOf(TypeSafeDecisionProvider);
+    expect(
+      createDecisionProvider({ provider: "typesafe", url: "http://x" }),
+    ).toBeInstanceOf(TypeSafeDecisionProvider);
+    expect(
+      createDecisionProvider({ provider: "custom", url: "http://x" }),
+    ).toBeInstanceOf(HttpDecisionProvider);
+  });
+
+  it("TypeSafe.type mapea choice/confidence a RecordType", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          answers: {
+            type: {
+              type: "choice",
+              choice: "decision",
+              confidence: 0.97,
+              probabilities: { decision: 0.97, fact: 0.03 },
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const dp = new TypeSafeDecisionProvider("https://x/v1/systemone", "jev-latest");
+    const d = await dp.decide({ kind: "type", text: "decidimos usar PGlite" });
+    expect(d).toMatchObject({ yes: true, type: "decision", confidence: 0.97 });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(url).toBe("https://x/v1/systemone");
+    const body = JSON.parse(String(init.body)) as {
+      questions: { type: { type: string; criteria: Record<string, string> } };
+    };
+    expect(body.questions.type.type).toBe("choice");
+    expect(body.questions.type.criteria).toHaveProperty("fact");
+  });
+
+  it("TypeSafe con respuesta sin answers → curator_unavailable", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    const dp = new TypeSafeDecisionProvider("https://x/v1/systemone", "jev-latest");
+    await expect(
+      dp.decide({ kind: "duplicate", a: "a", b: "a" }),
+    ).rejects.toMatchObject({ code: "curator_unavailable" });
+  });
+});
+
+describe("H9: descubrir modelos del LLM (dropdown)", () => {
+  it("lista modelos del endpoint con la URL/key del formulario (sin guardar)", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          data: [{ id: "pico-agent" }, { id: "deepseek" }, { id: "agent-balanced" }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await post("/ui/config/curator/models", {
+      url: "http://localhost:4000",
+      model: "",
+      timeout_ms: "0",
+      api_key: "sk-tipada",
+    });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('<select name="model">');
+    expect(html).toContain("pico-agent");
+    expect(html).toContain("deepseek");
+    expect(html).toContain("agent-balanced");
+    // La key no se re-renderiza.
+    expect(html).not.toContain("sk-tipada");
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(url).toBe("http://localhost:4000/v1/models");
+    expect((init.headers as Record<string, string>).authorization).toBe(
+      "Bearer sk-tipada",
+    );
+    // No se persistió nada al listar.
+    const cfg = (await getConfig(store.pg, "curator")) as Record<string, unknown>;
+    expect(cfg.url).toBe("");
+  });
+
+  it("guarda con el modelo elegido y conserva la key del draft", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ data: [{ id: "m1" }, { id: "m2" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    // Descubrir con key tipeada → devuelve draft y select.
+    const first = await post("/ui/config/curator/models", {
+      url: "http://localhost:4000",
+      model: "",
+      timeout_ms: "0",
+      api_key: "sk-draft",
+    });
+    const html = await first.text();
+    const draft = /name="draft" value="([^"]+)"/.exec(html)?.[1];
+    expect(draft).toBeTruthy();
+
+    // Guardar desde la página del dropdown: la key va en el draft, no en el form.
+    const save = await post("/ui/config/curator", {
+      url: "http://localhost:4000",
+      model: "m2",
+      timeout_ms: "0",
+      draft: draft ?? "",
+    });
+    expect(save.status).toBe(303);
+    const cfg = (await getConfig(store.pg, "curator")) as Record<string, unknown>;
+    expect(cfg.model).toBe("m2");
+    expect(cfg.api_key).toBe("sk-draft");
+  });
+
+  it("HTTP 401 al listar → 400 con detalle y sin dropdown", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("unauthorized", { status: 401 })),
+    );
+    const res = await post("/ui/config/curator/models", {
+      url: "http://localhost:4000",
+      api_key: "sk-mala",
+    });
+    expect(res.status).toBe(400);
+    const html = await res.text();
+    expect(html).toContain("HTTP 401");
+    expect(html).not.toContain('<select name="model">');
+  });
+
+  it("probar conexión usa la URL tipeada aunque no esté guardada", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: "OK" } }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const res = await post("/ui/config/curator/test", {
+      url: "http://localhost:4000",
+      model: "pico-agent",
+      timeout_ms: "0",
+      api_key: "sk-tipeada",
+    });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("LLM OK");
+    const [url] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("http://localhost:4000/v1/chat/completions");
+  });
+
+  it("modelsUrl deriva /v1/models de base, /v1 y endpoint completo", async () => {
+    const { modelsUrl } = await import("../src/settings/index.js");
+    expect(modelsUrl("http://localhost:4000")).toBe(
+      "http://localhost:4000/v1/models",
+    );
+    expect(modelsUrl("https://openrouter.ai/api/v1")).toBe(
+      "https://openrouter.ai/api/v1/models",
+    );
+    expect(
+      modelsUrl("http://localhost:4000/v1/chat/completions"),
+    ).toBe("http://localhost:4000/v1/models");
+  });
+});

@@ -13,11 +13,18 @@ import type {
   TrackDetail,
   TrackSummary,
 } from "../memory/types.js";
+import type {
+  LastCuratorJob,
+  SettingsSnapshot,
+} from "../settings/service.js";
+import { nextRuns, parseCron } from "../curator/schedule.js";
+import { CURATOR_MAX_TIMEOUT_MS } from "../curator/types.js";
 import {
   estadoBadge,
   esc,
   fmtDate,
   fmtDateTime,
+  fmtLocalDateTime,
   layout,
   renderMarkdown,
   tipoBadge,
@@ -521,5 +528,280 @@ export function reviewView(
     </form>
     ${list}`,
     { title: "Revisión — Agent Memory Hub", active: "/ui/review" },
+  );
+}
+// --- Configuración (H9) -------------------------------------------------
+//
+// Única superficie de escritura de la UI: modelos del curador (LLM +
+// decision provider) y horario del schedule. Los formularios son POST
+// clásicos (sin JS); el servidor valida y redirige con un flash.
+
+export interface SettingsFormValues {
+  curator?: { url: string; model: string; timeout_ms: string };
+  decision?: {
+    provider: string;
+    url: string;
+    model: string;
+    high: string;
+    low: string;
+  };
+  schedule?: { cron: string; enabled: boolean };
+}
+
+export interface SettingsFlash {
+  ok?: string;
+  errors?: string[];
+}
+
+function field(
+  label: string,
+  name: string,
+  value: string,
+  opts: {
+    type?: string;
+    placeholder?: string;
+    required?: boolean;
+    min?: number;
+    max?: number;
+    /** Necesario para decimales: sin esto el navegador asume step=1. */
+    step?: string | number;
+    hint?: string;
+  } = {},
+): string {
+  const attrs = [
+    `name="${esc(name)}"`,
+    `type="${esc(opts.type ?? "text")}"`,
+    `value="${esc(value)}"`,
+    opts.placeholder ? `placeholder="${esc(opts.placeholder)}"` : "",
+    opts.required ? "required" : "",
+    opts.min !== undefined ? `min="${opts.min}"` : "",
+    opts.max !== undefined ? `max="${opts.max}"` : "",
+    opts.step !== undefined ? `step="${esc(String(opts.step))}"` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return `<label>${esc(label)}
+        <input ${attrs}>
+      </label>${opts.hint ? `<p class="muted small">${opts.hint}</p>` : ""}`;
+}
+
+function apiKeyField(hasApiKey: boolean, label: string): string {
+  return `<label>${esc(label)} (API key)
+        <input name="api_key" type="password" autocomplete="new-password"
+               placeholder="${hasApiKey ? "(guardada: dejar vacío para conservar)" : "(sin configurar)"}">
+      </label>
+      <label class="small check"><input type="checkbox" name="clear_api_key" value="1">
+        borrar la API key guardada</label>
+      <p class="muted small">Si está seteada, el hub envía
+        <code>Authorization: Bearer &lt;key&gt;</code>. Nunca se vuelve a mostrar en la UI.</p>`;
+}
+
+function schedulePreview(s: SettingsSnapshot): string {
+  try {
+    const runs = nextRuns(parseCron(s.schedule.cron), new Date(), 3);
+    if (runs.length === 0) {
+      return `<p class="muted small">Con el cron guardado no hay corridas en el próximo año.</p>`;
+    }
+    return `<p class="small">Próximas corridas (hora local):</p>
+      <ul class="plain">${runs
+        .map((r) => `<li>${esc(fmtLocalDateTime(r))}</li>`)
+        .join("\n        ")}</ul>`;
+  } catch {
+    return `<p class="muted small">El cron guardado no es válido; el scheduler no correrá.</p>`;
+  }
+}
+
+function lastJobBlock(job: LastCuratorJob | null): string {
+  if (!job) {
+    return `<p class="muted">Todavía no hay ninguna corrida del curador.</p>`;
+  }
+  const when = job.finished_at ?? job.scheduled_at;
+  return `<div class="meta">
+      <span class="badge badge-tipo">${esc(job.status)}</span>
+      <span class="muted small">${fmtLocalDateTime(when)}</span>
+      <span class="muted small">job ${esc(job.id.slice(0, 8))}…</span>
+    </div>
+    ${job.error ? `<p class="banner"><strong>error:</strong> ${esc(job.error)}</p>` : ""}`;
+}
+
+export function settingsView(
+  s: SettingsSnapshot,
+  opts: {
+    flash?: SettingsFlash;
+    values?: SettingsFormValues;
+    /** Token CSRF de la instancia (hidden en cada form POST). */
+    csrf?: string;
+    /** Modelos descubiertos del endpoint (dropdown en vez de texto). */
+    models?: string[];
+    /** Draft server-side con la API key ingresada para listar modelos. */
+    draft?: string;
+  } = {},
+): string {
+  const v = opts.values ?? {};
+  const curator = v.curator ?? {
+    url: s.curator.url,
+    model: s.curator.model,
+    timeout_ms: String(s.curator.timeout_ms),
+  };
+  const decision = v.decision ?? {
+    provider: s.decision.provider,
+    url: s.decision.url,
+    model: s.decision.model,
+    high: String(s.decision.thresholds.high),
+    low: String(s.decision.thresholds.low),
+  };
+  const schedule = v.schedule ?? {
+    cron: s.schedule.cron,
+    enabled: s.schedule.enabled,
+  };
+
+  const csrfField = opts.csrf
+    ? `<input type="hidden" name="csrf" value="${esc(opts.csrf)}">`
+    : "";
+  const draftField = opts.draft
+    ? `<input type="hidden" name="draft" value="${esc(opts.draft)}">`
+    : "";
+  const models = opts.models ?? [];
+  const modelField =
+    models.length > 0
+      ? `<label>Modelo
+          <select name="model">
+            ${models
+              .map(
+                (m) =>
+                  `<option value="${esc(m)}"${m === curator.model ? " selected" : ""}>${esc(m)}</option>`,
+              )
+              .join("\n            ")}
+          </select>
+        </label>
+        <p class="muted small">${models.length} modelo(s) del endpoint.
+          La API key ingresada se usará al guardar (no se muestra).
+          <a href="/ui/config">Editar modelo manualmente</a>.</p>`
+      : field("Modelo", "model", curator.model, {
+          placeholder: "deepseek-chat",
+          hint: "Escribilo a mano o usá <strong>Ver modelos</strong> para descubrirlos desde el endpoint.",
+        });
+
+  const flash = opts.flash?.errors?.length
+    ? `<div class="banner"><strong>No se guardó:</strong>
+        <ul class="plain">${opts.flash.errors
+          .map((e) => `<li>${esc(e)}</li>`)
+          .join("")}</ul>
+      </div>`
+    : opts.flash?.ok
+      ? `<p class="banner ok">${esc(opts.flash.ok)}</p>`
+      : "";
+
+  return layout(
+    `<h1>Configuración</h1>
+    ${flash}
+    <p class="muted small">Los cambios se guardan en la base del hub y aplican
+      en la próxima corrida. El schedule se re-lee cada 30 s, sin reiniciar.</p>
+
+    <section class="block">
+      <h2>Modelos del curador</h2>
+      <div class="card">
+        <h3>Embeddings (in-process)</h3>
+        <div class="meta">
+          <span class="badge badge-tipo">${esc(s.embedding.model_id)}</span>
+          <span class="muted small">${s.embedding.dim} dims</span>
+        </div>
+        <p class="muted small">Solo lectura desde la UI: cambiar el modelo de
+          embeddings exige reindexar la base (D4).</p>
+      </div>
+
+      <form class="stack" method="POST" action="/ui/config/curator">
+        ${csrfField}
+        ${draftField}
+        <h3>LLM generativo (OpenAI-compatible)</h3>
+        ${field("URL del endpoint", "url", curator.url, {
+          placeholder: "https://api.deepseek.com",
+          hint: "Acepta la base (<code>https://api.deepseek.com</code>, <code>http://localhost:4000</code>), <code>.../v1</code> o el endpoint completo <code>/chat/completions</code>: se normaliza sola. Vacío = curador sin LLM (solo corre <code>estados</code>).",
+        })}
+        ${modelField}
+        ${apiKeyField(s.curator.hasApiKey, "LLM")}
+        ${field("Timeout por corrida (ms)", "timeout_ms", curator.timeout_ms, {
+          type: "number",
+          min: 0,
+          max: CURATOR_MAX_TIMEOUT_MS,
+          hint: "<code>0</code> = sin timeout.",
+        })}
+        <div class="acciones">
+          <button type="submit">Guardar LLM</button>
+          <button type="submit" formaction="/ui/config/curator/test"
+                  formnovalidate>Probar conexión</button>
+          <button type="submit" formaction="/ui/config/curator/models"
+                  formnovalidate>Ver modelos</button>
+        </div>
+        <p class="muted small">Probar y ver modelos usan los valores de este
+          formulario (no hace falta guardar) y no persisten nada.</p>
+      </form>
+
+      <form class="stack" method="POST" action="/ui/config/decision">
+        ${csrfField}
+        <h3>Decision provider (Jev/System One)</h3>
+        ${field("Provider", "provider", decision.provider, {
+          placeholder: "jev",
+          hint: "<code>jev</code>/<code>typesafe</code> usa el contrato real de TypeSafe System One (<code>POST /v1/systemone</code>). Otro id usa el contrato legacy <code>POST {question}</code>.",
+        })}
+        ${field("Modelo (TypeSafe)", "model", decision.model, {
+          placeholder: "jev-latest",
+          hint: "Nombre de <code>GET https://api.typesafe.ai/v1/models</code> (ej. <code>jev-latest</code>). El legacy lo ignora.",
+        })}
+        ${field("URL del endpoint", "url", decision.url, {
+          placeholder: "https://api.typesafe.ai",
+          hint: "TypeSafe: base o <code>/v1/systemone</code> (se completa sola). Legacy: tu endpoint <code>POST {question}</code>.",
+        })}
+        ${apiKeyField(s.decision.hasApiKey, "Decision provider")}
+        ${field("Umbral alto", "high", decision.high, {
+          type: "number",
+          min: 0,
+          max: 1,
+          step: "any",
+          hint: "0 a 1, admite decimales (ej. 0.85). ≥ alto: acción autónoma auditada.",
+        })}
+        ${field("Umbral bajo", "low", decision.low, {
+          type: "number",
+          min: 0,
+          max: 1,
+          step: "any",
+          hint: "0 a 1, admite decimales (ej. 0.45). Entre bajo y alto: va a la cola de revisión; debe ser &lt; alto.",
+        })}
+        <div class="acciones">
+          <button type="submit">Guardar decisiones</button>
+          <button type="submit" formaction="/ui/config/decision/test"
+                  formnovalidate>Probar conexión</button>
+        </div>
+        <p class="muted small">El probe usa los valores de este formulario y
+          hace una pregunta trivial real; no persiste nada.</p>
+      </form>
+    </section>
+
+    <section class="block">
+      <h2>Horario del curador</h2>
+      <form class="stack" method="POST" action="/ui/config/schedule">
+        ${csrfField}
+        <label class="check"><input type="checkbox" name="enabled" value="1"${schedule.enabled ? " checked" : ""}>
+          activar el schedule</label>
+        ${field("Cron (minuto hora día mes día-semana)", "cron", schedule.cron, {
+          placeholder: "0 3 * * *",
+          required: true,
+          hint: "5 campos, hora local del proceso. Ejemplos: <code>0 3 * * *</code> (diario 03:00), <code>*/30 * * * *</code> (cada 30 min), <code>0 2 * * 1-5</code> (L-V 02:00).",
+        })}
+        <button type="submit">Guardar horario</button>
+      </form>
+      <div class="card">
+        <h3>Estado del schedule</h3>
+        <p class="muted small">Guardado: ${schedule.enabled ? "activo" : "desactivado"} · <code>${esc(s.schedule.cron)}</code> · zona local del proceso</p>
+        ${schedulePreview(s)}
+      </div>
+      <div class="card">
+        <h3>Última corrida</h3>
+        ${lastJobBlock(s.lastJob)}
+        <p class="muted small">Para forzar una corrida ahora:
+          <code>amh curate</code> o la tool MCP <code>run_curator</code>.</p>
+      </div>
+    </section>`,
+    { title: "Configuración — Agent Memory Hub", active: "/ui/config" },
   );
 }

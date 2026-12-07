@@ -1,5 +1,6 @@
 import type { PGlite } from "@electric-sql/pglite";
 import { CURATOR_MAX_TIMEOUT_MS } from "./curator/types.js";
+import { parseCron } from "./curator/schedule.js";
 
 /** Claves de config previstas (docs/schema.md §2). */
 export const CONFIG_KEYS = [
@@ -22,11 +23,16 @@ export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
   // `timeout_ms`: timeout por corrida de `run_curator` (ms; 0 = sin
   // timeout). Máximo CURATOR_MAX_TIMEOUT_MS (24 h); se valida en
   // validateConfig y se aplica en buildCuratorDeps/runCurator.
-  curator: { url: "", model: "", timeout_ms: 0 },
+  // `api_key`: opcional; si está presente se envía como
+  // `Authorization: Bearer <api_key>` a los endpoints OpenAI-compatible.
+  curator: { url: "", model: "", timeout_ms: 0, api_key: "" },
   // D12: decisiones tipadas (Jev u otro System One).
   decision: {
     provider: "jev",
     url: "",
+    // TypeSafe System One requiere model (GET /v1/models → jev-latest).
+    model: "jev-latest",
+    api_key: "",
     thresholds: { high: 0.9, low: 0.5 },
   },
   // D6: schedule del curador.
@@ -34,7 +40,13 @@ export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
   // D2: transporte MCP HTTP + UI.
   server: { host: "127.0.0.1", port: 8787, token: null },
   // Contrato MCP (dedupe lite) + curador (candidatas).
-  dedupe: { remember_threshold: 0.92, candidate_threshold: 0.85 },
+  // Calibrado con paraphrase-multilingual-MiniLM-L12-v2 (medición real,
+  // dic 2026): paráfrasis del mismo hecho ≥ 0.62, hechos distintos
+  // ≤ 0.30, idénticos = 1.0. 0.92/0.85 (defaults originales) quedaban
+  // por encima de la similitud de cualquier paráfrasis real y el dedupe
+  // nunca disparaba. candidate_threshold más bajo a propósito: las
+  // candidatas del curador las dictamina el DecisionProvider (P0-4).
+  dedupe: { remember_threshold: 0.5, candidate_threshold: 0.45 },
 };
 
 export async function getConfig(pg: PGlite, key: ConfigKey): Promise<unknown> {
@@ -76,6 +88,235 @@ export interface ValidationResult {
 
 function isFiniteNumber(x: unknown): x is number {
   return typeof x === "number" && Number.isFinite(x);
+}
+
+// --- Validadores por clave (reutilizados por la UI de configuración) ---
+// `validateConfig` compone estos validadores; la UI los usa para validar
+// SOLO la sección que se está guardando, sin acoplar el guardado a
+// problemas preexistentes de otras claves (p. ej. un índice D4 viejo).
+
+export function validateEmbeddingValue(value: unknown): string[] {
+  const errors: string[] = [];
+  const embedding = value as { model_id?: unknown; dim?: unknown } | null;
+  if (
+    !embedding ||
+    typeof embedding.model_id !== "string" ||
+    !embedding.model_id.trim()
+  ) {
+    errors.push("config.embedding.model_id falta o está vacío");
+  }
+  if (
+    !embedding ||
+    !isFiniteNumber(embedding.dim) ||
+    !Number.isInteger(embedding.dim) ||
+    embedding.dim <= 0
+  ) {
+    errors.push("config.embedding.dim inválido (debe ser entero > 0)");
+  }
+  return errors;
+}
+
+export function validateCuratorValue(value: unknown): string[] {
+  const errors: string[] = [];
+  const curator = value as {
+    url?: unknown;
+    model?: unknown;
+    timeout_ms?: unknown;
+    api_key?: unknown;
+  } | null;
+
+  // Opcional: absent/undefined = 0 (sin timeout, comportamiento
+  // histórico). Entero en 0..CURATOR_MAX_TIMEOUT_MS; 0 desactiva.
+  if (curator && curator.timeout_ms !== undefined) {
+    if (
+      !isFiniteNumber(curator.timeout_ms) ||
+      !Number.isInteger(curator.timeout_ms) ||
+      curator.timeout_ms < 0 ||
+      curator.timeout_ms > CURATOR_MAX_TIMEOUT_MS
+    ) {
+      errors.push(
+        `config.curator.timeout_ms inválido (${String(curator.timeout_ms)}): debe ser entero entre 0 y ${CURATOR_MAX_TIMEOUT_MS} (0 = sin timeout)`,
+      );
+    }
+  }
+  if (curator && curator.url !== undefined && typeof curator.url !== "string") {
+    errors.push("config.curator.url inválida (debe ser string)");
+  }
+  if (
+    curator &&
+    curator.model !== undefined &&
+    typeof curator.model !== "string"
+  ) {
+    errors.push("config.curator.model inválido (debe ser string)");
+  }
+  if (
+    curator &&
+    curator.api_key !== undefined &&
+    curator.api_key !== null &&
+    typeof curator.api_key !== "string"
+  ) {
+    errors.push("config.curator.api_key inválida (debe ser string)");
+  }
+  return errors;
+}
+
+export function validateDecisionValue(value: unknown): string[] {
+  const errors: string[] = [];
+  const decision = value as {
+    provider?: unknown;
+    url?: unknown;
+    model?: unknown;
+    api_key?: unknown;
+    thresholds?: { high?: unknown; low?: unknown };
+  } | null;
+  const th = decision?.thresholds;
+  if (
+    !th ||
+    !isFiniteNumber(th.high) ||
+    !isFiniteNumber(th.low) ||
+    !(th.low > 0 && th.low < th.high && th.high <= 1)
+  ) {
+    errors.push(
+      "config.decision.thresholds inválido (se requiere 0 < low < high <= 1)",
+    );
+  }
+  if (
+    decision &&
+    decision.url !== undefined &&
+    typeof decision.url !== "string"
+  ) {
+    errors.push("config.decision.url inválida (debe ser string)");
+  }
+  if (
+    decision &&
+    decision.provider !== undefined &&
+    typeof decision.provider !== "string"
+  ) {
+    errors.push("config.decision.provider inválido (debe ser string)");
+  }
+  if (
+    decision &&
+    decision.model !== undefined &&
+    typeof decision.model !== "string"
+  ) {
+    errors.push("config.decision.model inválido (debe ser string)");
+  }
+  if (
+    decision &&
+    decision.api_key !== undefined &&
+    decision.api_key !== null &&
+    typeof decision.api_key !== "string"
+  ) {
+    errors.push("config.decision.api_key inválida (debe ser string)");
+  }
+  return errors;
+}
+
+export function validateScheduleValue(value: unknown): string[] {
+  const schedule = value as { cron?: unknown; enabled?: unknown } | null;
+  if (
+    !schedule ||
+    typeof schedule.cron !== "string" ||
+    !schedule.cron ||
+    typeof schedule.enabled !== "boolean"
+  ) {
+    return ["config.schedule inválido (cron string, enabled boolean)"];
+  }
+  try {
+    parseCron(schedule.cron);
+  } catch (err) {
+    return [
+      `config.schedule.cron inválido: ${err instanceof Error ? err.message : String(err)}`,
+    ];
+  }
+  return [];
+}
+
+export function validateDedupeValue(value: unknown): string[] {
+  const dedupe = value as {
+    remember_threshold?: unknown;
+    candidate_threshold?: unknown;
+  } | null;
+  if (
+    !dedupe ||
+    !isFiniteNumber(dedupe.remember_threshold) ||
+    !isFiniteNumber(dedupe.candidate_threshold) ||
+    !(
+      dedupe.remember_threshold > 0 &&
+      dedupe.remember_threshold <= 1 &&
+      dedupe.candidate_threshold > 0 &&
+      dedupe.candidate_threshold <= 1 &&
+      dedupe.candidate_threshold <= dedupe.remember_threshold
+    )
+  ) {
+    return [
+      "config.dedupe inválido (0 < candidate_threshold <= remember_threshold <= 1)",
+    ];
+  }
+  return [];
+}
+
+export function validateServerValue(value: unknown): string[] {
+  const server = value as {
+    host?: unknown;
+    port?: unknown;
+    token?: unknown;
+    maxSessions?: unknown;
+    allowed_hosts?: unknown;
+    allowed_origins?: unknown;
+  } | null;
+  const errors: string[] = [];
+  if (
+    !server ||
+    typeof server.host !== "string" ||
+    !server.host ||
+    !isFiniteNumber(server.port) ||
+    !Number.isInteger(server.port) ||
+    server.port < 1 ||
+    server.port > 65535 ||
+    !(server.token === null || typeof server.token === "string") ||
+    !(
+      server.maxSessions === undefined ||
+      (isFiniteNumber(server.maxSessions) &&
+        Number.isInteger(server.maxSessions) &&
+        server.maxSessions >= 1 &&
+        server.maxSessions <= 1000)
+    )
+  ) {
+    errors.push(
+      "config.server inválido (host, port 1-65535, token string|null, maxSessions entero 1-1000 opcional)",
+    );
+  }
+  // Listas extra opcionales (proxy inverso / hostname público).
+  if (
+    server &&
+    server.allowed_hosts !== undefined &&
+    !(
+      Array.isArray(server.allowed_hosts) &&
+      server.allowed_hosts.every(
+        (h) => typeof h === "string" && h.trim().length > 0,
+      )
+    )
+  ) {
+    errors.push(
+      "config.server.allowed_hosts inválido (array de strings no vacíos)",
+    );
+  }
+  if (
+    server &&
+    server.allowed_origins !== undefined &&
+    !(
+      Array.isArray(server.allowed_origins) &&
+      server.allowed_origins.every(
+        (o) => typeof o === "string" && normalizeOrigin(o) !== null,
+      )
+    )
+  ) {
+    errors.push(
+      "config.server.allowed_origins inválido (array de URLs http(s))",
+    );
+  }
+  return errors;
 }
 
 /**
@@ -161,21 +402,69 @@ function bareHost(h: string): string {
   return /^\[.*\]$/.test(h) ? h.slice(1, -1) : h;
 }
 
+export interface ExtraAllowlists {
+  /** `server.allowed_hosts`: Host extra (p. ej. hostname público). */
+  allowedHosts?: unknown;
+  /** `server.allowed_origins`: Origins extra (proxy/TLS/hostname). */
+  allowedOrigins?: unknown;
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((v): v is string => typeof v === "string")
+    : [];
+}
+
+/** Normaliza un Origin a su forma canónica (`scheme://host:port`). */
+export function normalizeOrigin(raw: string): string | null {
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    return u.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Allowlists de `Host`/`Origin` para la protección contra DNS rebinding,
+ * derivadas del bind resuelto (`resolveUiBind`) **más** las listas extra
+ * de `config.server` (`allowed_hosts` / `allowed_origins`).
+ *
+ * Las listas extra existen para despliegues detrás de un proxy inverso o
+ * con un hostname/TLS propio: ahí el `Origin` que manda el navegador no
+ * coincide con el bind interno del hub. Se configuran en `config.server`
+ * (no se editan desde la UI porque se leen al arrancar).
+ */
 export function bindAllowlists(
   host: string,
   port: number,
+  extra?: ExtraAllowlists,
 ): { allowedHosts: string[]; allowedOrigins: string[] } {
+  const extraHosts = stringList(extra?.allowedHosts)
+    .map((h) => h.trim())
+    .filter(Boolean);
+  const extraOrigins = stringList(extra?.allowedOrigins)
+    .map(normalizeOrigin)
+    .filter((o): o is string => o !== null);
   const h0 = bareHost(host.trim());
   if (WILDCARD_HOSTS.has(h0)) {
-    return { allowedHosts: [], allowedOrigins: [] };
+    // Wildcard: sin chequeo implícito; si el operador declaró listas
+    // extra, se respetan (útil para restringir un deploy LAN con token).
+    return {
+      allowedHosts: [...new Set(extraHosts)],
+      allowedOrigins: [...new Set(extraOrigins)],
+    };
   }
-  const allowedHosts = new Set<string>();
-  const allowedOrigins = new Set<string>();
+  const allowedHosts = new Set<string>(extraHosts);
+  const allowedOrigins = new Set<string>(extraOrigins);
   for (const h of [h0, "127.0.0.1", "localhost", "::1"]) {
     // IPv6 entre corchetes tanto en `Host` como en `Origin`.
     const hp = h.includes(":") ? `[${h}]` : h;
     allowedHosts.add(`${hp}:${port}`);
     allowedOrigins.add(`http://${hp}:${port}`);
+    // Mismo host bajo TLS (proxy inverso que termina https).
+    allowedOrigins.add(`https://${hp}:${port}`);
   }
   return { allowedHosts: [...allowedHosts], allowedOrigins: [...allowedOrigins] };
 }
@@ -188,21 +477,7 @@ export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
     model_id?: unknown;
     dim?: unknown;
   } | null;
-  if (
-    !embedding ||
-    typeof embedding.model_id !== "string" ||
-    !embedding.model_id.trim()
-  ) {
-    errors.push("config.embedding.model_id falta o está vacío");
-  }
-  if (
-    !embedding ||
-    !isFiniteNumber(embedding.dim) ||
-    !Number.isInteger(embedding.dim) ||
-    embedding.dim <= 0
-  ) {
-    errors.push("config.embedding.dim inválido (debe ser entero > 0)");
-  }
+  errors.push(...validateEmbeddingValue(embedding));
 
   // --- A1: identidad del índice (index_meta) vs config ---
   const meta = await pg.query<{ model_id: string; dim: number }>(
@@ -252,40 +527,23 @@ export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
     }
   }
 
-  // --- curator.timeout_ms (deuda H8 cerrada) ---
-  // Opcional: absent/undefined = 0 (sin timeout, comportamiento
-  // histórico). Entero en 0..CURATOR_MAX_TIMEOUT_MS; 0 desactiva.
+  // --- curator (timeout_ms de la deuda H8 + api_key opcional) ---
   const curator = (await getConfig(pg, "curator")) as {
     url?: unknown;
     model?: unknown;
     timeout_ms?: unknown;
+    api_key?: unknown;
   } | null;
-  if (curator && curator.timeout_ms !== undefined) {
-    if (
-      !isFiniteNumber(curator.timeout_ms) ||
-      !Number.isInteger(curator.timeout_ms) ||
-      curator.timeout_ms < 0 ||
-      curator.timeout_ms > CURATOR_MAX_TIMEOUT_MS
-    ) {
-      errors.push(
-        `config.curator.timeout_ms inválido (${String(curator.timeout_ms)}): debe ser entero entre 0 y ${CURATOR_MAX_TIMEOUT_MS} (0 = sin timeout)`,
-      );
-    }
-  }
+  errors.push(...validateCuratorValue(curator));
 
-  // --- decision.thresholds (M6) ---
+  // --- decision (thresholds + api_key opcional) ---
   const decision = (await getConfig(pg, "decision")) as {
+    provider?: unknown;
+    url?: unknown;
+    api_key?: unknown;
     thresholds?: { high?: unknown; low?: unknown };
   } | null;
-  const th = decision?.thresholds;
-  if (
-    !th ||
-    !isFiniteNumber(th.high) ||
-    !isFiniteNumber(th.low) ||
-    !(th.low > 0 && th.low < th.high && th.high <= 1)
-  ) {
-    errors.push("config.decision.thresholds inválido (se requiere 0 < low < high <= 1)");
-  }
+  errors.push(...validateDecisionValue(decision));
 
   // --- server (M6) ---
   // `maxSessions` es opcional (P2 post-fix H8): permite ajustar el límite de
@@ -296,63 +554,21 @@ export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
     token?: unknown;
     maxSessions?: unknown;
   } | null;
-  if (
-    !server ||
-    typeof server.host !== "string" ||
-    !server.host ||
-    !isFiniteNumber(server.port) ||
-    !Number.isInteger(server.port) ||
-    server.port < 1 ||
-    server.port > 65535 ||
-    !(server.token === null || typeof server.token === "string") ||
-    !(
-      server.maxSessions === undefined ||
-      (isFiniteNumber(server.maxSessions) &&
-        Number.isInteger(server.maxSessions) &&
-        server.maxSessions >= 1 &&
-        server.maxSessions <= 1000)
-    )
-  ) {
-    errors.push(
-      "config.server inválido (host, port 1-65535, token string|null, maxSessions entero 1-1000 opcional)",
-    );
-  }
+  errors.push(...validateServerValue(server));
 
-  // --- schedule (M6) ---
+  // --- schedule (M6 + cron parseado) ---
   const schedule = (await getConfig(pg, "schedule")) as {
     cron?: unknown;
     enabled?: unknown;
   } | null;
-  if (
-    !schedule ||
-    typeof schedule.cron !== "string" ||
-    !schedule.cron ||
-    typeof schedule.enabled !== "boolean"
-  ) {
-    errors.push("config.schedule inválido (cron string, enabled boolean)");
-  }
+  errors.push(...validateScheduleValue(schedule));
 
   // --- dedupe (M6) ---
   const dedupe = (await getConfig(pg, "dedupe")) as {
     remember_threshold?: unknown;
     candidate_threshold?: unknown;
   } | null;
-  if (
-    !dedupe ||
-    !isFiniteNumber(dedupe.remember_threshold) ||
-    !isFiniteNumber(dedupe.candidate_threshold) ||
-    !(
-      dedupe.remember_threshold > 0 &&
-      dedupe.remember_threshold <= 1 &&
-      dedupe.candidate_threshold > 0 &&
-      dedupe.candidate_threshold <= 1 &&
-      dedupe.candidate_threshold <= dedupe.remember_threshold
-    )
-  ) {
-    errors.push(
-      "config.dedupe inválido (0 < candidate_threshold <= remember_threshold <= 1)",
-    );
-  }
+  errors.push(...validateDedupeValue(dedupe));
 
   // --- claves completas ---
   for (const key of CONFIG_KEYS) {

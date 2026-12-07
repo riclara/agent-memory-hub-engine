@@ -25,11 +25,23 @@ const FETCH_TIMEOUT_MS = 60_000;
  * Si el signal externo se abortó, su `reason` (si es ToolError) se
  * propaga tal cual para no perder el mensaje del pipeline.
  */
+/**
+ * Headers de autenticación opcional para endpoints OpenAI-compatible.
+ * `config.curator.api_key` / `config.decision.api_key` (si están seteados)
+ * viajan como `Authorization: Bearer <key>`. Sin key no se envía el
+ * header (compatible con endpoints locales sin auth).
+ */
+function authHeaders(apiKey?: string): Record<string, string> {
+  const key = apiKey?.trim();
+  return key ? { authorization: `Bearer ${key}` } : {};
+}
+
 async function postJson(
   url: string,
   body: unknown,
   what: string,
   outerSignal?: AbortSignal,
+  apiKey?: string,
 ): Promise<unknown> {
   const httpTimeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
   const signal = outerSignal
@@ -38,7 +50,7 @@ async function postJson(
   try {
     const res = await fetch(url, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...authHeaders(apiKey) },
       body: JSON.stringify(body),
       signal,
     });
@@ -105,17 +117,66 @@ function parseJsonBlock(text: string, what: string): unknown {
 const RECORD_TYPES_LIST =
   "fact|event|instruction|preference|decision|link";
 
+export const RECORD_TYPES: RecordType[] = [
+  "fact",
+  "event",
+  "instruction",
+  "preference",
+  "decision",
+  "link",
+];
+
+/**
+ * Normaliza la URL del LLM. Acepta:
+ *   - base (`http://localhost:4000`) → `/v1/chat/completions`
+ *   - versión (`https://openrouter.ai/api/v1`) → `/chat/completions`
+ *   - endpoint completo (se respeta tal cual)
+ * Otras rutas custom se dejan intactas (no adivinamos).
+ */
+export function chatCompletionsUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    const path = u.pathname.replace(/\/+$/, "");
+    if (path === "") u.pathname = "/v1/chat/completions";
+    else if (/\/chat\/completions$/.test(path)) u.pathname = path;
+    else if (/\/v\d+(?:\.\d+)?$/.test(path)) {
+      u.pathname = `${path}/chat/completions`;
+    }
+    return u.toString();
+  } catch {
+    return raw;
+  }
+}
+
+/** Idem para TypeSafe System One: base → `/v1/systemone`. */
+export function systemOneUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    const path = u.pathname.replace(/\/+$/, "");
+    if (path === "") u.pathname = "/v1/systemone";
+    else if (/\/systemone$/.test(path)) u.pathname = path;
+    else if (/\/v\d+(?:\.\d+)?$/.test(path)) u.pathname = `${path}/systemone`;
+    return u.toString();
+  } catch {
+    return raw;
+  }
+}
+
 /**
  * CuratorLLMProvider sobre cualquier endpoint OpenAI-compatible
  * (`/chat/completions`): config.curator.url + config.curator.model.
  */
 export class OpenAICompatibleLLM implements CuratorLLMProvider {
   readonly id: string;
+  private readonly url: string;
 
   constructor(
-    private readonly url: string,
+    url: string,
     private readonly model: string,
+    /** API key opcional (config.curator.api_key) → Authorization: Bearer. */
+    private readonly apiKey?: string,
   ) {
+    this.url = chatCompletionsUrl(url);
     this.id = `openai-compatible:${model}`;
   }
 
@@ -136,6 +197,7 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
       },
       "curador LLM",
       opts?.signal,
+      this.apiKey,
     );
     return chatContent(res);
   }
@@ -218,10 +280,231 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
   }
 }
 
+const TYPE_CRITERIA: Record<RecordType, string> = {
+  fact: "Hecho estable y verificable",
+  event: "Suceso con contexto temporal",
+  instruction: "Instrucción o procedimiento a seguir",
+  preference: "Preferencia estable del usuario",
+  decision: "Decisión tomada",
+  link: "Referencia o enlace a otro recurso",
+};
+
+type TypeSafeAnswer = {
+  type?: string;
+  noul?: unknown;
+  choice?: unknown;
+  confidence?: unknown;
+};
+
 /**
- * DecisionProvider sobre un endpoint HTTP que acepta
- * `POST {question}` y responde un `Decision` (Jev u otro System
- * One). Contrato mínimo documentado en docs/curator.md.
+ * DecisionProvider real para **TypeSafe System One / Jev**
+ * (`POST /v1/systemone`). Contrato:
+ *   request  { model, state, questions: { name: {type, instructions, criteria?} } }
+ *   response { model, answers: { name: {type, noul|choice, confidence?} }, usage }
+ *
+ * Mapeo a `Decision`:
+ * - noul (preguntas duplicate/contradiction/corroboration): `noul` es la
+ *   probabilidad de "sí" (0..1) → `yes = noul >= 0.5`, `confidence = noul`.
+ * - type: pregunta `choice` con los 6 record types → `type` + `confidence`.
+ * - duplicate: además pregunta `action` (choice store/update/merge/skip)
+ *   para no insertar duplicados cuando el juez propone otra acción.
+ */
+export class TypeSafeDecisionProvider implements DecisionProvider {
+  readonly id: string;
+  private readonly url: string;
+
+  constructor(
+    url: string,
+    private readonly model: string,
+    /** API key opcional (config.decision.api_key) → Authorization: Bearer. */
+    private readonly apiKey?: string,
+  ) {
+    this.url = systemOneUrl(url);
+    this.id = `typesafe:${model}`;
+  }
+
+  private buildRequest(question: DecisionQuestion): {
+    model: string;
+    state: unknown;
+    questions: Record<string, unknown>;
+  } {
+    switch (question.kind) {
+      case "duplicate":
+        return {
+          model: this.model,
+          state: {
+            afirmacion_a: question.a,
+            afirmacion_b: question.b,
+          },
+          questions: {
+            duplicate: {
+              type: "noul",
+              instructions:
+                "Las dos afirmaciones expresan el mismo hecho, conocimiento o información (son duplicados)?",
+            },
+            action: {
+              type: "choice",
+              instructions:
+                "Si son duplicados, ¿qué acción corresponde sobre la memoria existente?",
+              criteria: {
+                skip: "La afirmación existente ya cubre el contenido; no agregar nada",
+                update:
+                  "La nueva afirmación mejora, corrige o reemplaza a la existente",
+                merge:
+                  "Ambas aportan matices; fusionarlas conservando la evidencia",
+                store: "Solo se solapan parcialmente; guardar la nueva igual",
+              },
+            },
+          },
+        };
+      case "contradiction":
+        return {
+          model: this.model,
+          state: {
+            afirmacion_a: question.a,
+            afirmacion_b: question.b,
+          },
+          questions: {
+            contradiction: {
+              type: "noul",
+              instructions:
+                "Las dos afirmaciones se contradicen (no pueden ser verdaderas al mismo tiempo)?",
+            },
+          },
+        };
+      case "corroboration":
+        return {
+          model: this.model,
+          state: {
+            record: question.record,
+            evidencia: question.evidence,
+          },
+          questions: {
+            corroboration: {
+              type: "noul",
+              instructions:
+                "La evidencia corrobora o respalda el record indicado?",
+            },
+          },
+        };
+      case "type":
+        return {
+          model: this.model,
+          state: { texto: question.text },
+          questions: {
+            type: {
+              type: "choice",
+              instructions: "¿Qué tipo de record es este texto?",
+              criteria: TYPE_CRITERIA,
+            },
+          },
+        };
+    }
+  }
+
+  async decide(
+    question: DecisionQuestion,
+    opts?: ProviderCallOptions,
+  ): Promise<Decision> {
+    const res = (await postJson(
+      this.url,
+      this.buildRequest(question),
+      "decisión (TypeSafe/SystemOne)",
+      opts?.signal,
+      this.apiKey,
+    )) as { answers?: Record<string, TypeSafeAnswer> };
+    const answers = res.answers;
+    if (!answers || typeof answers !== "object") {
+      throw new ToolError(
+        "curator_unavailable",
+        "TypeSafe: respuesta sin answers",
+      );
+    }
+
+    if (question.kind === "type") {
+      const a = answers.type;
+      const confidence = Number(a?.confidence);
+      if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+        throw new ToolError(
+          "curator_unavailable",
+          `TypeSafe: confidence inválida para type: ${String(a?.confidence)}`,
+        );
+      }
+      const choice = typeof a?.choice === "string" ? a.choice : "";
+      const type = RECORD_TYPES.includes(choice as RecordType)
+        ? (choice as RecordType)
+        : undefined;
+      return {
+        yes: type !== undefined,
+        type,
+        confidence,
+        reason: `typesafe:${choice}`,
+      };
+    }
+
+    const a =
+      answers[question.kind] ??
+      answers.duplicate ??
+      answers.contradiction ??
+      answers.corroboration;
+    const p = Number(a?.noul);
+    if (!Number.isFinite(p) || p < 0 || p > 1) {
+      throw new ToolError(
+        "curator_unavailable",
+        `TypeSafe: noul inválido (${String(a?.noul)})`,
+      );
+    }
+    const decision: Decision = {
+      yes: p >= 0.5,
+      confidence: p,
+      reason: `typesafe noul=${p.toFixed(3)}`,
+    };
+    if (question.kind === "duplicate") {
+      const action = answers.action?.choice;
+      if (
+        action === "skip" ||
+        action === "update" ||
+        action === "merge" ||
+        action === "store"
+      ) {
+        decision.action = action;
+      }
+    }
+    return decision;
+  }
+}
+
+/**
+ * Selector de provider (config.decision.provider):
+ * - `jev` / `typesafe` / `systemone` → TypeSafe System One real.
+ * - cualquier otro id → contrato HTTP legacy `POST {question}` (para
+ *   implementaciones propias; se mantiene por compatibilidad).
+ */
+export function createDecisionProvider(cfg: {
+  provider: string;
+  url: string;
+  apiKey?: string;
+  model?: string;
+}): DecisionProvider {
+  const provider = cfg.provider.trim().toLowerCase();
+  if (
+    provider === "jev" ||
+    provider === "typesafe" ||
+    provider === "systemone"
+  ) {
+    return new TypeSafeDecisionProvider(
+      cfg.url,
+      cfg.model?.trim() || "jev-latest",
+      cfg.apiKey,
+    );
+  }
+  return new HttpDecisionProvider(cfg.url, cfg.provider, cfg.apiKey);
+}
+
+/**
+ * DecisionProvider legacy sobre un endpoint HTTP que acepta
+ * `POST {question}` y responde `{yes, confidence, ...}`. Se usa solo si
+ * `config.decision.provider` no es TypeSafe (`jev`).
  */
 export class HttpDecisionProvider implements DecisionProvider {
   readonly id: string;
@@ -229,6 +512,8 @@ export class HttpDecisionProvider implements DecisionProvider {
   constructor(
     private readonly url: string,
     providerId = "jev",
+    /** API key opcional (config.decision.api_key) → Authorization: Bearer. */
+    private readonly apiKey?: string,
   ) {
     this.id = `${providerId}:${url}`;
   }
@@ -237,7 +522,13 @@ export class HttpDecisionProvider implements DecisionProvider {
     question: DecisionQuestion,
     opts?: ProviderCallOptions,
   ): Promise<Decision> {
-    const res = await postJson(this.url, { question }, "decisión (Jev)", opts?.signal);
+    const res = await postJson(
+      this.url,
+      { question },
+      "decisión (Jev)",
+      opts?.signal,
+      this.apiKey,
+    );
     const d = res as Record<string, unknown>;
     const confidence = Number(d.confidence);
     if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {

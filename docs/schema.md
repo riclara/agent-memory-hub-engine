@@ -42,14 +42,18 @@ Claves previstas (validadas al arrancar):
 | key | contenido |
 |---|---|
 | `embedding` | `{"model_id": "paraphrase-multilingual-MiniLM-L12-v2", "dim": 384}` |
-| `curator` | `{"url": "...", "model": "qwen-35b \| deepseek-flash-4.1", "timeout_ms": 0}` — LLM generativo (D12); `timeout_ms` entero 0..86400000 (0 = sin timeout) |
-| `decision` | `{"provider": "jev", "url": "...", "thresholds": {...}}` — decisiones tipadas (D12) |
-| `schedule` | `{"cron": "0 3 * * *", "enabled": true}` |
-| `server` | `{"host": "127.0.0.1", "port": 8787, "token": "..."}` — transporte MCP HTTP (D2) |
-| `dedupe` | `{"remember_threshold": 0.92, "candidate_threshold": 0.85}` — umbral de escritura (contrato MCP) y de candidatas del curador (curator.md) |
+| `curator` | `{"url": "...", "model": "qwen-35b \| deepseek-flash-4.1", "api_key": "...", "timeout_ms": 0}` — LLM generativo (D12); `api_key` opcional (`Authorization: Bearer`); `timeout_ms` entero 0..86400000 (0 = sin timeout) |
+| `decision` | `{"provider": "jev", "url": "...", "model": "jev-latest", "api_key": "...", "thresholds": {...}}` — decisiones tipadas (D12); `provider=jev\|typesafe` usa el contrato real de TypeSafe System One (`model` obligatorio para ese provider); `api_key` opcional |
+| `schedule` | `{"cron": "0 3 * * *", "enabled": true}` — se re-lee cada 30 s (H9: editable en `/ui/config`) |
+| `server` | `{"host": "127.0.0.1", "port": 8787, "token": "...", "maxSessions": 100, "allowed_hosts": [], "allowed_origins": []}` — transporte MCP HTTP (D2); las listas extra se leen al arrancar (proxy/hostname; también `AMH_ALLOWED_HOSTS`/`AMH_ALLOWED_ORIGINS`) |
+| `dedupe` | `{"remember_threshold": 0.5, "candidate_threshold": 0.45}` — umbral de escritura (contrato MCP) y de candidatas del curador (curator.md). Calibrado con MiniLM multilingual: paráfrasis ≥ 0.62, distintos ≤ 0.30 (dogfood dic 2026) |
 
 **Regla D4**: al arrancar, `embedding.model_id` + `dim` deben matchear
 con lo vectorizado en `records`/`raw_entries`; si no, fail loud.
+
+**H9**: `curator`, `decision` y `schedule` son editables desde
+`/ui/config` (validación por clave con los mismos validadores de
+`validateConfig`). `embedding` y `server` siguen siendo solo-CLI/DB.
 
 ## 3. `jobs` — cola del curador (D6)
 

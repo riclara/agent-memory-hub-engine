@@ -141,13 +141,19 @@ Síntesis: **NapMem** aporta la navegación granular con provenance;
 - `run_curator` — trigger manual del schedule (D6).
 - `review_queue` / `resolve_review` — cola de revisión humana (D13).
 
-### D11. Interfaz de navegación MD — solo lectura (entregable inicial)
+### D11. Interfaz de navegación MD — lectura + configuración (H9)
 - Servidor HTTP mínimo **dentro del mismo proceso del hub** (comparte
   proceso y config `server` con el MCP server, D2: mismo host/puerto
   base, rutas bajo `/ui`). Sin auth propia en v1; si el hub tiene
   `server.token`, la UI también lo requiere.
-- **Solo lectura**: navegar, ver, buscar. La edición sigue vía
-  herramientas MCP; no se construye CRUD web.
+- **Lectura general**: navegar, ver, buscar. La escritura de
+  conocimiento sigue vía herramientas MCP; no se construye CRUD web.
+- **Excepción H9 — `/ui/config`**: única superficie de escritura,
+  acotada a la tabla `config`: modelos del curador (LLM
+  OpenAI-compatible + decision provider, con `api_key` opcional) y
+  horario (`cron` + `enabled`). El scheduler re-lee el horario cada
+  30 s, así que no hace falta reiniciar. Embeddings y bind del server
+  quedan fuera (cambiarlos exige reindexar / reiniciar, D4).
 - Vistas:
   - Inicio: profile + topic tracks + lista de records filtrable por
     tipo/estado + **sección "Pendiente de revisión"** (items `pending`
@@ -156,6 +162,7 @@ Síntesis: **NapMem** aporta la navegación granular con provenance;
     y links navegables a evidencia raw y records relacionados
     (`supports`/`contradicts`/`supersedes`).
   - Buscador: reutiliza el `search` híbrido (D5/D10).
+  - Configuración: modelos del curador + horario (H9).
 - Stack mínimo propuesto: Hono/Fastify + `markdown-it`, server-rendered,
   sin framework frontend.
 - El export a vault MD / disco queda para fases posteriores (la vista

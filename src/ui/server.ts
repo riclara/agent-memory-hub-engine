@@ -6,9 +6,11 @@
 // validaciones y mapeo de errores por `guard`). Errores ToolError se
 // renderizan como página amigable con el status del contrato.
 
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { Hono, type Context, type Next } from "hono";
 import { ToolError } from "../memory/errors.js";
 import type { MemoryService } from "../memory/service.js";
+import type { SettingsService } from "../settings/service.js";
 import { REVIEW_STATUSES } from "../memory/types.js";
 import { errorPage, loginPage, parseCookie } from "./render.js";
 import {
@@ -19,10 +21,12 @@ import {
   recordsListView,
   reviewView,
   searchView,
+  settingsView,
   trackDetailView,
   tracksListView,
   type RecordsFilters,
   type SearchFilters,
+  type SettingsFormValues,
 } from "./views.js";
 
 export interface UiAppOptions {
@@ -35,6 +39,12 @@ export interface UiAppOptions {
    */
   allowedHosts?: string[];
   allowedOrigins?: string[];
+  /**
+   * Configuración editable (H9). Si se provee, se registra `/ui/config`
+   * (modelos del curador + schedule). Sin él, la UI queda como v1
+   * (solo lectura) y `/ui/config` responde 404.
+   */
+  settings?: SettingsService;
 }
 
 const TOKEN_COOKIE = "amh_token";
@@ -59,6 +69,15 @@ function statusForCode(code: string): 400 | 404 | 500 {
   if (code === "not_found") return 404;
   if (code === "validation") return 400;
   return 500;
+}
+
+/** ¿El Origin apunta a loopback? (cualquier puerto; http o https) */
+function isLoopbackOrigin(url: URL): boolean {
+  const h = url.hostname.toLowerCase();
+  // `*.localhost` está reservado y resuelve a loopback por especificación.
+  if (h === "localhost" || h.endsWith(".localhost")) return true;
+  if (h === "::1" || h === "[::1]") return true;
+  return /^127(\.\d{1,3}){3}$/.test(h);
 }
 
 /** Renderiza el HTML de fn, o una página de error amigable. */
@@ -127,6 +146,22 @@ function reqParam(c: Context, name: string): string {
   return v;
 }
 
+/** Cuerpo de formulario (solo campos de texto; los File se ignoran). */
+async function readForm(c: Context): Promise<Record<string, string>> {
+  const body = await c.req.parseBody();
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(body)) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return out;
+}
+
+const SAVED_MESSAGES: Record<string, string> = {
+  curator: "Modelos del curador guardados.",
+  decision: "Decision provider guardado.",
+  schedule: "Horario del curador guardado. Aplica en el próximo tick (≤30 s).",
+};
+
 /**
  * Construye la app Hono con las 9 rutas de /ui. `service` provee todas
  * las lecturas; `opts.token` activa la auth si está definido.
@@ -140,6 +175,17 @@ export function createUiApp(
   // token igual que resolveUiBind (""/espacios → null = sin auth), no solo
   // el CLI. El bind loopback sin token lo garante resolveUiBind (D2).
   const auth = makeAuth(opts.token?.trim() || null);
+  // Token CSRF de esta instancia (H9-fix): se embebe como hidden en los
+  // formularios de /ui/config y se compara en los POST. Es la única
+  // protección de escritura cuando el navegador manda `Origin: null`
+  // (iframe sandbox/webview) o cuando un proxy reescribe el Origin.
+  const csrfToken = randomBytes(32).toString("base64url");
+  const validCsrf = (value: string | undefined): boolean => {
+    if (!value) return false;
+    const got = Buffer.from(value);
+    const want = Buffer.from(csrfToken);
+    return got.length === want.length && timingSafeEqual(got, want);
+  };
 
   // Encabezados de seguridad en todas las respuestas (incl. errores).
   app.use("*", async (c, next) => {
@@ -148,28 +194,88 @@ export function createUiApp(
   });
 
   // Protección contra DNS rebinding (P1 review H8): valida Host/Origin
-  // contra las allowlists del bind resuelto. Opt-in — si no se Proveen
-  // allowlists no se chequea (los tests de H7 llaman createUiApp sinellas).
+  // contra las allowlists del bind resuelto. Opt-in — si no se proveen
+  // allowlists no se chequea (los tests de H7 llaman createUiApp sin ellas).
   // Las requests sin Origin (clientes no-browser) pasan; el rebinding se
   // detecta por el Host.
+  //
+  // H9-fix: un `Origin` cuyo authority coincide con el `Host` ya validado
+  // es same-origin y se acepta (cubre `https` de un proxy local). Para
+  // proxies que reescriben el `Host`, el operador declara
+  // `server.allowed_origins` (se suma a la allowlist al arrancar).
   if (opts.allowedHosts !== undefined || opts.allowedOrigins !== undefined) {
     const allowedHosts = opts.allowedHosts ?? [];
-    const allowedOrigins = opts.allowedOrigins ?? [];
+    const allowedOrigins = new Set(
+      (opts.allowedOrigins ?? []).map((o) => o.trim().replace(/\/$/, "")),
+    );
+    const originAllowed = (
+      origin: string,
+      host: string | undefined,
+    ): boolean => {
+      if (allowedOrigins.has(origin.trim().replace(/\/$/, ""))) return true;
+      let parsed: URL;
+      try {
+        parsed = new URL(origin);
+      } catch {
+        return false;
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return false;
+      }
+      // Same-origin: el Host ya pasó la allowlist (arriba).
+      if (allowedHosts.length > 0 && host !== undefined) {
+        if (parsed.host === host) return true;
+        if (allowedHosts.includes(parsed.host)) return true;
+      }
+      // H9-fix: loopback con cualquier puerto/esquema. Un hub local puede
+      // servirse a través de un túnel o proxy local (SSH -L, port-forward
+      // del IDE, Orca, etc.) y el Origin legítimo sigue siendo loopback.
+      // El vector de DNS rebinding usa un DOMINIO atacante, no loopback.
+      return isLoopbackOrigin(parsed);
+    };
+
     app.use("*", async (c, next) => {
       const host = c.req.header("Host");
       if (
         allowedHosts.length > 0 &&
         (host === undefined || !allowedHosts.includes(host))
       ) {
-        return c.text("Forbidden: Host no permitido", 403);
+        console.warn(
+          `[amh] UI: Host no permitido (${host ?? "(ausente)"}); permitidos: ${allowedHosts.join(", ")}`,
+        );
+        return c.text(
+          `Forbidden: Host no permitido (${host ?? "ausente"}). ` +
+            `Permitidos: ${allowedHosts.join(", ")}`,
+          403,
+        );
       }
       const origin = c.req.header("Origin");
+      // Un `Origin: null` (contexto de origen opaco: iframe sandbox,
+      // webview, file://) no se puede validar por allowlist. Para los POST
+      // de /ui/config se deja pasar SOLO si el handler valida el token
+      // CSRF del formulario (ver abajo): un sitio ajeno también manda
+      // `null`, pero no puede leer el token del HTML. El Host ya se validó.
+      const opaqueSettingsPost =
+        origin === "null" &&
+        c.req.method === "POST" &&
+        c.req.path.startsWith("/ui/config/");
       if (
-        allowedOrigins.length > 0 &&
+        !opaqueSettingsPost &&
+        allowedOrigins.size > 0 &&
         origin !== undefined &&
-        !allowedOrigins.includes(origin)
+        !originAllowed(origin, host)
       ) {
-        return c.text("Forbidden: Origin no permitido", 403);
+        console.warn(
+          `[amh] UI: Origin no permitido (${origin}); ` +
+            `Host: ${host ?? "(ausente)"}. Si entrás por un proxy/hostname, ` +
+            `agregá el Origin a config.server.allowed_origins.`,
+        );
+        return c.text(
+          `Forbidden: Origin no permitido (${origin}). Host recibido: ${host ?? "ausente"}. ` +
+            `Si entrás por un proxy, hostname o TLS propio, agregá ese Origin a ` +
+            `config.server.allowed_origins y reiniciá el hub.`,
+          403,
+        );
       }
       await next();
     });
@@ -332,6 +438,338 @@ export function createUiApp(
       return reviewView(queue.items, queue.pendientes_total, estado);
     }),
   );
+
+  // 10. Configuración (H9): única superficie de escritura de la UI.
+  // Modelos del curador + horario del schedule. Los POST validan con los
+  // mismos validadores que `validateConfig` (por clave) y persisten en
+  // `config`; el scheduler los re-lee solo.
+  if (opts.settings) {
+    const settings = opts.settings;
+
+    // Drafts server-side para "Probar" / "Ver modelos" con una API key
+    // recién tipeada: el formulario nunca re-renderiza la key, así que se
+    // guarda en memoria (TTL 10 min) y viaja como id opaco (hidden). Al
+    // guardar, el handler recupera la key del draft. Nunca se serializa.
+    const drafts = new Map<string, { url: string; apiKey: string; createdAt: number }>();
+    const DRAFT_TTL_MS = 10 * 60_000;
+
+    const newDraft = (url: string, apiKey: string): string => {
+      if (drafts.size >= 50) {
+        const oldest = [...drafts.entries()].sort(
+          (a, b) => a[1].createdAt - b[1].createdAt,
+        )[0];
+        if (oldest) drafts.delete(oldest[0]);
+      }
+      const id = randomBytes(16).toString("base64url");
+      drafts.set(id, { url, apiKey, createdAt: Date.now() });
+      return id;
+    };
+
+    const draftApiKey = (id: string | undefined): string | undefined => {
+      if (!id) return undefined;
+      const d = drafts.get(id);
+      if (!d) return undefined;
+      if (Date.now() - d.createdAt > DRAFT_TTL_MS) {
+        drafts.delete(id);
+        return undefined;
+      }
+      d.createdAt = Date.now();
+      return d.apiKey;
+    };
+
+    /** Id de draft para el form: reusa el enviado o crea uno si hay key. */
+    const draftForForm = (b: Record<string, string>): string | undefined => {
+      if (b.draft && drafts.has(b.draft)) {
+        draftApiKey(b.draft);
+        return b.draft;
+      }
+      const typed = (b.api_key ?? "").trim();
+      return typed ? newDraft((b.url ?? "").trim(), typed) : undefined;
+    };
+
+    /** Key efectiva: la tipeada en el form o la del draft (o undefined). */
+    const apiKeyForForm = (b: Record<string, string>): string | undefined => {
+      const typed = (b.api_key ?? "").trim();
+      return typed ? typed : draftApiKey(b.draft);
+    };
+
+    const renderWithError = async (
+      c: Context,
+      err: unknown,
+      values: SettingsFormValues,
+    ): Promise<Response> => {
+      if (!(err instanceof ToolError) || err.code !== "validation") throw err;
+      const snapshot = await settings.snapshot();
+      return c.html(
+        settingsView(snapshot, {
+          flash: { errors: err.message.split("; ") },
+          values,
+          csrf: csrfToken,
+        }),
+        400,
+      );
+    };
+
+    app.get("/ui/config", auth, (c) =>
+      renderPage(c, async () => {
+        const snapshot = await settings.snapshot();
+        const saved = c.req.query("saved") ?? "";
+        const ok = SAVED_MESSAGES[saved];
+        return settingsView(snapshot, {
+          flash: ok ? { ok } : undefined,
+          csrf: csrfToken,
+        });
+      }),
+    );
+
+    app.post("/ui/config/curator", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      try {
+        await settings.updateCurator({
+          url: b.url,
+          model: b.model,
+          timeoutMs: b.timeout_ms,
+          apiKey: apiKeyForForm(b),
+          clearApiKey: b.clear_api_key,
+        });
+        if (b.draft) drafts.delete(b.draft);
+        return c.redirect("/ui/config?saved=curator", 303);
+      } catch (err) {
+        return renderWithError(c, err, {
+          curator: {
+            url: b.url ?? "",
+            model: b.model ?? "",
+            timeout_ms: b.timeout_ms ?? "",
+          },
+        });
+      }
+    });
+
+    app.post("/ui/config/decision", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      try {
+        await settings.updateDecision({
+          provider: b.provider,
+          url: b.url,
+          model: b.model,
+          high: b.high,
+          low: b.low,
+          apiKey: apiKeyForForm(b),
+          clearApiKey: b.clear_api_key,
+        });
+        if (b.draft) drafts.delete(b.draft);
+        return c.redirect("/ui/config?saved=decision", 303);
+      } catch (err) {
+        return renderWithError(c, err, {
+          decision: {
+            provider: b.provider ?? "",
+            url: b.url ?? "",
+            model: b.model ?? "",
+            high: b.high ?? "",
+            low: b.low ?? "",
+          },
+        });
+      }
+    });
+
+    // Probe / listado de modelos (H9): usan los valores del formulario
+    // (sin necesidad de guardar) y no persisten nada. El resultado va al
+    // flash; los valores tipeados se conservan para poder guardarlos.
+    const renderProbe = async (
+      c: Context,
+      probe: () => Promise<{ ok: boolean; detail: string }>,
+      values: SettingsFormValues,
+      draft?: string,
+    ): Promise<Response> => {
+      try {
+        const result = await probe();
+        const snapshot = await settings.snapshot();
+        return c.html(
+          settingsView(snapshot, {
+            flash: result.ok
+              ? { ok: result.detail }
+              : { errors: [result.detail] },
+            values,
+            draft,
+            csrf: csrfToken,
+          }),
+        );
+      } catch (err) {
+        if (!(err instanceof ToolError) || err.code !== "validation") throw err;
+        const snapshot = await settings.snapshot();
+        return c.html(
+          settingsView(snapshot, {
+            flash: { errors: err.message.split("; ") },
+            values,
+            draft,
+            csrf: csrfToken,
+          }),
+          400,
+        );
+      }
+    };
+
+    const curatorValues = (b: Record<string, string>): SettingsFormValues => ({
+      curator: {
+        url: (b.url ?? "").trim(),
+        model: (b.model ?? "").trim(),
+        timeout_ms: b.timeout_ms ?? "0",
+      },
+    });
+
+    const decisionValues = (b: Record<string, string>): SettingsFormValues => ({
+      decision: {
+        provider: (b.provider ?? "").trim(),
+        url: (b.url ?? "").trim(),
+        model: (b.model ?? "").trim(),
+        high: b.high ?? "",
+        low: b.low ?? "",
+      },
+    });
+
+    app.post("/ui/config/curator/test", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      return renderProbe(
+        c,
+        () =>
+          settings.probeCurator({
+            url: b.url,
+            model: b.model,
+            apiKey: apiKeyForForm(b),
+            clearApiKey: b.clear_api_key,
+          }),
+        curatorValues(b),
+        draftForForm(b),
+      );
+    });
+
+    app.post("/ui/config/curator/models", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      try {
+        const lookup = await settings.lookupCuratorModels({
+          url: b.url,
+          apiKey: apiKeyForForm(b),
+          clearApiKey: b.clear_api_key,
+        });
+        const snapshot = await settings.snapshot();
+        if (!lookup.result.ok) {
+          return c.html(
+            settingsView(snapshot, {
+              flash: { errors: [lookup.result.detail] },
+              values: curatorValues(b),
+              csrf: csrfToken,
+            }),
+            400,
+          );
+        }
+        const chosen =
+          (b.model ?? "").trim() &&
+          lookup.result.models.includes((b.model ?? "").trim())
+            ? b.model.trim()
+            : (lookup.result.models[0] ?? "");
+        const draft = newDraft(
+          lookup.connection.url,
+          lookup.connection.apiKey,
+        );
+        return c.html(
+          settingsView(snapshot, {
+            flash: {
+              ok: `${lookup.result.detail}. Elegí el modelo y guardá.`,
+            },
+            values: {
+              curator: {
+                url: lookup.connection.url,
+                model: chosen,
+                timeout_ms: b.timeout_ms ?? "0",
+              },
+            },
+            models: lookup.result.models,
+            draft,
+            csrf: csrfToken,
+          }),
+        );
+      } catch (err) {
+        if (!(err instanceof ToolError) || err.code !== "validation") throw err;
+        const snapshot = await settings.snapshot();
+        return c.html(
+          settingsView(snapshot, {
+            flash: { errors: err.message.split("; ") },
+            values: curatorValues(b),
+            csrf: csrfToken,
+          }),
+          400,
+        );
+      }
+    });
+
+    app.post("/ui/config/decision/test", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      return renderProbe(
+        c,
+        () =>
+          settings.probeDecision({
+            provider: b.provider,
+            url: b.url,
+            model: b.model,
+            apiKey: apiKeyForForm(b),
+            clearApiKey: b.clear_api_key,
+          }),
+        decisionValues(b),
+        draftForForm(b),
+      );
+    });
+
+    app.post("/ui/config/schedule", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      try {
+        await settings.updateSchedule({ cron: b.cron, enabled: b.enabled });
+        return c.redirect("/ui/config?saved=schedule", 303);
+      } catch (err) {
+        return renderWithError(c, err, {
+          schedule: {
+            cron: b.cron ?? "",
+            enabled: b.enabled === "1",
+          },
+        });
+      }
+    });
+  }
 
   return app;
 }

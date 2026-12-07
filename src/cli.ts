@@ -26,7 +26,9 @@ import {
   CURATOR_TASKS,
   CURATOR_MAX_TIMEOUT_MS,
   type CuratorTask,
+  type ScheduleConfig,
 } from "./curator/index.js";
+import { SettingsService } from "./settings/index.js";
 import { createMcpHandler } from "./mcp/index.js";
 import { buildServiceUnit } from "./systemd.js";
 
@@ -161,29 +163,38 @@ program
         `Aviso: no se pudieron recuperar jobs colgados (${String(err)}).`,
       );
     }
-    // H6: schedule del curador si está habilitado en config.
+    // H6/H9: schedule del curador. Se arranca SIEMPRE con una fuente
+    // dinámica (`getSchedule`): si está deshabilitado no corre, y un
+    // cambio desde /ui/config aplica en el próximo tick sin reiniciar.
     try {
-      const schedule = (await getConfig(store.pg, "schedule")) as {
-        cron: string;
-        enabled: boolean;
-      } | null;
-      if (schedule?.enabled) {
-        const scheduler = startScheduler({
-          cron: schedule.cron,
-          enabled: true,
-          run: async () => {
-            // Provider compartido (cierre de closure); las deps HTTP se
-            // barajan por corrida (sin red en su construcción).
-            const deps = await buildCuratorDeps(store.pg, provider);
-            const { resumen } = await runCurator(deps);
-            console.log(
-              `[amh] corrida del curador: ${JSON.stringify(resumen)}`,
-            );
-          },
-        });
-        process.on("SIGINT", () => scheduler.stop());
-        console.log(`Schedule del curador activo: ${schedule.cron}`);
-      }
+      const scheduler = startScheduler({
+        getSchedule: async () => {
+          const s = (await getConfig(store.pg, "schedule")) as
+            | ScheduleConfig
+            | null;
+          return s ?? { cron: "", enabled: false };
+        },
+        run: async () => {
+          // Provider compartido (cierre de closure); las deps HTTP se
+          // barajan por corrida (sin red en su construcción).
+          const deps = await buildCuratorDeps(store.pg, provider);
+          const { resumen } = await runCurator(deps);
+          console.log(
+            `[amh] corrida del curador: ${JSON.stringify(resumen)}`,
+          );
+        },
+        onError: (err) =>
+          console.error(`[amh] schedule del curador: ${String(err)}`),
+      });
+      process.on("SIGINT", () => scheduler.stop());
+      const initial = (await getConfig(store.pg, "schedule")) as
+        | ScheduleConfig
+        | null;
+      console.log(
+        initial?.enabled
+          ? `Schedule del curador activo: ${initial.cron}`
+          : "Schedule del curador desactivado (activalo en /ui/config)",
+      );
     } catch (err) {
       console.warn(`Aviso: schedule del curador no arrancó (${String(err)}).`);
     }
@@ -195,15 +206,43 @@ program
     try {
       const serverRaw = await getConfig(store.pg, "server");
       const bind = resolveUiBind(serverRaw, { host: "127.0.0.1", port: 8787 });
+      const serverCfg = serverRaw as {
+        allowed_hosts?: unknown;
+        allowed_origins?: unknown;
+        maxSessions?: number;
+      } | null;
       // Allowlists Host/Origin contra DNS rebinding (P1 review H8),
-      // derivadas del bind resuelto; se comparten entre /ui y /mcp.
-      const allow = bindAllowlists(bind.host, bind.port);
+      // derivadas del bind resuelto; se comparten entre /ui y /mcp. Las
+      // listas extra de config.server (proxy/hostname público) y de
+      // `AMH_ALLOWED_HOSTS` / `AMH_ALLOWED_ORIGINS` (coma-separadas) se
+      // suman — esta última es la vía rápida para un proxy/TLS propio.
+      const envList = (name: string): string[] =>
+        (process.env[name] ?? "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+      const allow = bindAllowlists(bind.host, bind.port, {
+        allowedHosts: [
+          ...(Array.isArray(serverCfg?.allowed_hosts)
+            ? serverCfg.allowed_hosts
+            : []),
+          ...envList("AMH_ALLOWED_HOSTS"),
+        ],
+        allowedOrigins: [
+          ...(Array.isArray(serverCfg?.allowed_origins)
+            ? serverCfg.allowed_origins
+            : []),
+          ...envList("AMH_ALLOWED_ORIGINS"),
+        ],
+      });
       const repo = PgMemoryRepository.fromStore(store.pg);
       const uiService = new MemoryService(repo, provider, "ui");
       const uiApp = createUiApp(uiService, {
         token: bind.token,
         allowedHosts: allow.allowedHosts,
         allowedOrigins: allow.allowedOrigins,
+        // H9: /ui/config (modelos del curador + schedule).
+        settings: new SettingsService(store.pg),
       });
       const mcp = createMcpHandler({
         pg: store.pg,
@@ -481,20 +520,31 @@ program
       const curator = (await getConfig(store.pg, "curator")) as {
         url?: string;
         model?: string;
+        api_key?: string;
       } | null;
       const decision = (await getConfig(store.pg, "decision")) as {
         url?: string;
         provider?: string;
+        api_key?: string;
+      } | null;
+      const schedule = (await getConfig(store.pg, "schedule")) as {
+        cron?: string;
+        enabled?: boolean;
       } | null;
       console.log(
         curator?.url
-          ? `✓ Curador configurado: ${curator.url} (${curator.model ?? "sin modelo"})`
-          : "· Curador sin configurar (el schedule del curador no correrá)",
+          ? `✓ Curador configurado: ${curator.url} (${curator.model ?? "sin modelo"}${curator.api_key ? ", con API key" : ""})`
+          : "· Curador sin configurar (configuralo en /ui/config o `amh doctor`)",
       );
       console.log(
         decision?.url
-          ? `✓ Decision provider configurado: ${decision.url} (${decision.provider ?? "?"})`
+          ? `✓ Decision provider configurado: ${decision.url} (${decision.provider ?? "?"}${decision.api_key ? ", con API key" : ""})`
           : "· Decision provider sin configurar (la curaduría de decisiones no correrá)",
+      );
+      console.log(
+        schedule?.enabled
+          ? `✓ Schedule del curador activo: ${schedule.cron}`
+          : `· Schedule del curador desactivado (cron: ${schedule?.cron ?? "?"}) — activalo en /ui/config`,
       );
     } finally {
       await store.close();

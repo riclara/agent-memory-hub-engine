@@ -1,7 +1,10 @@
 # Especificación de la interfaz MD — Agent Memory Hub
 
-> Materializa D11 (y D13 para la sección de revisión). **Solo lectura**:
-> navegar, ver, buscar. Escritura y resolución de revisión vía MCP.
+> Materializa D11 (y D13 para la sección de revisión), con la excepción
+> de configuración de H9. **Lectura general**: navegar, ver, buscar. La
+> escritura de conocimiento y la resolución de revisión siguen vía MCP.
+> **Única superficie de escritura**: `/ui/config` (modelos del curador +
+> horario del schedule), agregada en H9 y acotada a la tabla `config`.
 > Server-rendered, sin framework frontend; comparte proceso y config
 > `server` con el MCP server (D2). MCP en `/mcp`, UI en `/ui`.
 > Stack: Hono + `markdown-it`, CSS mínimo, sin build step.
@@ -19,6 +22,10 @@
 | `GET /ui/profile` | Profile renderizado |
 | `GET /ui/search?q=...` | Resultados del search híbrido |
 | `GET /ui/review` | Cola de revisión (D13) |
+| `GET /ui/config` | Configuración: modelos del curador + horario (H9) |
+| `POST /ui/config/curator` | Guarda LLM del curador (url/model/api_key/timeout) |
+| `POST /ui/config/decision` | Guarda decision provider + umbrales |
+| `POST /ui/config/schedule` | Guarda cron + enabled |
 
 Filtros siempre por querystring (links, sin JS):
 `/ui/records?tipo=decision&estado=learning&q=...&limite=50`.
@@ -80,6 +87,59 @@ Filtros siempre por querystring (links, sin JS):
   hace vía agente/MCP (`resolve_review`) o, si se quiere botones en
   la UI, es fase 2 (rompería el "solo lectura" — decisión consciente).
 
+### Configuración (`/ui/config`) — H9
+Única superficie de escritura de la UI; persiste en la tabla `config`.
+
+- **Modelos del curador**:
+  - Embeddings: **solo lectura** (modelo + dims); cambiarlo exige
+    reindexar (D4), no disponible en la UI.
+  - LLM generativo (OpenAI-compatible): `url` (acepta base, `.../v1` o
+    endpoint completo; se normaliza a `/v1/chat/completions`), `model`,
+    `api_key` opcional (se envía como `Authorization: Bearer`),
+    `timeout_ms` (0 = sin timeout).
+  - Decision provider: `provider` (`jev`/`typesafe` = contrato real de
+    TypeSafe System One; otro id = legacy `POST {question}`), `url`
+    (TypeSafe: base o `/v1/systemone`), `model` (ej. `jev-latest`,
+    requerido por TypeSafe), `api_key` opcional, umbrales `high`/`low`
+    (0 < low < high ≤ 1).
+  - La API key **nunca se re-renderiza**: la UI solo indica si hay una
+    guardada; dejar el campo vacío la conserva y `clear_api_key` la borra.
+    Se persiste en texto plano en `config` (igual que `server.token`):
+    proteger el data dir.
+- **Horario del curador**: `enabled` + cron de 5 campos (hora local del
+  proceso), con vista previa de las próximas 3 corridas y estado de la
+  última corrida (`jobs`). El scheduler re-lee la config cada 30 s, así
+  que el cambio aplica sin reiniciar.
+- **Probar conexión** (botón en cada formulario): usa los valores
+  tipeados (cae a los guardados si están vacíos) y hace una request real
+  (LLM: chat mínimo de 16 tokens; decision: pregunta trivial de duplicado
+  por el mismo adaptador de la curaduría). Resultado en el flash
+  (latencia, `yes`/`confidence` o HTTP/error). No persiste nada.
+- **Ver modelos** (solo LLM): consulta `GET /v1/models` con la URL/key
+  del formulario y re-renderiza el campo Modelo como `<select>` con los
+  modelos reales (ordenados). No persiste nada. La key tipeada se guarda
+  en un draft server-side (TTL 10 min, nunca se re-renderiza) y viaja
+  como id opaco para que "Guardar" la conserve. TypeSafe/Jev no tiene
+  dropdown: su `model` es texto (`jev-latest`).
+- **Validación**: misma que `validateConfig`, pero por clave (guardar
+  modelos no falla por un índice D4 preexistente). Un POST inválido
+  devuelve `400` con los errores y los valores ingresados; uno válido
+  redirige `303` a `/ui/config?saved=<sección>` con un flash.
+- **CSRF**: cada formulario incluye un **token CSRF** (hidden, por
+  instancia del proceso) que el POST verifica; un sitio ajeno no puede
+  leerlo (SOP), así que protege incluso cuando el navegador manda
+  `Origin: null` (iframe sandbox, webview, `file://`). Además, la cookie
+  de auth es `SameSite=Strict` y el middleware valida `Origin` contra la
+  allowlist del bind (403 si es ajeno). Se aceptan: origins listados,
+  same-origin (`Origin` con el mismo authority que el `Host` ya validado)
+  y loopback en cualquier puerto (túneles/port-forward); `Origin: null`
+  solo se deja pasar en los POST de `/ui/config` porque el handler exige
+  el token CSRF. Para un hostname o TLS propio detrás de un proxy, sumar
+  el origen a `server.allowed_origins` (o `AMH_ALLOWED_ORIGINS`) y
+  reiniciar. El 403 incluye el `Origin` recibido y la allowlist para
+  diagnosticar sin adivinar. Si el hub se reinicia, un formulario viejo
+  falla con "token CSRF inválido": recargar `/ui/config`.
+
 ## Render y estilo
 
 - `markdown-it` con `html: false` (sanitize: el contenido lo escriben
@@ -108,7 +168,9 @@ Filtros siempre por querystring (links, sin JS):
 
 ## Fuera de alcance (fase 2+)
 
-- Edición/creación desde la UI.
+- Edición/creación de records desde la UI (la excepción es
+  `/ui/config`, H9).
 - Resolver revisión con botones.
 - Grafos de relaciones visuales (typeahead de backlinks).
 - Export a vault MD.
+- Cambiar el modelo de embeddings desde la UI (requiere reindexar, D4).

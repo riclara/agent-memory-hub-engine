@@ -111,6 +111,58 @@ form.filtros button {
   font-weight: 600;
   cursor: pointer;
 }
+/* Formularios de configuración (H9): una columna, label arriba. */
+form.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0.75rem 0 1.5rem;
+}
+form.stack label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.9rem; }
+form.stack label.check { flex-direction: row; align-items: center; gap: 0.4rem; font-size: 0.9rem; }
+form.stack input {
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+form.stack input[type=checkbox] { width: auto; }
+form.stack button {
+  align-self: flex-start;
+  padding: 0.45rem 1rem;
+  border: 1px solid var(--link);
+  border-radius: 6px;
+  background: var(--link);
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+form.stack p { margin: 0; }
+.acciones { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+form.stack .acciones button {
+  padding: 0.45rem 1rem;
+  border: 1px solid var(--link);
+  border-radius: 6px;
+  background: var(--link);
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+/* Botones secundarios (probar/ver modelos) dentro de form.stack. */
+form.stack .acciones button[formaction] {
+  background: transparent;
+  color: var(--link);
+}
+.banner.ok {
+  border-left-color: #047857;
+  background: #d1fae5;
+  color: #065f46;
+}
+@media (prefers-color-scheme: dark) {
+  .banner.ok { background: #14352b; color: #a7f3d0; }
+}
 .card { border: 1px solid var(--line); border-radius: 8px; padding: 0.9rem; margin: 0.75rem 0; }
 .card h3 { margin: 0 0 0.25rem; font-size: 1.05rem; }
 .meta { color: var(--muted); font-size: 0.85rem; display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
