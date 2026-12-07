@@ -1560,3 +1560,16 @@ describe("H8 deuda cerrada: timeout cooperativo de run_curator", () => {
     expect(wm).toBe(seeded);
   });
 });
+
+describe("H6 fix QA dic2026: P2-2 fallback de candidate_threshold", () => {
+  it("sin la clave config.dedupe el fallback es el default real (0.45)", async () => {
+    // P2-2: el fallback hardcodeado era 0.85 (por encima de la similitud
+    // de cualquier paráfrasis real → el dedupe del curador casi nunca
+    // disparaba si faltaba la config). Debe ser DEFAULT_DEDUPE (0.45).
+    await store.pg.query("DELETE FROM config WHERE key = 'dedupe'");
+    const deps = await buildCuratorDeps(store.pg, embeddings, {
+      tareas: ["estados"],
+    });
+    expect(deps.candidateThreshold).toBe(0.45);
+  });
+});

@@ -2,7 +2,7 @@
 // config (D6/D12) y expone `runCurator` con el shape del contrato MCP
 // `run_curator`.
 import type { PGlite } from "@electric-sql/pglite";
-import { getConfig } from "../config.js";
+import { getConfig, DEFAULT_DEDUPE } from "../config.js";
 import type { EmbeddingProvider } from "../embeddings/provider.js";
 import { ToolError } from "../memory/errors.js";
 import { createDecisionProvider, OpenAICompatibleLLM } from "./providers.js";
@@ -114,7 +114,9 @@ export async function buildCuratorDeps(
     decision: decisionProvider,
     llm,
     thresholds: decision?.thresholds ?? { high: 0.9, low: 0.5 },
-    candidateThreshold: dedupe?.candidate_threshold ?? 0.85,
+    // P2-2: el fallback es el default REAL (0.45); el 0.85 hardcodeado
+    // quedaba por encima de la similitud de cualquier paráfrasis real.
+    candidateThreshold: dedupe?.candidate_threshold ?? DEFAULT_DEDUPE.candidate_threshold,
     timeoutMs,
   };
 }

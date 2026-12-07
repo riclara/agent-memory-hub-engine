@@ -13,6 +13,16 @@ export const CONFIG_KEYS = [
 ] as const;
 export type ConfigKey = (typeof CONFIG_KEYS)[number];
 
+/**
+ * Defaults de dedupe (P2-2): un único lugar para el valor real, usado
+ * tanto por `DEFAULT_CONFIG` como por el fallback de `buildCuratorDeps`
+ * (antes hardcodeaba 0.85 → el dedupe casi nunca disparaba sin config).
+ */
+export const DEFAULT_DEDUPE = {
+  remember_threshold: 0.5,
+  candidate_threshold: 0.45,
+} as const;
+
 export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
   // D3/D4: modelo de embeddings in-process + dimensión.
   embedding: {
@@ -46,7 +56,7 @@ export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
   // por encima de la similitud de cualquier paráfrasis real y el dedupe
   // nunca disparaba. candidate_threshold más bajo a propósito: las
   // candidatas del curador las dictamina el DecisionProvider (P0-4).
-  dedupe: { remember_threshold: 0.5, candidate_threshold: 0.45 },
+  dedupe: { ...DEFAULT_DEDUPE },
 };
 
 export async function getConfig(pg: PGlite, key: ConfigKey): Promise<unknown> {
