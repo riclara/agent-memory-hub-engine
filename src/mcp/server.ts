@@ -11,7 +11,7 @@
 // transport+server nuevos (las tools se registran por sesión); el
 // `Mcp-Session-Id` rotea las requests siguientes. Las sesiones inactivas se
 // podan periódicamente.
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { registerTools, type McpToolDeps } from "./tools.js";
 
@@ -175,43 +175,48 @@ export function createMcpHandler(deps: McpDeps): McpHttpHandler {
     }
     initializing += 1;
     try {
-      const server = new McpServer(SERVER_INFO);
-      registerTools(server, deps);
-      const transport = new WebStandardStreamableHTTPServerTransport({
-        sessionIdGenerator: () => crypto.randomUUID(),
-        // Protección contra DNS rebinding (P1 review H8): rechaza Host/Origin
-        // ajenos; las requests sin Origin (clientes no-browser) pasan. Listas
-        // vacías (bind wildcard + token, P1-1 re-review) = sin chequeo.
-        enableDnsRebindingProtection: true,
-        allowedHosts: deps.allowedHosts ?? [],
-        allowedOrigins: deps.allowedOrigins ?? [],
-      });
-      await server.connect(transport);
-
-      let res: Response;
+      // Server de bajo nivel (P1 post-fix): los handlers de tools/list y
+      // tools/call son nuestros (ver tools.ts), así el schema tipado sirve al
+      // contrato machine-readable Y a la validación en el formato del
+      // contrato.
+      let server: Server | null = null;
+      let transport: WebStandardStreamableHTTPServerTransport | null = null;
       try {
-        res = await transport.handleRequest(req);
-      } catch (err) {
-        await server.close().catch(() => {});
-        await transport.close().catch(() => {});
-        throw err;
-      }
-
-      if (transport.sessionId !== undefined) {
-        // initialize exitoso: la sesión queda viva para sus requests futuras.
-        if (!sessions.has(transport.sessionId)) {
-          sessions.set(transport.sessionId, {
-            transport,
-            lastActive: Date.now(),
-            inFlight: 0,
-          });
+        server = new Server(SERVER_INFO, { capabilities: { tools: {} } });
+        registerTools(server, deps);
+        transport = new WebStandardStreamableHTTPServerTransport({
+          sessionIdGenerator: () => crypto.randomUUID(),
+          // Protección contra DNS rebinding (P1 review H8): rechaza Host/Origin
+          // ajenos; las requests sin Origin (clientes no-browser) pasan. Listas
+          // vacías (bind wildcard + token, P1-1 re-review) = sin chequeo.
+          enableDnsRebindingProtection: true,
+          allowedHosts: deps.allowedHosts ?? [],
+          allowedOrigins: deps.allowedOrigins ?? [],
+        });
+        await server.connect(transport);
+        const res = await transport.handleRequest(req);
+        const sessionId = transport.sessionId;
+        if (sessionId !== undefined) {
+          // initialize exitoso: la sesión queda viva para sus requests futuras.
+          if (!sessions.has(sessionId)) {
+            sessions.set(sessionId, {
+              transport,
+              lastActive: Date.now(),
+              inFlight: 0,
+            });
+          }
+          // Hand-off a `sessions`: el `finally` no debe cerrar estos recursos.
+          transport = null;
+          server = null;
         }
-      } else {
-        // No fue un initialize válido: liberar para no filtrar recursos.
-        await server.close().catch(() => {});
-        await transport.close().catch(() => {});
+        return res;
+      } finally {
+        // Cierra lo que no quedó vivo en `sessions` (initialize fallido,
+        // connect/registerTools que lanzan, handleRequest que lanza): así no
+        // se filtran server/transport en NINGÚN camino de error (P2 post-fix).
+        if (transport !== null) await transport.close().catch(() => {});
+        if (server !== null) await server.close().catch(() => {});
       }
-      return res;
     } finally {
       initializing -= 1;
     }

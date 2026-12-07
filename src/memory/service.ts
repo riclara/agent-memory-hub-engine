@@ -18,6 +18,7 @@ import {
 } from "./states.js";
 import {
   RECORD_STATES,
+  SEARCH_MAX_LIMITE,
   RECORD_TYPES,
   type FeedbackNote,
   type ProfileView,
@@ -333,11 +334,11 @@ export class MemoryService {
       if (
         !Number.isInteger(limite) ||
         limite < 1 ||
-        limite > 50
+        limite > SEARCH_MAX_LIMITE
       ) {
         throw new ToolError(
           "validation",
-          `limite inválido: ${limite}. Debe ser entero entre 1 y 50`,
+          `limite inválido: ${limite}. Debe ser entero entre 1 y ${SEARCH_MAX_LIMITE}`,
         );
       }
 

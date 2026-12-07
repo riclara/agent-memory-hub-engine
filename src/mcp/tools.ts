@@ -1,28 +1,38 @@
-// H8: adaptador MCP — registra las 12 herramientas del contrato
-// (docs/mcp-contract.md) sobre un `McpServer` del SDK oficial.
+// H8: adaptador MCP — declara las 12 herramientas del contrato
+// (docs/mcp-contract.md) sobre el `Server` de bajo nivel del SDK oficial.
+//
+// ¿Por qué el Server de bajo nivel y no `McpServer.registerTool`? (P1
+// post-fix H8). Porque `registerTool` usa el MISMO schema zod para dos cosas
+// incompatibles:
+//   1. generar el `inputSchema` de `tools/list` (queremos tipos, enums y
+//      `required` reales: es el contrato machine-readable que leen los
+//      clientes/LLMs), y
+//   2. validar `tools/call`, donde un fallo se convierte en
+//      `McpError(-32602)` con el texto del SDK — fuera del contrato
+//      `{ error: { code, message } }`.
+// Relajar zod para evitar (2) degradaba (1): `z.unknown()` emitía
+// `properties.texto = {}`. Con handlers propios usamos el schema tipado para
+// AMBAS cosas: `z.toJSONSchema` para `tools/list` y `safeParse` aquí, cuyo
+// fallo se devuelve como `ToolError("validation")` — tipos incorrectos Y
+// semántica en el formato del contrato.
 //
 // Reglas de la capa de transporte (heredadas de las reviews H4/H5):
 // - La serialización SIEMPRE pasa por los presenters de `memory/presenters`
 //   (fechas → ISO, claves → snake_case); nunca se serializan los objetos
 //   del servicio directamente.
-// - Los schemas zod son TOTALMENTE permisivos (`z.unknown().optional()`;
-//   P1/P1-2 re-review H8): el SDK valida zod ANTES del handler (y un enum
-//   o un campo requerido se rechaza con su propio formato -32602, fuera del
-//   contrato; lo mismo pasa con un tipo incorrecto, p.ej. `texto: 123`).
-//   Por eso zod no valida NADA y la validación vive en dos capas, ambas en
-//   el formato del contrato `{ error: { code, message } }`:
-//     1. Tipos (este módulo): los helpers `str`/`strReq`/`strArr`/`int`
-//        rechazan tipos incorrectos con `ToolError("validation")`. El
-//        servicio es compartido con la UI/CLI (que ya pasan tipos correctos
-//        por estática), así que el chequeo de tipos pertenece al borde MCP.
-//     2. Semántica (`MemoryService`/curador): enums, presencia, formato,
-//        uuid… los campos ausentes se mandan como "" para que el servicio
-//        los rechace con `validation`.
+// - La semántica (presencia, formato, uuid, enums de negocio) vive en
+//   `MemoryService`/curador; zod solo valida tipos y enums del contrato en
+//   el borde MCP. El servicio es compartido con la UI/CLI (que ya pasan
+//   tipos correctos por estática).
 // - Identidad por conexión (D10): el `actor` se lee del `clientInfo.name`
 //   que declara el cliente MCP; si no se identifica, `anonymous`.
 import { z } from "zod";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  type CallToolResult,
+} from "@modelcontextprotocol/sdk/types.js";
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { PGlite } from "@electric-sql/pglite";
 import type { EmbeddingProvider } from "../embeddings/provider.js";
 import {
@@ -40,8 +50,21 @@ import {
   presentUpdateRecord,
 } from "../memory/index.js";
 import {
+  RECORD_STATES,
+  RECORD_TYPES,
+  FEEDBACK_VERDICTS,
+  REVIEW_STATUSES,
+  SEARCH_MAX_LIMITE,
+  REVIEW_QUEUE_MAX_LIMITE,
+  type RecordState,
+  type RecordType,
+  type FeedbackVerdict,
+  type ReviewStatus,
+} from "../memory/types.js";
+import {
   buildCuratorDeps,
   runCuratorTool,
+  CURATOR_TASKS,
   type CuratorTask,
 } from "../curator/index.js";
 
@@ -52,62 +75,270 @@ export interface McpToolDeps {
   provider: EmbeddingProvider;
 }
 
+/** Contexto de una tool call: deps + service con la identidad de la conexión. */
+interface ToolContext {
+  deps: McpToolDeps;
+  service: MemoryService;
+}
+
+/** Nombres de las capas de búsqueda (contrato `search.capa`). */
+const SEARCH_CAPAS = ["records", "raw", "all"] as const;
+/** Tipos de captura (contrato `capture.source`). */
+const CAPTURE_SOURCES = ["capture", "session", "manual"] as const;
+/** Resoluciones de revisión (contrato `resolve_review.resolucion`, D13). */
+const REVIEW_RESOLUTIONS = ["accepted", "dismissed"] as const;
+/** Destino de `read` (contrato). */
+const READ_DESTINOS = ["profile", "track"] as const;
+
 /**
- * Schema permisivo compartido: acepta cualquier valor (incluido tipos
- * "incorrectos") para que el SDK NUNCA rechace antes del handler. La
- * validación de tipos la hacen los helpers de abajo y la semántica,
- * `MemoryService` — ambas devuelven el contrato `{ error: { code } }`.
+ * `z.enum` sobre nuestras constantes de dominio. Las constantes están
+ * anotadas como `readonly T[]` (para documentar el tipo), así que se copian
+ * a un array mutable: zod v4 infiere la unión de literales del elemento.
  */
-const LOOSE = z.unknown().optional();
-
-/** Nombre de tipo para los mensajes de error (sin depender de instanceof). */
-function typeName(v: unknown): string {
-  if (v === null) return "null";
-  if (Array.isArray(v)) return "array";
-  return typeof v;
+function en<const T extends string>(values: readonly T[]) {
+  return z.enum([...values]);
 }
 
-/** String opcional con chequeo de tipo: un tipo incorrecto es un error de
- * validación del CONTRATO (ToolError), no un rechazo -32602 del SDK. */
-function str(v: unknown, field: string): string | undefined {
-  if (v === undefined || v === null) return undefined;
-  if (typeof v !== "string") {
-    throw new ToolError(
-      "validation",
-      `${field} debe ser string, recibido ${typeName(v)}`,
-    );
-  }
-  return v;
+/** Descripción de una tool: schema tipado (JSON Schema + validación) + handler. */
+interface ToolSpec {
+  name: string;
+  description: string;
+  schema: z.ZodObject<z.ZodRawShape>;
+  handle: (input: never, ctx: ToolContext) => Promise<unknown>;
 }
 
-/** String con sentinel: ausente → "" (el servicio valida presencia/formato). */
-function strReq(v: unknown, field: string): string {
-  return str(v, field) ?? "";
+/**
+ * Helper que preserva la inferencia de tipos del schema en el handler: el
+ * `handle` recibe exactamente `z.infer<typeof schema>`.
+ */
+function tool<S extends z.ZodObject<z.ZodRawShape>>(spec: {
+  name: string;
+  description: string;
+  schema: S;
+  handle: (input: z.infer<S>, ctx: ToolContext) => Promise<unknown>;
+}): ToolSpec {
+  return spec as unknown as ToolSpec;
 }
 
-/** Array de strings opcional con chequeo de tipo (y de elementos). */
-function strArr(v: unknown, field: string): string[] | undefined {
-  if (v === undefined || v === null) return undefined;
-  if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) {
-    throw new ToolError(
-      "validation",
-      `${field} debe ser un array de strings, recibido ${typeName(v)}`,
-    );
-  }
-  return v;
-}
+// --- Tabla de herramientas ---------------------------------------------
+// El orden es el del contrato (escritura → lectura → ops).
 
-/** Entero opcional con chequeo de tipo. */
-function int(v: unknown, field: string): number | undefined {
-  if (v === undefined || v === null) return undefined;
-  if (typeof v !== "number" || !Number.isInteger(v)) {
-    throw new ToolError(
-      "validation",
-      `${field} debe ser un entero, recibido ${typeName(v)}`,
-    );
-  }
-  return v;
-}
+const TOOLS: readonly ToolSpec[] = [
+  tool({
+    name: "remember",
+    description:
+      "Crea un record curado directamente (estado inicial learning). Dedupe lite: reporta duplicados posibles (similitud ≥ umbral y keywords solapadas) pero el record se crea igual.",
+    schema: z.object({
+      texto: z.string(),
+      tipo: en(RECORD_TYPES).optional(),
+      keywords: z.array(z.string()).optional(),
+      fuente: z.string().optional(),
+    }),
+    handle: (a, { service }) =>
+      service.remember({
+        texto: a.texto,
+        // El servicio recibe `tipo: string` y valida el enum semánticamente;
+        // ausente → "" produce `validation` con su mensaje.
+        tipo: a.tipo ?? "",
+        keywords: a.keywords,
+        fuente: a.fuente,
+      }),
+  }),
+
+  tool({
+    name: "capture",
+    description:
+      "Vuelcado barato a la capa raw; lo destila el curador (D6/D10). No promueve nada.",
+    schema: z.object({
+      texto: z.string(),
+      fuente: z.string().optional(),
+      source: en(CAPTURE_SOURCES).optional(),
+      session_id: z.string().optional(),
+    }),
+    handle: (a, { service }) =>
+      service.capture({
+        texto: a.texto,
+        fuente: a.fuente,
+        source: a.source,
+        session_id: a.session_id,
+      }),
+  }),
+
+  tool({
+    name: "update_record",
+    description:
+      "Edita contenido/metadata de un record. No cambia el estado (eso es set_state). Re-vectoriza solo si cambió el texto.",
+    schema: z.object({
+      id: z.string(),
+      texto: z.string().optional(),
+      tipo: en(RECORD_TYPES).optional(),
+      keywords: z.array(z.string()).optional(),
+    }),
+    handle: async (a, { service }) =>
+      presentUpdateRecord(
+        await service.updateRecord({
+          id: a.id,
+          texto: a.texto,
+          tipo: a.tipo as RecordType | undefined,
+          keywords: a.keywords,
+        }),
+      ),
+  }),
+
+  tool({
+    name: "set_state",
+    description:
+      "Cambia el estado epistémico con justificación obligatoria (auditada). Reactivar desde debunked exige justificación.",
+    schema: z.object({
+      id: z.string(),
+      estado: en(RECORD_STATES),
+      justificacion: z.string(),
+    }),
+    handle: async (a, { service }) =>
+      presentSetState(
+        await service.setState({
+          id: a.id,
+          estado: a.estado as RecordState,
+          justificacion: a.justificacion,
+        }),
+      ),
+  }),
+
+  tool({
+    name: "feedback",
+    description:
+      "Reporta uso real de un record (bucle de confianza, D10). contradicts con contradice_id marca la otra cara y transiciona a disputed.",
+    schema: z.object({
+      id: z.string(),
+      veredicto: en(FEEDBACK_VERDICTS),
+      nota: z.string().optional(),
+      contradice_id: z.string().optional(),
+    }),
+    handle: async (a, { service }) =>
+      presentFeedback(
+        await service.feedback({
+          id: a.id,
+          veredicto: a.veredicto as FeedbackVerdict,
+          nota: a.nota,
+          contradice_id: a.contradice_id,
+        }),
+      ),
+  }),
+
+  // --- Lectura ---------------------------------------------------------
+
+  tool({
+    name: "search",
+    description:
+      "Búsqueda híbrida (pgvector + FTS, RRF k=60). Capa records|raw|all (grafo primero). debunked excluido salvo filtro explícito.",
+    schema: z.object({
+      query: z.string(),
+      capa: en(SEARCH_CAPAS).optional(),
+      tipos: z.array(en(RECORD_TYPES)).optional(),
+      estados: z.array(en(RECORD_STATES)).optional(),
+      limite: z.number().int().min(1).max(SEARCH_MAX_LIMITE).optional(),
+    }),
+    handle: (a, { service }) =>
+      service.search({
+        query: a.query,
+        capa: a.capa,
+        tipos: a.tipos as RecordType[] | undefined,
+        estados: a.estados as RecordState[] | undefined,
+        limite: a.limite,
+      }),
+  }),
+
+  tool({
+    name: "get",
+    description: "Record completo + provenance descendente (NapMem exact-fetch).",
+    schema: z.object({ id: z.string() }),
+    handle: async (a, { service }) => presentRecord(await service.get(a.id)),
+  }),
+
+  tool({
+    name: "read",
+    description:
+      "Capa narrativa alta: un topic track (destino=track, id) o el profile (destino=profile).",
+    schema: z.object({
+      destino: en(READ_DESTINOS),
+      id: z.string().optional(),
+    }),
+    handle: async (a, { service }) => {
+      const r = await service.read({ destino: a.destino, id: a.id });
+      return r.destino === "profile" ? presentProfile(r) : presentTrack(r);
+    },
+  }),
+
+  tool({
+    name: "list_tracks",
+    description: "Lista los topic tracks de la capa narrativa.",
+    schema: z.object({}),
+    handle: async (_a, { service }) =>
+      presentTrackSummaries((await service.listTracks()).tracks),
+  }),
+
+  tool({
+    name: "review_queue",
+    description:
+      "Lista items pendientes de revisión humana (promociones, contradicciones, duplicados, baja confianza). D13.",
+    schema: z.object({
+      estado: en(REVIEW_STATUSES).optional(),
+      limite: z.number().int().min(1).max(REVIEW_QUEUE_MAX_LIMITE).optional(),
+    }),
+    handle: async (a, { service }) =>
+      presentReviewQueue(
+        await service.reviewQueue({
+          estado: a.estado as ReviewStatus | undefined,
+          limite: a.limite,
+        }),
+      ),
+  }),
+
+  tool({
+    name: "resolve_review",
+    description:
+      "Cierra un item de revisión. accepted ejecuta la acción sugerida en la misma tx (promotion/link/merge/retype); si falla, se revierte.",
+    schema: z.object({
+      id: z.string(),
+      resolucion: en(REVIEW_RESOLUTIONS),
+      nota: z.string().optional(),
+    }),
+    handle: async (a, { service }) =>
+      presentResolveReview(
+        await service.resolveReview({
+          id: a.id,
+          resolucion: a.resolucion,
+          nota: a.nota,
+        }),
+      ),
+  }),
+
+  // --- Ops -------------------------------------------------------------
+
+  tool({
+    name: "run_curator",
+    description:
+      "Dispara una corrida del curador manualmente (el schedule ya corre solo). Corridas concurrentes se serializan (lock in-process).",
+    schema: z.object({
+      tareas: z.array(en(CURATOR_TASKS)).optional(),
+      batch_size: z.number().int().min(1).optional(),
+    }),
+    // Los tipos ya se validaron (schema) antes de tocar el curador: un tipo
+    // incorrecto vuelve `validation`, nunca `curator_unavailable` ni un
+    // efecto secundario parcial.
+    handle: async (a, { deps }) => {
+      const curatorDeps = await buildCuratorDeps(deps.pg, deps.provider, {
+        tareas: a.tareas as CuratorTask[] | undefined,
+      });
+      return runCuratorTool(curatorDeps, {
+        tareas: a.tareas as CuratorTask[] | undefined,
+        batchSize: a.batch_size,
+      });
+    },
+  }),
+];
+
+// --- Serialización del resultado --------------------------------------
 
 /** Serializa un resultado de servicio al shape de `CallToolResult` del SDK. */
 function ok(result: unknown): CallToolResult {
@@ -127,252 +358,70 @@ function fail(e: unknown): CallToolResult {
   };
 }
 
-async function run(fn: () => Promise<unknown>): Promise<CallToolResult> {
-  try {
-    return ok(await fn());
-  } catch (e) {
-    return fail(e);
-  }
+/** Fallo de zod → mensaje del contrato con la ruta del campo y el motivo. */
+function validationMessage(err: z.ZodError): string {
+  return err.issues
+    .map((i) =>
+      i.path.length > 0
+        ? `${i.path.join(".")}: ${i.message}`
+        : i.message,
+    )
+    .join("; ");
 }
 
-export function registerTools(server: McpServer, deps: McpToolDeps): void {
-  // Identidad por conexión: clientInfo.name del cliente MCP (D10). Se lee
-  // por llamada (el cliente se identifica en `initialize`, previo a todo
-  // tool call). Un MemoryService es un wrapper liviano (repo+provider
-  // compartidos), así que construirlo por llamada es barato.
-  const service = (): MemoryService => {
-    const name = server.server.getClientVersion()?.name?.trim();
-    return new MemoryService(
+// --- JSON Schema para `tools/list` ------------------------------------
+// `io: "input"` = lo que el cliente debe ENVIAR (sin defaults de salida).
+// `draft-7` = el subconjunto que entienden todos los clientes MCP; el SDK
+// borra `$schema` en su propio camino, así que lo borramos nosotros.
+
+const JSON_SCHEMA_OPTS = { io: "input", target: "draft-7" } as const;
+
+const TOOL_DEFINITIONS = TOOLS.map((t) => {
+  const raw = z.toJSONSchema(t.schema, JSON_SCHEMA_OPTS) as Record<string, unknown>;
+  delete raw.$schema;
+  return {
+    name: t.name,
+    description: t.description,
+    inputSchema: raw,
+  };
+});
+
+/**
+ * Registra `tools/list` y `tools/call` en un Server de bajo nivel.
+ * La identidad por conexión (D10) se resuelve por llamada: el cliente se
+ * identifica en `initialize`, previo a todo tool call.
+ */
+export function registerTools(server: Server, deps: McpToolDeps): void {
+  server.setRequestHandler(ListToolsRequestSchema, () => ({
+    tools: TOOL_DEFINITIONS,
+  }));
+
+  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    const spec = TOOLS.find((t) => t.name === req.params.name);
+    if (spec === undefined) {
+      return fail(new ToolError("validation", `tool desconocida: ${req.params.name}`));
+    }
+    const parsed = spec.schema.safeParse(req.params.arguments ?? {});
+    if (!parsed.success) {
+      return fail(new ToolError("validation", validationMessage(parsed.error)));
+    }
+    // MemoryService es un wrapper liviano (repo+provider compartidos), así que
+    // construirlo por llamada es barato.
+    const clientName = server.getClientVersion()?.name?.trim();
+    const service = new MemoryService(
       deps.repo,
       deps.provider,
-      name && name.length > 0 ? name : "anonymous",
+      clientName && clientName.length > 0 ? clientName : "anonymous",
     );
-  };
+    try {
+      return ok(await spec.handle(parsed.data as never, { deps, service }));
+    } catch (e) {
+      return fail(e);
+    }
+  });
+}
 
-  // --- Escritura -------------------------------------------------------
-
-  server.tool(
-    "remember",
-    "Crea un record curado directamente (estado inicial learning). Dedupe lite: reporta duplicados posibles (similitud ≥ umbral y keywords solapadas) pero el record se crea igual.",
-    {
-      texto: LOOSE,
-      tipo: LOOSE,
-      keywords: LOOSE,
-      fuente: LOOSE,
-    },
-    async (args) =>
-      run(() =>
-        service().remember({
-          texto: strReq(args.texto, "texto"),
-          tipo: strReq(args.tipo, "tipo"),
-          keywords: strArr(args.keywords, "keywords"),
-          fuente: str(args.fuente, "fuente"),
-        }),
-      ),
-  );
-
-  server.tool(
-    "capture",
-    "Vuelcado barato a la capa raw; lo destila el curador (D6/D10). No promueve nada.",
-    {
-      texto: LOOSE,
-      fuente: LOOSE,
-      source: LOOSE,
-      session_id: LOOSE,
-    },
-    async (args) =>
-      run(() =>
-        service().capture({
-          texto: strReq(args.texto, "texto"),
-          fuente: str(args.fuente, "fuente"),
-          source: str(args.source, "source") as
-            | "capture"
-            | "session"
-            | "manual"
-            | undefined,
-          session_id: str(args.session_id, "session_id"),
-        }),
-      ),
-  );
-
-  server.tool(
-    "update_record",
-    "Edita contenido/metadata de un record. No cambia el estado (eso es set_state). Re-vectoriza solo si cambió el texto.",
-    {
-      id: LOOSE,
-      texto: LOOSE,
-      tipo: LOOSE,
-      keywords: LOOSE,
-    },
-    async (args) =>
-      run(async () =>
-        presentUpdateRecord(
-          await service().updateRecord({
-            id: strReq(args.id, "id"),
-            texto: str(args.texto, "texto"),
-            tipo: str(args.tipo, "tipo"),
-            keywords: strArr(args.keywords, "keywords"),
-          }),
-        ),
-      ),
-  );
-
-  server.tool(
-    "set_state",
-    "Cambia el estado epistémico con justificación obligatoria (auditada). Reactivar desde debunked exige justificación.",
-    {
-      id: LOOSE,
-      estado: LOOSE,
-      justificacion: LOOSE,
-    },
-    async (args) =>
-      run(async () =>
-        presentSetState(
-          await service().setState({
-            id: strReq(args.id, "id"),
-            estado: strReq(args.estado, "estado"),
-            justificacion: strReq(args.justificacion, "justificacion"),
-          }),
-        ),
-      ),
-  );
-
-  server.tool(
-    "feedback",
-    "Reporta uso real de un record (bucle de confianza, D10). contradicts con contradice_id marca la otra cara y transiciona a disputed.",
-    {
-      id: LOOSE,
-      veredicto: LOOSE,
-      nota: LOOSE,
-      contradice_id: LOOSE,
-    },
-    async (args) =>
-      run(async () =>
-        presentFeedback(
-          await service().feedback({
-            id: strReq(args.id, "id"),
-            veredicto: strReq(args.veredicto, "veredicto"),
-            nota: str(args.nota, "nota"),
-            contradice_id: str(args.contradice_id, "contradice_id"),
-          }),
-        ),
-      ),
-  );
-
-  // --- Lectura ---------------------------------------------------------
-
-  server.tool(
-    "search",
-    "Búsqueda híbrida (pgvector + FTS, RRF k=60). Capa records|raw|all (grafo primero). debunked excluido salvo filtro explícito.",
-    {
-      query: LOOSE,
-      capa: LOOSE,
-      tipos: LOOSE,
-      estados: LOOSE,
-      limite: LOOSE,
-    },
-    async (args) =>
-      run(() =>
-        service().search({
-          query: strReq(args.query, "query"),
-          capa: str(args.capa, "capa") as
-            | "records"
-            | "raw"
-            | "all"
-            | undefined,
-          tipos: strArr(args.tipos, "tipos"),
-          estados: strArr(args.estados, "estados"),
-          limite: int(args.limite, "limite"),
-        }),
-      ),
-  );
-
-  server.tool(
-    "get",
-    "Record completo + provenance descendente (NapMem exact-fetch).",
-    { id: LOOSE },
-    async (args) =>
-      run(async () => presentRecord(await service().get(strReq(args.id, "id")))),
-  );
-
-  server.tool(
-    "read",
-    "Capa narrativa alta: un topic track (destino=track, id) o el profile (destino=profile).",
-    {
-      destino: LOOSE,
-      id: LOOSE,
-    },
-    async (args) =>
-      run(async () => {
-        const r = await service().read({
-          destino: strReq(args.destino, "destino") as "profile" | "track",
-          id: str(args.id, "id"),
-        });
-        return r.destino === "profile" ? presentProfile(r) : presentTrack(r);
-      }),
-  );
-
-  server.tool("list_tracks", "Lista los topic tracks de la capa narrativa.", async () =>
-    run(async () => presentTrackSummaries((await service().listTracks()).tracks)),
-  );
-
-  server.tool(
-    "review_queue",
-    "Lista items pendientes de revisión humana (promociones, contradicciones, duplicados, baja confianza). D13.",
-    {
-      estado: LOOSE,
-      limite: LOOSE,
-    },
-    async (args) =>
-      run(async () =>
-        presentReviewQueue(
-          await service().reviewQueue({
-            estado: str(args.estado, "estado"),
-            limite: int(args.limite, "limite"),
-          }),
-        ),
-      ),
-  );
-
-  server.tool(
-    "resolve_review",
-    "Cierra un item de revisión. accepted ejecuta la acción sugerida en la misma tx (promotion/link/merge/retype); si falla, se revierte.",
-    {
-      id: LOOSE,
-      resolucion: LOOSE,
-      nota: LOOSE,
-    },
-    async (args) =>
-      run(async () =>
-        presentResolveReview(
-          await service().resolveReview({
-            id: strReq(args.id, "id"),
-            resolucion: strReq(args.resolucion, "resolucion"),
-            nota: str(args.nota, "nota"),
-          }),
-        ),
-      ),
-  );
-
-  // --- Ops -------------------------------------------------------------
-
-  server.tool(
-    "run_curator",
-    "Dispara una corrida del curador manualmente (el schedule ya corre solo). Corridas concurrentes se serializan (lock in-process).",
-    {
-      tareas: LOOSE,
-      batch_size: LOOSE,
-    },
-    async (args) =>
-      run(async () => {
-        // Validar TODOS los inputs antes de tocar el curador: un tipo
-        // incorrecto debe volver `validation`, no `curator_unavailable`.
-        const tareas = strArr(args.tareas, "tareas") as CuratorTask[] | undefined;
-        const batchSize = int(args.batch_size, "batch_size");
-        const curatorDeps = await buildCuratorDeps(deps.pg, deps.provider, {
-          tareas,
-        });
-        return runCuratorTool(curatorDeps, { tareas, batchSize });
-      }),
-  );
+/** Definiciones de `tools/list` (exportado para tests/doctor). */
+export function listToolDefinitions(): typeof TOOL_DEFINITIONS {
+  return TOOL_DEFINITIONS;
 }

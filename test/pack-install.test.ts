@@ -4,17 +4,25 @@
 //
 // El reviewer verificó esto manualmente; este test lo fija de forma
 // automática. Requiere red (instalar deps + primer descargo del modelo),
-// así que se excluye de `test:hermetic`. El data dir de `init` es
-// PERSISTENTE bajo $TMPDIR (mismo patrón que el cache de h2): la primera
-// corrida descarga el modelo una vez; las siguientes pegan al cache.
+// así que se excluye de `test:hermetic` y de la suite de CI hermética (ver
+// README: `npm test` completo es local; CI corre `npm run test:hermetic`).
+// El data dir de `init` es PERSISTENTE bajo $TMPDIR (mismo patrón que el
+// cache de h2): la primera corrida descarga el modelo una vez.
+//
+// Endurecido (P2 post-fix H8): antes podía pasar sin HTTP real si el puerto
+// 8787 estaba ocupado (el CLI avisa y sigue). Ahora el test fija un puerto
+// LIBRE en la config del data dir y EXIGE "Hub HTTP en" + GET real.
 import { describe, it, expect } from "vitest";
 import path from "node:path";
 import os from "node:os";
+import net from "node:net";
 import { spawn, type ChildProcess } from "node:child_process";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { openStore } from "../src/db/store.js";
+import { setConfig } from "../src/config.js";
 
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(
@@ -24,6 +32,19 @@ const repoRoot = path.resolve(
 
 /** Data dir persistente para `init`/`start`: el modelo se cachea entre corridas. */
 const PERSISTENT_DATA_DIR = path.join(os.tmpdir(), "amh-pack-install-data");
+
+/** Puerto TCP libre (el SO elige): evita colisiones con 8787 en CI/dev. */
+async function freePort(): Promise<number> {
+  return await new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      const port = typeof addr === "object" && addr !== null ? addr.port : 0;
+      srv.close(() => resolve(port));
+    });
+  });
+}
 
 async function run(
   cmd: string,
@@ -103,11 +124,25 @@ describe("P2 re-review: el tarball instalado corre en ambiente limpio", () => {
       expect(init.code, `amh init falló: ${init.stderr}`).toBe(0);
       expect(`${init.stdout}${init.stderr}`).toContain("Hub inicializado");
 
-      // 6. start: el bin instalado arranca el hub y sirve HTTP de verdad.
-      // `start` no tiene --port (bind 127.0.0.1:8787 por config); si el
-      // puerto está ocupado, serve() avisa y el proceso sigue — el test no
-      // depende de eso: siempre exige "Hub listo" y, si el HTTP arrancó,
-      // hace un GET real.
+      // 6. Puerto libre en la config del data dir, para no depender de que
+      // 8787 esté libre (si estuviera ocupado el CLI avisa y sigue, y el
+      // test pasaría sin haber probado HTTP).
+      const port = await freePort();
+      {
+        const store = await openStore(PERSISTENT_DATA_DIR, { migrate: false });
+        try {
+          await setConfig(store.pg, "server", {
+            host: "127.0.0.1",
+            port,
+            token: null,
+          });
+        } finally {
+          await store.close();
+        }
+      }
+
+      // 7. start: el bin instalado arranca el hub y sirve HTTP de verdad.
+      // Ahora "Hub HTTP en" es OBLIGATORIO: sin HTTP no se valida nada.
       child = spawn(amh, ["start", "--data-dir", PERSISTENT_DATA_DIR], {
         cwd: proj,
         stdio: ["ignore", "pipe", "pipe"],
@@ -121,19 +156,34 @@ describe("P2 re-review: el tarball instalado corre en ambiente limpio", () => {
       });
       const deadline = Date.now() + 120_000;
       while (
-        !/Hub HTTP en|Ctrl-C para salir/.test(out) &&
+        !new RegExp(`Hub HTTP en http://127\\.0\\.0\\.1:${port}`).test(out) &&
         Date.now() < deadline &&
         child.exitCode === null
       ) {
         await new Promise((r) => setTimeout(r, 200));
       }
       expect(out, `amh start no arrancó: ${out}`).toContain("Hub listo");
-      if (out.includes("Hub HTTP en")) {
-        const res = await fetch("http://127.0.0.1:8787/ui");
-        // 200 (dashboard) o 302 — nunca 5xx: el servidor instalado responde.
-        expect(res.status).toBeLessThan(500);
-        await res.arrayBuffer().catch(() => {});
-      }
+      // Obligatorio: el servidor HTTP del paquete instalado escuchó.
+      expect(out, `el HTTP no arrancó: ${out}`).toContain(
+        `Hub HTTP en http://127.0.0.1:${port}`,
+      );
+      const res = await fetch(`http://127.0.0.1:${port}/ui`);
+      // Dashboard (200) o redirect; nunca 5xx ni 403: el bin instalado sirve.
+      expect(res.status).toBeLessThan(500);
+      await res.arrayBuffer().catch(() => {});
+      // /mcp sin sesión responde 4xx del transporte, no 404 de la UI: el
+      // dispatch por pathname del proceso instalado funciona.
+      const mcpProbe = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/list",
+        }),
+      });
+      expect(mcpProbe.status).toBeGreaterThanOrEqual(400);
+      expect(mcpProbe.status).toBeLessThan(500);
     } finally {
       if (child !== null && child.exitCode === null) {
         child.kill("SIGTERM");

@@ -156,6 +156,101 @@ describe("H8: cliente MCP real por Streamable HTTP", () => {
     }
   });
 
+  // Regresión P1 post-fix H8: el fix de "tipos incorrectos devuelven
+  // {error:{code}}" había degradado el contrato machine-readable — zod
+  // `z.unknown()` emitía `properties.texto = {}`, sin tipos, enums ni
+  // `required`. `tools/list` debe describir los inputs del contrato.
+  it("tools/list expone inputSchema tipado: types, enums y required", async () => {
+    await setup();
+    const client = await connectMcp();
+    const { tools } = await client.listTools();
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    interface Prop {
+      type?: string;
+      enum?: string[];
+      items?: { type?: string; enum?: string[] };
+      default?: unknown;
+    }
+    interface Def {
+      type?: string;
+      properties?: Record<string, Prop>;
+      required?: string[];
+    }
+    const schemaOf = (name: string): Def =>
+      byName.get(name)?.inputSchema as unknown as Def;
+    const propsOf = (name: string): Record<string, Prop> =>
+      schemaOf(name).properties ?? {};
+
+    // `required` real en los campos obligatorios del contrato.
+    expect(schemaOf("remember").required).toEqual(["texto"]);
+    expect(schemaOf("get").required).toEqual(["id"]);
+    expect(schemaOf("set_state").required).toEqual([
+      "id",
+      "estado",
+      "justificacion",
+    ]);
+    expect(schemaOf("list_tracks").required ?? []).toEqual([]);
+
+    // Tipos.
+    expect(propsOf("remember").texto.type).toBe("string");
+    expect(propsOf("remember").keywords.type).toBe("array");
+    expect(propsOf("remember").keywords.items?.type).toBe("string");
+    expect(propsOf("search").limite.type).toBe("integer");
+
+    // Enums del contrato (valores exactos, de las constantes de dominio).
+    expect(propsOf("remember").tipo.enum).toEqual([
+      "fact",
+      "event",
+      "instruction",
+      "preference",
+      "decision",
+      "link",
+    ]);
+    expect(propsOf("set_state").estado.enum).toEqual([
+      "learning",
+      "backed",
+      "verified",
+      "disputed",
+      "debunked",
+    ]);
+    expect(propsOf("feedback").veredicto.enum).toEqual(["useful", "contradicts"]);
+    expect(propsOf("search").capa.enum).toEqual(["records", "raw", "all"]);
+    expect(propsOf("search").estados.items?.enum).toEqual([
+      "learning",
+      "backed",
+      "verified",
+      "disputed",
+      "debunked",
+    ]);
+    expect(propsOf("read").destino.enum).toEqual(["profile", "track"]);
+    expect(propsOf("review_queue").estado.enum).toEqual([
+      "pending",
+      "accepted",
+      "dismissed",
+    ]);
+    expect(propsOf("resolve_review").resolucion.enum).toEqual([
+      "accepted",
+      "dismissed",
+    ]);
+    expect(propsOf("run_curator").tareas.items?.enum).toEqual([
+      "destilar",
+      "reconciliar",
+      "tracks",
+      "profile",
+      "estados",
+    ]);
+
+    // Sin ruido: ni sentinels ni `default` (el sentinel de `.catch()` se
+    // filtraba al schema en la variante descartada).
+    for (const t of tools) {
+      const json = JSON.stringify(t.inputSchema);
+      expect(json, `schema de ${t.name}`).not.toContain("\u0000");
+      for (const p of Object.values(propsOf(t.name))) {
+        expect(p.default, `default en ${t.name}`).toBeUndefined();
+      }
+    }
+  });
+
   it("flujo end-to-end capture → remember → search → get → feedback", async () => {
     await setup();
     const client = await connectMcp();

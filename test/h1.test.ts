@@ -149,6 +149,34 @@ describe("H1: config (D4)", () => {
     expect(result.ok, result.errors.join("; ")).toBe(true);
   });
 
+  // P2 post-fix H8: `server.maxSessions` es configurable (opcional) sin
+  // recompilar; ausente usa el default del handler. Se valida el rango.
+  it("server.maxSessions: opcional, entero 1-1000; fuera de rango falla", async () => {
+    store = await openStore(dataDir);
+    await ensureDefaults(store.pg);
+
+    await setConfig(store.pg, "server", {
+      host: "127.0.0.1",
+      port: 8787,
+      token: null,
+      maxSessions: 5,
+    });
+    let result = await validateConfig(store.pg);
+    expect(result.ok, result.errors.join("; ")).toBe(true);
+
+    for (const bad of [0, -1, 1001, 2.5, "5"]) {
+      await setConfig(store.pg, "server", {
+        host: "127.0.0.1",
+        port: 8787,
+        token: null,
+        maxSessions: bad,
+      });
+      result = await validateConfig(store.pg);
+      expect(result.ok, `maxSessions=${String(bad)} debería fallar`).toBe(false);
+      expect(result.errors.some((e) => e.includes("maxSessions"))).toBe(true);
+    }
+  });
+
   it("validateConfig falla ruidoso si falta config.embedding", async () => {
     store = await openStore(dataDir);
     await ensureDefaults(store.pg);

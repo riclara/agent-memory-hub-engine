@@ -6,6 +6,7 @@ import { guard } from "./guard.js";
 import type { MemoryRepository } from "./repository.js";
 import { applyAccionSugerida } from "./review-actions.js";
 import {
+  REVIEW_QUEUE_MAX_LIMITE,
   REVIEW_STATUSES,
   type ReviewItemRow,
   type ReviewStatus,
@@ -42,7 +43,6 @@ export interface ResolveReviewResult {
   resolucion: ReviewStatus;
 }
 
-const MAX_LIMITE = 100;
 
 export async function reviewQueue(
   repo: MemoryRepository,
@@ -57,10 +57,10 @@ export async function reviewQueue(
       );
     }
     const limite = input.limite ?? 20;
-    if (!Number.isInteger(limite) || limite < 1 || limite > MAX_LIMITE) {
+    if (!Number.isInteger(limite) || limite < 1 || limite > REVIEW_QUEUE_MAX_LIMITE) {
       throw new ToolError(
         "validation",
-        `limite inválido: ${limite}. Debe ser entero entre 1 y ${MAX_LIMITE}`,
+        `limite inválido: ${limite}. Debe ser entero entre 1 y ${REVIEW_QUEUE_MAX_LIMITE}`,
       );
     }
 

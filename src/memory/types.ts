@@ -87,6 +87,14 @@ export const REVIEW_STATUSES: readonly ReviewStatus[] = [
 ] as const;
 
 /**
+ * Límites de paginación del contrato MCP (docs/mcp-contract.md), en el
+ * dominio para que el adaptador MCP (JSON Schema) y los servicios
+ * (validación semántica) usen el mismo número.
+ */
+export const SEARCH_MAX_LIMITE = 50;
+export const REVIEW_QUEUE_MAX_LIMITE = 100;
+
+/**
  * Contrato de `review_items.payload` (docs/mcp-contract.md): `resumen`
  * es obligatorio para todo item que cree el sistema.
  */

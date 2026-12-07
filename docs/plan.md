@@ -452,16 +452,12 @@ Hallazgos de la review externa de H8. Estado: **cerrados**.
   (clientes no-browser) pasan; la protección anti-rebinding se apoya en
   `Host`. `amh start` deriva las allowlists del bind resuelto y las pasa
   a ambas superficies.
-- **P1-2 contrato de errores**: los schemas zod de `tools.ts` son
-  totalmente permisivos (`z.unknown().optional()`, sin enums ni campos
-  requeridos — ver re-review abajo): el SDK valida zod **antes** del
-  handler y respondería con su propio formato (`-32602`), rompiendo el
-  contrato `{ error: { code, message } }`. La validación de tipos vive
-  en el adaptador (`str`/`strArr`/`int` → `ToolError("validation")`)
-  y la semántica (enums, presencia, formato) en `MemoryService`, que la
-  devuelven en el formato del contrato. Los inputs con uniones
-  (`destino`, `capa`, `tareas`, `source`) se castean en el borde MCP y
-  se validan aguas abajo.
+- **P1-2 contrato de errores**: `McpServer.registerTool` del SDK convierte
+  un fallo de validación en `McpError(-32602)` con **su** texto, fuera del
+  contrato `{ error: { code, message } }`. La primera reacción (schemas
+  permisivos: `z.unknown()`) cerró el síntoma pero degradó
+  `tools/list` — corregido en la review post-fix (siguiente sección):
+  ahora el adaptador usa el `Server` de bajo nivel y valida él mismo.
 - **P2 sesiones**: límite `maxSessions` (default 100) → `503 -32002
   "Too many MCP sessions"`; contador `inFlight` para no podar sesiones
   con requests en vuelo; `401` ahora emite `WWW-Authenticate: Bearer`;
@@ -493,15 +489,16 @@ diseño — requiere semántica de cancelación).
   (IP real, hostname, multi-homing, Docker) es frágil. Esto cierra el
   acceptance "cliente MCP desde otro host con token" y elimina el
   `":::8787"` basura que armaba `::`.
-- **P1-2 tipos incorrectos → contrato**: schemas 100 % permisivos
-  (`z.unknown().optional()`; verificado empíricamente que zod v4 los
-  deja pasar todos) + validación de tipos en el adaptador MCP
-  (`str`/`strReq`/`strArr`/`int` lanzan `ToolError("validation")`).
-  `texto: 123`, `keywords: "no-array"`, `get {id: 123}`,
-  `search {limite: "5"}` y `run_curator {batch_size: "1"}` vuelven ahora
-  `{ error: { code: "validation" } }`, nunca el `-32602` del SDK. En
-  `run_curator` los inputs se validan **antes** de `buildCuratorDeps`
-  (un tipo incorrecto debe dar `validation`, no `curator_unavailable`).
+- **P1-2 tipos incorrectos → contrato**: `texto: 123`,
+  `keywords: "no-array"`, `get {id: 123}`, `search {limite: "5"}` y
+  `run_curator {batch_size: "1"}` devuelven `{ error: { code:
+  "validation" } }`, nunca el `-32602` del SDK. En `run_curator` los
+  inputs se validan **antes** de `buildCuratorDeps` (un tipo incorrecto
+  debe dar `validation`, no `curator_unavailable`).
+  > **Superado por la review post-fix**: la implementación de esta ronda
+  > (schemas `z.unknown()` + helpers `str`/`strArr`/`int`) rompía el
+  > `inputSchema` de `tools/list`; ver la sección siguiente, que es el
+  > diseño vigente.
 - **P2 race de `maxSessions`**: la reserva de slot es síncrona (counter
   `initializing` incrementado antes del primer await); dos `initialize`
   concurrentes ya no superan el límite. Test con `Promise.all`.
@@ -525,6 +522,64 @@ diseño — requiere semántica de cancelación).
   `amh doctor`, `amh init` y `amh start` (spawn real + `GET /ui`).
 - **Tests**: `h8-security` 16 → **26**, `install-service` 6 → **7**,
   `pack-install` nuevo (1). Suite completa: **226 tests**.
+
+### H8 — review post-fix: `inputSchema` tipado sin perder el contrato
+
+Tercera review (sobre `be6417d`): los dos P1 anteriores estaban cerrados,
+pero el fix de tipos había degradado el contrato machine-readable. Estado:
+**cerrados** (P1 y los P2 accionables; el timeout de `run_curator` sigue
+como deuda diferida explícita).
+
+- **P1 `inputSchema` vacío → `tools/list` tipado**: con
+  `z.unknown().optional()` cada campo se publicaba como `{}` (sin `type`,
+  sin `enum`, sin `required`). Se evaluaron y descartaron dos variantes
+  intermedias probadas empíricamente contra zod 4.6.7:
+  `z.string().optional().catch(...)` conserva tipos/enums/`required` pero
+  filtra el sentinel de `.catch()` como `"default"` al JSON Schema y no
+  distingue "ausente" de "tipo incorrecto". **Solución vigente**: el
+  adaptador ya no usa `McpServer.registerTool`; registra él mismo
+  `tools/list` y `tools/call` sobre el `Server` de bajo nivel del SDK. El
+  mismo schema zod tipado sirve para las dos cosas:
+  `z.toJSONSchema(schema, { io: "input", target: "draft-7" })` para
+  `tools/list` (types, enums y `required` reales, sin `$schema` ni
+  `default`) y `schema.safeParse(args)` en `tools/call`, cuyo fallo se
+  devuelve como `ToolError("validation")` con la ruta del campo
+  (`texto: expected string, received number`) — el contrato
+  `{ error: { code, message } }` intacto. Los helpers
+  `str`/`strReq`/`strArr`/`int` desaparecen: la validación de tipos es
+  declarativa en el schema.
+- **P2 `maxSessions` configurable**: `config.server.maxSessions`
+  (opcional, entero 1-1000; ausente = default 100) validado por
+  `validateConfig` y pasado por `amh start` a `createMcpHandler`.
+- **P2 límites del contrato en el dominio**: `SEARCH_MAX_LIMITE` (50) y
+  `REVIEW_QUEUE_MAX_LIMITE` (100) viven en `memory/types.ts` y los usan
+  tanto el JSON Schema (`min`/`max`) como la validación semántica de los
+  servicios — un solo número, sin drift.
+- **P2 cierre de recursos**: si `registerTools`/`server.connect`/
+  `handleRequest` lanzan, el `finally` cierra transport y server; el
+  hand-off a `sessions` los pone a `null` para no cerrar la sesión viva.
+- **P2 `pack-install` sin falso positivo**: el test ya no usa 8787 (si
+  estaba ocupado el CLI avisa y seguía, y el test pasaba sin HTTP). Ahora
+  fija un puerto libre en `config.server` del data dir, **exige**
+  `Hub HTTP en http://127.0.0.1:<puerto>` y verifica `GET /ui` + un
+  `POST /mcp` sin sesión (4xx del transporte, no 404 de la UI).
+- **P2 decisión wildcard fijada por test**: con bind wildcard + token
+  válido un `Origin` ajeno se acepta por diseño (la auth bearer es la
+  defensa) y sin token sigue dando 401.
+- **P2 CI**: el workflow corre `npm run test:hermetic` (sin red ni
+  descarga del modelo); `npm test` completo —con el modelo real y el test
+  de empaquetado— queda para local, documentado en README.
+- **P2 D14**: el texto de `diseno.md` decía "genera y habilita"; se
+  ajustó a "genera" + comandos `systemctl` impresos (sin side-effects).
+- **Deuda diferida (explícita)**: `run_curator` no tiene timeout
+  configurable; `inFlight` evita la poda de una sesión ocupada, pero una
+  corrida del curador que no termina bloquea esa tool call. Requiere
+  semántica de cancelación (deuda anotada, no implementada en H8).
+- **Tests**: nuevo `tools/list` con schema real (types, enums de
+  `tipo`/`estado`/`veredicto`/`capa`/`destino`/`resolucion`/`tareas`,
+  `required`, cero `default`/sentinels), wildcard+token con `Origin`
+  ajeno, `maxSessions` en `validateConfig`. Suite completa: **229 tests**
+  (226 + 3 nuevos).
 
 ---
 

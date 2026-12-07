@@ -20,7 +20,9 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
-      - run: npm test
+      # Suite hermética: sin red ni descarga del modelo (los tests con
+      # modelo real y el de empaquetado se corren localmente con `npm test`).
+      - run: npm run test:hermetic
       - run: npm run build
       - name: Verificar empaquetado
         run: npm pack --dry-run

@@ -263,10 +263,13 @@ export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
   }
 
   // --- server (M6) ---
+  // `maxSessions` es opcional (P2 post-fix H8): permite ajustar el límite de
+  // sesiones MCP vivas sin recompilar. Ausente = default del handler (100).
   const server = (await getConfig(pg, "server")) as {
     host?: unknown;
     port?: unknown;
     token?: unknown;
+    maxSessions?: unknown;
   } | null;
   if (
     !server ||
@@ -276,9 +279,18 @@ export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
     !Number.isInteger(server.port) ||
     server.port < 1 ||
     server.port > 65535 ||
-    !(server.token === null || typeof server.token === "string")
+    !(server.token === null || typeof server.token === "string") ||
+    !(
+      server.maxSessions === undefined ||
+      (isFiniteNumber(server.maxSessions) &&
+        Number.isInteger(server.maxSessions) &&
+        server.maxSessions >= 1 &&
+        server.maxSessions <= 1000)
+    )
   ) {
-    errors.push("config.server inválido (host, port 1-65535, token string|null)");
+    errors.push(
+      "config.server inválido (host, port 1-65535, token string|null, maxSessions entero 1-1000 opcional)",
+    );
   }
 
   // --- schedule (M6) ---

@@ -6,4 +6,4 @@ export {
   type McpDeps,
   type McpHttpHandler,
 } from "./server.js";
-export { registerTools, type McpToolDeps } from "./tools.js";
+export { registerTools, listToolDefinitions, type McpToolDeps } from "./tools.js";

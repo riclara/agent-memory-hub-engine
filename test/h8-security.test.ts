@@ -384,6 +384,43 @@ describe("P1-1 re-review: IPv6 real, bind wildcard y cliente LAN", () => {
     });
     expect(res.status).not.toBe(403);
   });
+
+  // Decisión de diseño EXPLÍCITA (P2 post-fix): con bind wildcard las
+  // allowlists quedan vacías = sin chequeo, y un `Origin` ajeno con token
+  // VÁLIDO se acepta. La protección del wildcard es la auth bearer (un
+  // rebinding no puede forjar el token); enumerar los hosts LAN de los
+  // clientes es frágil. Este test fija la decisión para que un cambio
+  // accidental (p.ej. volver a listas no vacías sin migrar el bind) falle.
+  it("wildcard + token válido: Origin ajeno se acepta (la auth es la defensa)", async () => {
+    const allow = bindAllowlists("::", 9999);
+    const port = await makeServer({
+      token: TOKEN,
+      allowedHosts: allow.allowedHosts,
+      allowedOrigins: allow.allowedOrigins,
+    });
+    const res = await rawRequest(
+      port,
+      "POST",
+      "/mcp",
+      {
+        ...MCP_HEADERS,
+        host: "192.168.1.5:9999",
+        origin: "http://evil.example",
+        authorization: `Bearer ${TOKEN}`,
+      },
+      initBody(),
+    );
+    expect(res.status).toBe(200);
+    // Y sin token el mismo Origin ajeno sigue recibiendo 401.
+    const anon = await rawRequest(
+      port,
+      "POST",
+      "/mcp",
+      { ...MCP_HEADERS, host: "192.168.1.5:9999", origin: "http://evil.example" },
+      initBody(),
+    );
+    expect(anon.status).toBe(401);
+  });
 });
 
 // --- P2: auth, límite de sesiones y DELETE ------------------------------

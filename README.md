@@ -40,8 +40,12 @@ Un solo proceso (`amh start`) sirve dos superficies bajo `config.server`
 
 - **`/mcp`** — transporte **MCP Streamable HTTP** con las 12 herramientas
   del contrato (`capture`, `remember`, `search`, `get`, `feedback`, …).
-  Auth bearer estático (`config.server.token`); los clientes MCP envían
-  `Authorization: Bearer <token>`.
+  `tools/list` publica el `inputSchema` completo (tipos, enums y
+  `required`), y cualquier error de input vuelve como
+  `{ error: { code: "validation", message } }`. Auth bearer estático
+  (`config.server.token`); los clientes MCP envían
+  `Authorization: Bearer <token>`. `config.server.maxSessions` (opcional,
+  default 100) limita las sesiones concurrentes.
 - **`/ui`** — **interfaz web de solo lectura**: navegar records, raws,
   topic tracks, profile, búsqueda híbrida y la cola de revisión. Si hay
   `token`, la exige (header `Authorization: Bearer`, cookie o `?token=`).
@@ -90,9 +94,11 @@ npm run dev -- init --data-dir .data   # inicializar en dev
 npm run dev -- start --data-dir .data
 npm test                               # suite completa (h2/h3 usan el
                                        # modelo real; primera corrida
-                                       # descarga el modelo)
+                                       # descarga el modelo; incluye el
+                                       # test de empaquetado real de ~25 s)
 npm run test:hermetic                  # solo tests sin red ni modelo
-                                       # (fake embeddings)
+                                       # (fake embeddings); es lo que corre
+                                       # CI
 npm run typecheck                      # tsc src + test
 npm run lint                           # eslint
 ```

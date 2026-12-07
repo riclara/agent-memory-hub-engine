@@ -213,8 +213,10 @@ el resto.
     cachea el modelo de embeddings (~250 MB, una vez), corre la
     validación (`job validate`).
   - `amh start` — corre el hub (MCP HTTP + UI).
-  - `amh install-service` — genera y habilita el unit de systemd
-    (también corre como proceso normal sin systemd).
+  - `amh install-service` — **genera** el unit de systemd e imprime los
+    comandos `systemctl --user` para habilitarlo (no ejecuta systemctl:
+    sin side-effects en containers/CI; también corre como proceso normal
+    sin systemd). Decisión D14 revisada en H8.
   - `amh doctor` — diagnostica (config, modelo, providers, jobs).
 - **Instalación** (de menor a mayor compromiso):
   1. `npx agent-memory-hub` — cero instalación, para probar.

@@ -211,6 +211,8 @@ program
         token: bind.token,
         allowedHosts: allow.allowedHosts,
         allowedOrigins: allow.allowedOrigins,
+        // Opcional en config (`server.maxSessions`); ausente = default 100.
+        maxSessions: (serverRaw as { maxSessions?: number } | null)?.maxSessions,
       });
       // Dispatch por pathname: /mcp → transporte MCP; el resto → UI.
       const nodeServer = serve({
