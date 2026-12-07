@@ -281,11 +281,18 @@ export async function probeCurator(
     cfg.allowedHosts ?? [],
   );
   if (r.status === 0) {
+    // Nit del review P1-2: un rechazo del guard no es "LLM inalcanzable"
+    // (nunca se llegó a conectar); se distingue por el mensaje.
+    const rejected = /^(destino de probe|protocolo no permitido|no se pudo resolver|URL inválida)/.test(
+      r.text,
+    );
     return {
       target: "curator",
       ok: false,
       latency_ms: r.latency_ms,
-      detail: `LLM inalcanzable: ${truncate(r.text)}`,
+      detail: rejected
+        ? `Destino rechazado: ${truncate(r.text)}`
+        : `LLM inalcanzable: ${truncate(r.text)}`,
     };
   }
   if (r.status < 200 || r.status >= 300) {

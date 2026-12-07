@@ -97,6 +97,20 @@ describe("readCapped (P1-2)", () => {
     expect(text.length).toBeLessThanOrEqual(8192);
     expect(canceled).toBe(true);
   });
+
+  it("el cap es por BYTES, no por caracteres (nit review P1-2)", async () => {
+    // "é" = 2 bytes en UTF-8. Con un cap de 8192 bytes, la lectura se
+    // detiene tras 4 chunks de 1024 caracteres → 4096 caracteres.
+    // (Contar caracteres habría devuelto 8192 caracteres = 16 KB.)
+    const chunk = new TextEncoder().encode("é".repeat(1024)); // 2048 bytes
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(chunk);
+      },
+    });
+    const text = await readCapped(new Response(stream));
+    expect(text.length).toBe(4096);
+  });
 });
 
 describe("probeCurator no sigue redirects (P1-2)", () => {
@@ -125,6 +139,8 @@ describe("probeCurator no sigue redirects (P1-2)", () => {
     });
     expect(r.ok).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
+    // Nit del review: un rechazo del guard se distingue de "inalcanzable".
+    expect(r.detail.startsWith("Destino rechazado:")).toBe(true);
   });
 });
 
