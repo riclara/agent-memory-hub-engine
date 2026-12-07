@@ -140,7 +140,7 @@ const apiKey = typed || (same ? cfg.api_key : "");
 | 2.4 | `src/ui/server.ts` L60/L193 | `Cache-Control: no-store` en todas las respuestas `/ui*` (HTML server-rendered, no hay assets). | `curl -I /ui/config` incluye `cache-control: no-store`. |
 | 2.5 | `src/ui/server.ts` L496 | `renderWithError` propaga `draft: draftForForm(b)` y `values` completos. | POST con `timeout_ms=-5` + draft → 400 con hidden `draft` presente. |
 | 2.6 | `src/memory/service.ts` `search` | Si `buildFtsTsquery(query) === ""` (solo stopwords) → devolver `{hits: []}` con comentario; evita el vector-only basura de "que". | `search("que")` → `[]`; `search("no")` sigue devolviendo. |
-| 2.7 | `src/memory/repository.ts` L496/L537 | Desempate determinista: `ORDER BY f.score DESC, rec.updated_at DESC, f.id`. | Misma query 10× → mismo orden con empates (caso `jev-latest`). |
+| 2.7 | `src/memory/repository.ts` L502/L543 | Desempate determinista: `ORDER BY f.score DESC, rec.updated_at DESC, rec.id`. | Misma query 10× → mismo orden con empates (caso `jev-latest`). |
 
 **Nota 2.7**: no arregla la relevancia (el record correcto puede seguir 2.º), pero elimina el orden arbitrario y hace reproducible el ranking. Para relevancia, ver Fase 4.
 
