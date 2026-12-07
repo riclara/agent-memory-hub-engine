@@ -438,6 +438,43 @@ de la re-review de H7).
   end-to-end + `curator_unavailable`), errores del contrato, auth bearer
   (401/conecta), identidad por conexión, bind loopback, 404 de sesión.
 
+### H8 — review externa: fixes aplicados
+
+Hallazgos de la review externa de H8. Estado: **cerrados**.
+
+- **P1-1 DNS rebinding** (`/mcp` y `/ui`): nuevo `bindAllowlists(host,
+  port)` en `config.ts` deriva allowlists de `Host` (IPv6 sin corchetes)
+  y `Origin` (IPv6 entre corchetes) para el bind y las variantes
+  loopback. `/mcp` activa `enableDnsRebindingProtection` del transporte
+  del SDK con esas allowlists; `/ui` agrega un middleware opt-in que
+  rechaza `Host`/`Origin` ajenos con 403. Requests **sin** `Origin`
+  (clientes no-browser) pasan; la protección anti-rebinding se apoya en
+  `Host`. `amh start` deriva las allowlists del bind resuelto y las pasa
+  a ambas superficies.
+- **P1-2 contrato de errores**: los schemas zod de `tools.ts` son
+  permisivos a propósito (`.optional()` + sentinels `?? ""`, sin enums
+  ni campos requeridos): el SDK valida zod **antes** del handler y
+  respondería con su propio formato (`-32602`), rompiendo el contrato
+  `{ error: { code, message } }`. La validación semántica (enums,
+  presencia, formato) vive en `MemoryService`, que la devuelve en el
+  formato del contrato. Los inputs con uniones (`destino`, `capa`,
+  `tareas`, `source`) se castean en el borde MCP y se validan aguas
+  abajo.
+- **P2 sesiones**: límite `maxSessions` (default 100) → `503 -32002
+  "Too many MCP sessions"`; contador `inFlight` para no podar sesiones
+  con requests en vuelo; `401` ahora emite `WWW-Authenticate: Bearer`;
+  `DELETE /mcp` cierra la sesión y reusar el id da `404`.
+- **P2 `install-service`**: generación de la unit extraída a
+  `src/systemd.ts` (función pura, testeable sin filesystem):
+  `systemdQuote` escapa `%`→`%%` y cita argumentos con espacios;
+  `buildServiceUnit` arma el `ExecStart`. Según D14 el comando solo
+  **genera** la unit (no la habilita).
+- **Tests de regresión**: `test/h8-security.test.ts` (16) cubre
+  allowlists, 403 Host/Origin en `/mcp` y `/ui`, `WWW-Authenticate`,
+  límite de sesiones, `DELETE`, contrato P1-2, `recoverInterruptedJobs`,
+  `doctor` sin init y `npm pack`; `test/install-service.test.ts` (6)
+  cubre `systemdQuote`/`buildServiceUnit`.
+
 ---
 
 ## Review H1–H3 — fixes aplicados antes de H4
@@ -526,4 +563,4 @@ Hallazgos de la review externa (A1–A6, M1–M11). Estado:
 | H5 Estados/feedback | [x] |
 | H6 Curador | [x] |
 | H7 UI MD | [x] |
-| H8 MCP HTTP + empaquetado | [ ] |
+| H8 MCP HTTP + empaquetado | [x] |

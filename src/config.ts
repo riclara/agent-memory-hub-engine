@@ -129,6 +129,33 @@ export function resolveUiBind(
   return { host, port, token };
 }
 
+/**
+ * Allowlists de `Host`/`Origin` para la protección contra DNS rebinding,
+ * derivadas del bind resuelto (`resolveUiBind`).
+ *
+ * El `Host` que envía un cliente es `host:puerto` al que se conectó; se
+ * permiten el host configurado y las variantes loopback (`127.0.0.1`,
+ * `localhost`, `[::1]`). El `Origin` usa la notación de URL (IPv6 entre
+ * corchetes). Los requests **sin** `Origin` (clientes no-browser) se
+ * permiten: el transporte del SDK solo valida `Origin` cuando está
+ * presente, y la protección contra rebinding se apoya en `Host`.
+ */
+export function bindAllowlists(
+  host: string,
+  port: number,
+): { allowedHosts: string[]; allowedOrigins: string[] } {
+  const allowedHosts = new Set<string>();
+  const allowedOrigins = new Set<string>();
+  for (const h of [host, "127.0.0.1", "localhost", "::1"]) {
+    // Host header: IPv6 sin corchetes (así lo arma node http).
+    allowedHosts.add(`${h}:${port}`);
+    // Origin header: IPv6 entre corchetes (notación URL).
+    const originHost = h.includes(":") && !h.startsWith("[") ? `[${h}]` : h;
+    allowedOrigins.add(`http://${originHost}:${port}`);
+  }
+  return { allowedHosts: [...allowedHosts], allowedOrigins: [...allowedOrigins] };
+}
+
 export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
   const errors: string[] = [];
 

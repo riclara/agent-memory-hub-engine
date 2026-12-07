@@ -50,7 +50,20 @@ Un solo proceso (`amh start`) sirve dos superficies bajo `config.server`
 `/mcp` quedan expuestos en la red sin autenticación. Con token, se respeta
 el host configurado (la auth protege la exposición).
 
-### Coro como servicio (systemd)
+**Protección anti-DNS-rebinding**: `/mcp` y `/ui` validan `Host`/`Origin`
+contra allowlists derivadas del bind resuelto (host configurado +
+variantes loopback). Un `Host` no listado o un `Origin` ajeno reciben
+`403`; los clientes no-browser (sin `Origin`) pasan.
+
+**Límites de la v1 (fase 2)**: sin TLS ni CORS (D2) — exponer en LAN
+exige token y, para cifrado, un proxy inverso delante. `npm install`
+ejecuta scripts de postinst de `onnxruntime-node` y `protobufjs`
+(necesarios para transformers.js); si tu entorno restringe
+`allowScripts`, habilita únicamente esos dos paquetes. El transporte
+**stdio** de D2 queda como opción local/dev **no implementada** (el
+transporte principal y único en v1 es Streamable HTTP).
+
+### Core como servicio (systemd)
 
 ```sh
 amh install-service   # genera ~/.config/systemd/user/agent-memory-hub.service

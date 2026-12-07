@@ -18,16 +18,29 @@ import { registerTools, type McpToolDeps } from "./tools.js";
 export interface McpDeps extends McpToolDeps {
   /** Token bearer estático (`config.server.token`). null = sin auth. */
   token: string | null;
+  /**
+   * Allowlists de Host/Origin para la protección contra DNS rebinding
+   * (P1 review H8). Si se Proveen, se activa
+   * `enableDnsRebindingProtection` en el transporte. Vacías = sin chequeo
+   * (útil en tests que llaman createMcpHandler directo).
+   */
+  allowedHosts?: string[];
+  allowedOrigins?: string[];
+  /** Máximo de sesiones MCP vivas (P2 review H8). Default 100. */
+  maxSessions?: number;
 }
 
 interface McpSession {
   transport: WebStandardStreamableHTTPServerTransport;
   lastActive: number;
+  /** Requests en vuelo; una sesión ocupada (pej. run_curator) no se poda. */
+  inFlight: number;
 }
 
 const SERVER_INFO = { name: "agent-memory-hub", version: "0.1.0" } as const;
 const SESSION_IDLE_MS = 30 * 60_000;
 const CLEANUP_INTERVAL_MS = 60_000;
+const DEFAULT_MAX_SESSIONS = 100;
 
 function jsonError(status: number, code: number, message: string): Response {
   return new Response(JSON.stringify({ jsonrpc: "2.0", error: { code, message }, id: null }), {
@@ -57,12 +70,15 @@ export interface McpHttpHandler {
 
 export function createMcpHandler(deps: McpDeps): McpHttpHandler {
   const sessions = new Map<string, McpSession>();
+  const maxSessions = deps.maxSessions ?? DEFAULT_MAX_SESSIONS;
 
   // Poda de sesiones inactivas. `unref` para no mantener vivo el proceso.
+  // Una sesión con requests en vuelo (inFlight > 0, p.ej. un run_curator
+  // largo) NO se poda aunque supere el idle timeout.
   const cleanup = setInterval(() => {
     const cutoff = Date.now() - SESSION_IDLE_MS;
     for (const [id, s] of sessions) {
-      if (s.lastActive < cutoff) {
+      if (s.inFlight === 0 && s.lastActive < cutoff) {
         sessions.delete(id);
         void s.transport.close().catch(() => {});
       }
@@ -79,7 +95,17 @@ export function createMcpHandler(deps: McpDeps): McpHttpHandler {
 
   const handle = async (req: Request): Promise<Response> => {
     if (!authorized(req, deps.token)) {
-      return jsonError(401, -32000, "Unauthorized");
+      // 401 con WWW-Authenticate (estándar HTTP; P2 review H8).
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "Unauthorized" }, id: null }),
+        {
+          status: 401,
+          headers: {
+            "Content-Type": "application/json",
+            "WWW-Authenticate": "Bearer",
+          },
+        },
+      );
     }
 
     const sessionId = req.headers.get("mcp-session-id");
@@ -90,24 +116,37 @@ export function createMcpHandler(deps: McpDeps): McpHttpHandler {
       if (session === undefined) {
         return jsonError(404, -32001, "Session not found");
       }
-      session.lastActive = Date.now();
-      if (req.method === "DELETE") {
-        const res = await session.transport.handleRequest(req);
-        sessions.delete(sessionId);
-        await session.transport.close().catch(() => {});
-        return res;
+      session.inFlight += 1;
+      try {
+        if (req.method === "DELETE") {
+          const res = await session.transport.handleRequest(req);
+          sessions.delete(sessionId);
+          await session.transport.close().catch(() => {});
+          return res;
+        }
+        return await session.transport.handleRequest(req);
+      } finally {
+        session.inFlight -= 1;
+        session.lastActive = Date.now();
       }
-      return session.transport.handleRequest(req);
     }
 
     // Sin sesión: solo un `initialize` puede abrir una. Se crea un
     // transport+server por sesión y, tras atender la request, se registra la
     // sesión con el sessionId que generó el transporte. Si la request no es
     // un initialize válido el transporte responde 4xx y liberamos recursos.
+    if (sessions.size >= maxSessions) {
+      return jsonError(503, -32002, "Too many MCP sessions");
+    }
     const server = new McpServer(SERVER_INFO);
     registerTools(server, deps);
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: () => crypto.randomUUID(),
+      // Protección contra DNS rebinding (P1 review H8): rechaza Host/Origin
+      // ajenos; las requests sin Origin (clientes no-browser) pasan.
+      enableDnsRebindingProtection: true,
+      allowedHosts: deps.allowedHosts ?? [],
+      allowedOrigins: deps.allowedOrigins ?? [],
     });
     await server.connect(transport);
 
@@ -123,7 +162,11 @@ export function createMcpHandler(deps: McpDeps): McpHttpHandler {
     if (transport.sessionId !== undefined) {
       // initialize exitoso: la sesión queda viva para sus requests futuras.
       if (!sessions.has(transport.sessionId)) {
-        sessions.set(transport.sessionId, { transport, lastActive: Date.now() });
+        sessions.set(transport.sessionId, {
+          transport,
+          lastActive: Date.now(),
+          inFlight: 0,
+        });
       }
     } else {
       // No fue un initialize válido: liberar para no filtrar recursos.

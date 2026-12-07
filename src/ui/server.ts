@@ -28,6 +28,13 @@ import {
 export interface UiAppOptions {
   /** `server.token`: si está presente, /ui lo exige (bearer/cookie/?token=). */
   token: string | null;
+  /**
+   * Allowlists de Host/Origin contra DNS rebinding (P1 review H8). Opt-in:
+   * solo se chequean si se Proveen. El CLI las deriva del bind resuelto
+   * (`bindAllowlists`). Vacías/ausentes = sin chequeo (tests de H7).
+   */
+  allowedHosts?: string[];
+  allowedOrigins?: string[];
 }
 
 const TOKEN_COOKIE = "amh_token";
@@ -139,6 +146,34 @@ export function createUiApp(
     await next();
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) c.header(k, v);
   });
+
+  // Protección contra DNS rebinding (P1 review H8): valida Host/Origin
+  // contra las allowlists del bind resuelto. Opt-in — si no se Proveen
+  // allowlists no se chequea (los tests de H7 llaman createUiApp sinellas).
+  // Las requests sin Origin (clientes no-browser) pasan; el rebinding se
+  // detecta por el Host.
+  if (opts.allowedHosts !== undefined || opts.allowedOrigins !== undefined) {
+    const allowedHosts = opts.allowedHosts ?? [];
+    const allowedOrigins = opts.allowedOrigins ?? [];
+    app.use("*", async (c, next) => {
+      const host = c.req.header("Host");
+      if (
+        allowedHosts.length > 0 &&
+        (host === undefined || !allowedHosts.includes(host))
+      ) {
+        return c.text("Forbidden: Host no permitido", 403);
+      }
+      const origin = c.req.header("Origin");
+      if (
+        allowedOrigins.length > 0 &&
+        origin !== undefined &&
+        !allowedOrigins.includes(origin)
+      ) {
+        return c.text("Forbidden: Origin no permitido", 403);
+      }
+      await next();
+    });
+  }
 
   // 1. Inicio (D13: badge de revisión + profile + tracks + recientes).
   app.get("/ui", auth, (c) =>

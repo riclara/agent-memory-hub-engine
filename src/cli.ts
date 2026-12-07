@@ -15,6 +15,7 @@ import {
   validateConfig,
   getConfig,
   resolveUiBind,
+  bindAllowlists,
 } from "./config.js";
 import { createEmbeddingProvider } from "./embeddings/index.js";
 import {
@@ -26,6 +27,7 @@ import {
   type CuratorTask,
 } from "./curator/index.js";
 import { createMcpHandler } from "./mcp/index.js";
+import { buildServiceUnit } from "./systemd.js";
 
 const DEFAULT_DATA_DIR = path.join(
   os.homedir(),
@@ -192,14 +194,23 @@ program
     try {
       const serverRaw = await getConfig(store.pg, "server");
       const bind = resolveUiBind(serverRaw, { host: "127.0.0.1", port: 8787 });
+      // Allowlists Host/Origin contra DNS rebinding (P1 review H8),
+      // derivadas del bind resuelto; se comparten entre /ui y /mcp.
+      const allow = bindAllowlists(bind.host, bind.port);
       const repo = PgMemoryRepository.fromStore(store.pg);
       const uiService = new MemoryService(repo, provider, "ui");
-      const uiApp = createUiApp(uiService, { token: bind.token });
+      const uiApp = createUiApp(uiService, {
+        token: bind.token,
+        allowedHosts: allow.allowedHosts,
+        allowedOrigins: allow.allowedOrigins,
+      });
       const mcp = createMcpHandler({
         pg: store.pg,
         repo,
         provider,
         token: bind.token,
+        allowedHosts: allow.allowedHosts,
+        allowedOrigins: allow.allowedOrigins,
       });
       // Dispatch por pathname: /mcp → transporte MCP; el resto → UI.
       const nodeServer = serve({
@@ -264,22 +275,11 @@ program
         `Aviso: no existe ${cliPath}; corré \`npm run build\` antes de activar la unit.`,
       );
     }
-    const execStart = `${process.execPath} ${cliPath} start --data-dir ${opts.dataDir}`;
-    const unit = `[Unit]
-Description=Agent Memory Hub (MCP + UI)
-After=network.target
-
-[Service]
-Type=simple
-ExecStart=${execStart}
-Restart=on-failure
-RestartSec=5
-NoNewPrivileges=true
-PrivateTmp=true
-
-[Install]
-WantedBy=default.target
-`;
+    const unit = buildServiceUnit({
+      execPath: process.execPath,
+      cliPath,
+      dataDir: opts.dataDir,
+    });
     await mkdir(path.dirname(out), { recursive: true });
     await writeFile(out, unit, "utf8");
     console.log(`Unit generado en ${out}`);
