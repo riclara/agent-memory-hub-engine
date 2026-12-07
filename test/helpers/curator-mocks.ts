@@ -5,6 +5,7 @@ import type {
   DecisionProvider,
   DecisionQuestion,
   DistilledRecord,
+  ProviderCallOptions,
   TrackProposal,
 } from "../../src/curator/types.js";
 import type { RecordType } from "../../src/memory/types.js";
@@ -21,8 +22,13 @@ export class MockDecisionProvider implements DecisionProvider {
     return this;
   }
 
-  async decide(question: DecisionQuestion): Promise<Decision> {
+  async decide(
+    question: DecisionQuestion,
+    opts?: ProviderCallOptions,
+  ): Promise<Decision> {
     this.calls.push(question);
+    // Mocks que quieran exercise el aborto pueden esperar opts.signal.
+    void opts;
     return (
       this.queue.shift() ?? {
         yes: false,
@@ -43,7 +49,11 @@ export class MockCuratorLLM implements CuratorLLMProvider {
   failDistill = false;
   distillCalls = 0;
 
-  async distill(batch: { id: string; text: string }[]): Promise<DistilledRecord[]> {
+  async distill(
+    batch: { id: string; text: string }[],
+    opts?: ProviderCallOptions,
+  ): Promise<DistilledRecord[]> {
+    void opts;
     this.distillCalls += 1;
     if (this.failDistill) {
       throw new Error("provider caído (mock)");
@@ -60,11 +70,25 @@ export class MockCuratorLLM implements CuratorLLMProvider {
     }));
   }
 
-  async consolidateTracks(): Promise<TrackProposal[]> {
+  async consolidateTracks(
+    _records?: unknown,
+    _existing?: unknown,
+    opts?: ProviderCallOptions,
+  ): Promise<TrackProposal[]> {
+    void _records;
+    void _existing;
+    void opts;
     return this.trackProposals;
   }
 
-  async refreshProfile(): Promise<string> {
+  async refreshProfile(
+    _current?: string | null,
+    _records?: unknown,
+    opts?: ProviderCallOptions,
+  ): Promise<string> {
+    void _current;
+    void _records;
+    void opts;
     return this.profileText;
   }
 }

@@ -24,6 +24,7 @@ import {
   startScheduler,
   CuratorStore,
   CURATOR_TASKS,
+  CURATOR_MAX_TIMEOUT_MS,
   type CuratorTask,
 } from "./curator/index.js";
 import { createMcpHandler } from "./mcp/index.js";
@@ -302,6 +303,10 @@ program
     `etapas separadas por coma (${CURATOR_TASKS.join(",")})`,
   )
   .option("--batch-size <n>", "tamaño de lote de raws", "20")
+  .option(
+    "--timeout-ms <n>",
+    "timeout de la corrida en ms (0 = sin timeout; default: config.curator.timeout_ms)",
+  )
   .action(async (opts) => {
     const store = await openStore(opts.dataDir);
     try {
@@ -319,9 +324,24 @@ program
       // P1-9: solo se exigen/instancian los providers que las tareas
       // pedidas van a usar (estados sola no necesita LLM ni Jev).
       const deps = await buildCuratorDeps(store.pg, provider, { tareas });
+      // `--timeout-ms` sobreescribe el default de config para esta corrida.
+      const timeoutMs =
+        opts.timeoutMs !== undefined ? Number(opts.timeoutMs) : undefined;
+      if (
+        timeoutMs !== undefined &&
+        (!Number.isInteger(timeoutMs) ||
+          timeoutMs < 0 ||
+          timeoutMs > CURATOR_MAX_TIMEOUT_MS)
+      ) {
+        console.error(
+          `✗ --timeout-ms inválido: ${opts.timeoutMs}. Debe ser entero entre 0 y ${CURATOR_MAX_TIMEOUT_MS} (0 = sin timeout)`,
+        );
+        process.exit(1);
+      }
       const { jobId, resumen } = await runCurator(deps, {
         tareas,
         batchSize: Number(opts.batchSize),
+        timeoutMs,
       });
       console.log(`job ${jobId}:`);
       console.log(JSON.stringify(resumen, null, 2));

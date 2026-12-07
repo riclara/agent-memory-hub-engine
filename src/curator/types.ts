@@ -30,7 +30,20 @@ export interface Decision {
 
 export interface DecisionProvider {
   readonly id: string;
-  decide(question: DecisionQuestion): Promise<Decision>;
+  /**
+   * `opts.signal` permite abortar cooperativamente una corrida (timeout de
+   * `run_curator`). Los providers HTTP lo combinan con su propio timeout;
+   * los mocks lo ignoran salvo que el test lo exercise.
+   */
+  decide(
+    question: DecisionQuestion,
+    opts?: ProviderCallOptions,
+  ): Promise<Decision>;
+}
+
+/** Opciones de llamada a un provider (aborto cooperativo). */
+export interface ProviderCallOptions {
+  signal?: AbortSignal;
 }
 
 // --- CuratorLLMProvider (generativo) ---
@@ -58,16 +71,21 @@ export interface TrackProposal {
 export interface CuratorLLMProvider {
   readonly id: string;
   /** Etapa 4: raw → records tipados con provenance. */
-  distill(batch: { id: string; text: string }[]): Promise<DistilledRecord[]>;
+  distill(
+    batch: { id: string; text: string }[],
+    opts?: ProviderCallOptions,
+  ): Promise<DistilledRecord[]>;
   /** Etapa 7: consolidar records en topic tracks (≤20). */
   consolidateTracks(
     records: { id: string; text: string; type: RecordType }[],
     existing: { id: string; titulo: string; resumen: string }[],
+    opts?: ProviderCallOptions,
   ): Promise<TrackProposal[]>;
   /** Etapa 8: refrescar profile bajo budget. */
   refreshProfile(
     current: string | null,
     records: { id: string; text: string; type: RecordType }[],
+    opts?: ProviderCallOptions,
   ): Promise<string>;
 }
 
@@ -104,3 +122,10 @@ export type CuratorTask = (typeof CURATOR_TASKS)[number];
  * exige entero >= 1; el tope lo agrega el borde MCP.
  */
 export const CURATOR_MAX_BATCH_SIZE = 1000;
+
+/**
+ * Timeout máximo de una corrida de `run_curator` (24 h). `config.curator.
+ * timeout_ms` debe ser entero en `0..CURATOR_MAX_TIMEOUT_MS`; `0` desactiva
+ * el timeout (comportamiento histórico).
+ */
+export const CURATOR_MAX_TIMEOUT_MS = 86_400_000;

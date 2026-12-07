@@ -7,6 +7,7 @@ export class ToolError extends Error {
       | "invalid_transition"
       | "embedding_mismatch"
       | "curator_unavailable"
+      | "curator_timeout"
       | "internal",
     message: string,
   ) {

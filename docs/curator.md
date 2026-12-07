@@ -133,6 +133,23 @@ de insertarse (misma ronda o la siguiente).
   serializa corridas con un mutex in-process. Scheduler, CLI (`amh
   curate`) y MCP (`run_curator`) pasan por el mismo camino, así que dos
   corridas concurrentes no procesan el mismo raw dos veces.
+- **Timeout cooperativo (deuda H8 cerrada):** `config.curator.timeout_ms`
+  (default de todas las corridas; 0 = sin timeout) y `run_curator.
+  timeout_ms` / `amh curate --timeout-ms` (sobreescriben por corrida).
+  Al vencer, un `AbortController` aborta la corrida de VERDAD (no solo
+  responde antes al cliente): el signal se chequea en las fronteras de
+  etapa y dentro de las tx, y se propaga a los providers (que lo
+  combinan con su timeout HTTP). Consecuencias de consistencia:
+  - Timeout **antes** de una tx: no se escribe nada; el watermark no avanza.
+  - Timeout **dentro** de una tx: el throw revierte la transacción;
+    watermark intacto → el lote se re-procesará en el reintento.
+  - Timeout tras un lote **commiteado**: el watermark queda en ese lote;
+    el reintento continúa desde ahí (sin duplicar ni perder raws).
+  - El job queda `failed` con `run_curator excedió N ms` y el error
+    vuelve al cliente como `{error:{code:"curator_timeout"}}`.
+  Límites conocidos: el timer arranca tras adquirir el lock (la espera de
+  otra corrida no cuenta); un `embed()` en curso termina aunque el
+  timeout haya disparado (transformers.js no acepta abort).
 - **D4 (P0-2):** toda corrida que escribe vectores (`destilar`,
   `reconciliar`, `tracks`) valida `config.embedding` + `index_meta` +
   provider + **dims reales de los datos** ANTES de escribir
@@ -208,8 +225,9 @@ residuales, ahora atendidos:
 Menores aceptados/pospuestos (no bloquean): `updateTrack` no re-embedded
 (H4 no busca en tracks), `CORROBORATION_MIN` fijo en 2, el `kind` de los
 ítems de provenance inválida (`duplicate`, no hay un kind perfecto en el
-enum actual), y la recuperación de jobs `running` colgados + timeout de
-`run_curator` configurable (H8).
+enum actual). La recuperación de jobs `running` colgados y el timeout de
+`run_curator` **ya están cerrados** (ver "Jobs y operación" y la sección
+"Timeout cooperativo").
 
 ## Mapeo con `run_curator` (D10)
 

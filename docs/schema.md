@@ -42,7 +42,7 @@ Claves previstas (validadas al arrancar):
 | key | contenido |
 |---|---|
 | `embedding` | `{"model_id": "paraphrase-multilingual-MiniLM-L12-v2", "dim": 384}` |
-| `curator` | `{"url": "...", "model": "qwen-35b \| deepseek-flash-4.1"}` — LLM generativo (D12) |
+| `curator` | `{"url": "...", "model": "qwen-35b \| deepseek-flash-4.1", "timeout_ms": 0}` — LLM generativo (D12); `timeout_ms` entero 0..86400000 (0 = sin timeout) |
 | `decision` | `{"provider": "jev", "url": "...", "thresholds": {...}}` — decisiones tipadas (D12) |
 | `schedule` | `{"cron": "0 3 * * *", "enabled": true}` |
 | `server` | `{"host": "127.0.0.1", "port": 8787, "token": "..."}` — transporte MCP HTTP (D2) |

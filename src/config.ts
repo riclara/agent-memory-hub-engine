@@ -1,4 +1,5 @@
 import type { PGlite } from "@electric-sql/pglite";
+import { CURATOR_MAX_TIMEOUT_MS } from "./curator/types.js";
 
 /** Claves de config previstas (docs/schema.md §2). */
 export const CONFIG_KEYS = [
@@ -18,7 +19,10 @@ export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
     dim: 384,
   },
   // D6/D12: LLM generativo local (OpenAI-compatible).
-  curator: { url: "", model: "" },
+  // `timeout_ms`: timeout por corrida de `run_curator` (ms; 0 = sin
+  // timeout). Máximo CURATOR_MAX_TIMEOUT_MS (24 h); se valida en
+  // validateConfig y se aplica en buildCuratorDeps/runCurator.
+  curator: { url: "", model: "", timeout_ms: 0 },
   // D12: decisiones tipadas (Jev u otro System One).
   decision: {
     provider: "jev",
@@ -245,6 +249,27 @@ export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
           `La data usa vectores de dim ${row.dim} pero config.embedding.dim = ${embedding.dim} (D4)`,
         );
       }
+    }
+  }
+
+  // --- curator.timeout_ms (deuda H8 cerrada) ---
+  // Opcional: absent/undefined = 0 (sin timeout, comportamiento
+  // histórico). Entero en 0..CURATOR_MAX_TIMEOUT_MS; 0 desactiva.
+  const curator = (await getConfig(pg, "curator")) as {
+    url?: unknown;
+    model?: unknown;
+    timeout_ms?: unknown;
+  } | null;
+  if (curator && curator.timeout_ms !== undefined) {
+    if (
+      !isFiniteNumber(curator.timeout_ms) ||
+      !Number.isInteger(curator.timeout_ms) ||
+      curator.timeout_ms < 0 ||
+      curator.timeout_ms > CURATOR_MAX_TIMEOUT_MS
+    ) {
+      errors.push(
+        `config.curator.timeout_ms inválido (${String(curator.timeout_ms)}): debe ser entero entre 0 y ${CURATOR_MAX_TIMEOUT_MS} (0 = sin timeout)`,
+      );
     }
   }
 

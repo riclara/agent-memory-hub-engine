@@ -11,6 +11,8 @@ export {
   type CuratorTask,
   CURATOR_TASKS,
   CURATOR_MAX_BATCH_SIZE,
+  CURATOR_MAX_TIMEOUT_MS,
+  type ProviderCallOptions,
 } from "./types.js";
 export { HttpDecisionProvider, OpenAICompatibleLLM } from "./providers.js";
 export {

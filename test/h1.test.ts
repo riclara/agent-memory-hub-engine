@@ -11,6 +11,7 @@ import {
   setConfig,
   getConfig,
 } from "../src/config.js";
+import { CURATOR_MAX_TIMEOUT_MS } from "../src/curator/index.js";
 
 let dataDir: string;
 let store: Store | undefined;
@@ -175,6 +176,39 @@ describe("H1: config (D4)", () => {
       expect(result.ok, `maxSessions=${String(bad)} debería fallar`).toBe(false);
       expect(result.errors.some((e) => e.includes("maxSessions"))).toBe(true);
     }
+  });
+
+  // Deuda H8 cerrada: `curator.timeout_ms` (ms; 0 = sin timeout).
+  // Opcional: ausente = 0 (comportamiento histórico).
+  it("curator.timeout_ms: opcional, entero 0..CURATOR_MAX_TIMEOUT_MS; fuera de rango falla", async () => {
+    store = await openStore(dataDir);
+    await ensureDefaults(store.pg);
+
+    // Default: 0 (sin timeout) y válido.
+    const def = await getConfig(store.pg, "curator");
+    expect(def).toMatchObject({ timeout_ms: 0 });
+    let result = await validateConfig(store.pg);
+    expect(result.ok, result.errors.join("; ")).toBe(true);
+
+    // Valores válidos.
+    for (const ok of [0, 1, 60_000, CURATOR_MAX_TIMEOUT_MS]) {
+      await setConfig(store.pg, "curator", { url: "", model: "", timeout_ms: ok });
+      result = await validateConfig(store.pg);
+      expect(result.ok, `timeout_ms=${String(ok)} debería pasar`).toBe(true);
+    }
+
+    // Fuera de rango / no enteros.
+    for (const bad of [-1, 1.5, CURATOR_MAX_TIMEOUT_MS + 1, "60000"]) {
+      await setConfig(store.pg, "curator", { url: "", model: "", timeout_ms: bad });
+      result = await validateConfig(store.pg);
+      expect(result.ok, `timeout_ms=${String(bad)} debería fallar`).toBe(false);
+      expect(result.errors.some((e) => e.includes("timeout_ms"))).toBe(true);
+    }
+
+    // Ausente (config antigua sin el campo) = válido, se trata como 0.
+    await setConfig(store.pg, "curator", { url: "", model: "" });
+    result = await validateConfig(store.pg);
+    expect(result.ok, result.errors.join("; ")).toBe(true);
   });
 
   it("validateConfig falla ruidoso si falta config.embedding", async () => {

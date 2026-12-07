@@ -11,14 +11,21 @@ import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
 import {
   runCurator,
   buildCuratorDeps,
+  CURATOR_MAX_TIMEOUT_MS,
   type CuratorDeps,
+  type CuratorLLMProvider,
+  type Decision,
+  type DecisionQuestion,
   type DistilledRecord,
+  type ProviderCallOptions,
   MAX_TRACKS,
   PROFILE_MAX_CHARS,
   parseCron,
   cronMatches,
   startScheduler,
 } from "../src/curator/index.js";
+import { ToolError } from "../src/memory/errors.js";
+import type { RecordType } from "../src/memory/types.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
 import {
   MockCuratorLLM,
@@ -1216,5 +1223,202 @@ describe("H6 post-fix: P2-6 D4 condicional", () => {
     );
     const { resumen } = await runCurator(deps(), { tareas: ["profile"] });
     expect(resumen).toBeDefined();
+  });
+});
+// --- Deuda H8 cerrada: timeout cooperativo de run_curator ---------------
+
+/**
+ * LLM que cuelga hasta que se aborta el signal de la corrida (simula un
+ * provider lento). `hangFrom` permite colgar a partir de la llamada N
+ * (1 = todas); las anteriores devuelven la destilación default. Registra
+ * si recibió el signal (propagación).
+ */
+class SlowLLM extends MockCuratorLLM {
+  calls = 0;
+  hangFrom = 1;
+  sawSignal = false;
+
+  override async distill(
+    batch: { id: string; text: string }[],
+    opts?: ProviderCallOptions,
+  ): Promise<DistilledRecord[]> {
+    this.calls += 1;
+    this.sawSignal = Boolean(opts?.signal);
+    if (this.calls < this.hangFrom) return super.distill(batch, opts);
+    return await new Promise<DistilledRecord[]>((resolve, reject) => {
+      const settle = () => {
+        const reason = opts?.signal?.reason;
+        reject(reason instanceof Error ? reason : new Error("abortado"));
+      };
+      if (opts?.signal?.aborted) settle();
+      else opts?.signal?.addEventListener("abort", settle, { once: true });
+      void resolve;
+    });
+  }
+}
+
+/** DecisionProvider que cuelga hasta el abort (para tests de rollback). */
+class HangingDecision extends MockDecisionProvider {
+  override async decide(
+    question: DecisionQuestion,
+    opts?: ProviderCallOptions,
+  ): Promise<Decision> {
+    void question;
+    return await new Promise<Decision>((_resolve, reject) => {
+      const settle = () => {
+        const reason = opts?.signal?.reason;
+        reject(reason instanceof Error ? reason : new Error("abortado"));
+      };
+      if (opts?.signal?.aborted) settle();
+      else opts?.signal?.addEventListener("abort", settle, { once: true });
+    });
+  }
+}
+
+async function watermarkRow(): Promise<unknown[]> {
+  const res = await store.pg.query(
+    "SELECT value FROM curator_state WHERE key = 'watermark'",
+  );
+  return res.rows;
+}
+
+async function lastJob(): Promise<{ status: string; error: string | null }> {
+  const res = await store.pg.query<{ status: string; error: string | null }>(
+    "SELECT status, error FROM jobs ORDER BY scheduled_at DESC LIMIT 1",
+  );
+  return res.rows[0];
+}
+
+describe("H8 deuda cerrada: timeout cooperativo de run_curator", () => {
+  it("timeout antes de escribir: la corrida se aborta de verdad, job failed, cero records y watermark nulo", async () => {
+    await service.capture({ texto: "material lento" });
+    const slow = new SlowLLM();
+    const err = await runCurator({ ...deps(), llm: slow }, { timeoutMs: 30 })
+      .then(() => null)
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(ToolError);
+    expect((err as ToolError).code).toBe("curator_timeout");
+    expect((err as ToolError).message).toContain("run_curator excedió 30 ms");
+
+    // El signal se propagó al provider y este recibió la llamada.
+    expect(slow.sawSignal).toBe(true);
+    expect(slow.calls).toBe(1);
+
+    // Nada escrito: sin records, sin watermark, job failed con el error.
+    expect(await count("SELECT count(*)::int AS n FROM records")).toBe(0);
+    expect(await watermarkRow()).toHaveLength(0);
+    const job = await lastJob();
+    expect(job.status).toBe("failed");
+    expect(job.error).toContain("run_curator excedió 30 ms");
+  });
+
+  it("timeout con lote parcial: el primer lote commitea, el retry procesa solo lo pendiente", async () => {
+    await service.capture({ texto: "raw uno" });
+    await service.capture({ texto: "raw dos" });
+    const slow = new SlowLLM();
+    slow.hangFrom = 2; // primer lote rápido; el segundo cuelga.
+    const err = await runCurator(
+      { ...deps(), llm: slow },
+      { batchSize: 1, timeoutMs: 80 },
+    )
+      .then(() => null)
+      .catch((e) => e);
+    expect((err as ToolError).code).toBe("curator_timeout");
+
+    // El primer lote quedó commiteado: 1 record y watermark en ese raw.
+    expect(await count("SELECT count(*)::int AS n FROM records")).toBe(1);
+    expect(await watermarkRow()).toHaveLength(1);
+
+    // Retry con mocks rápidos: NO re-procesa el lote commiteado; solo el
+    // raw pendiente.
+    const { resumen } = await runCurator(deps(), { batchSize: 1 });
+    expect(resumen.raw_procesados).toBe(1);
+    expect(await count("SELECT count(*)::int AS n FROM records")).toBe(2);
+  });
+
+  it("timeout dentro de la tx: rollback completo (sin record, sin revisión, watermark sin avanzar)", async () => {
+    await service.capture({ texto: "material con tipo raro" });
+    // Destilación con tipo INVÁLIDO → applyDistilled pregunta al
+    // DecisionProvider DENTRO de la tx; ese provider cuelga hasta el
+    // abort → el throw revierte la transacción entera.
+    const customLLM: CuratorLLMProvider = {
+      id: "custom-tipo-invalido",
+      async distill(batch) {
+        return batch.map((r) => ({
+          texto: "record con tipo inválido",
+          tipo: "no-existe" as RecordType,
+          keywords: [],
+          raw_ids: [r.id],
+          accion: "store" as const,
+          target_id: null,
+        }));
+      },
+      async consolidateTracks() {
+        return [];
+      },
+      async refreshProfile() {
+        return "p";
+      },
+    };
+    const err = await runCurator(
+      { ...deps(), llm: customLLM, decision: new HangingDecision() },
+      { timeoutMs: 60 },
+    )
+      .then(() => null)
+      .catch((e) => e);
+    expect((err as ToolError).code).toBe("curator_timeout");
+
+    // Rollback: nada de lo que la tx hizo (nada) quedó escrito.
+    expect(await count("SELECT count(*)::int AS n FROM records")).toBe(0);
+    expect(await count("SELECT count(*)::int AS n FROM review_items")).toBe(0);
+    expect(await count("SELECT count(*)::int AS n FROM record_state_changes")).toBe(0);
+    expect(await watermarkRow()).toHaveLength(0);
+    const job = await lastJob();
+    expect(job.status).toBe("failed");
+    expect(job.error).toContain("run_curator excedió 60 ms");
+  });
+
+  it("deps.timeoutMs es el default de la corrida (opts lo sobreescribe)", async () => {
+    await service.capture({ texto: "lento por default" });
+    const slow = new SlowLLM();
+    const d: CuratorDeps = { ...deps(), llm: slow, timeoutMs: 30 };
+    // Sin opts.timeoutMs → usa el de deps.
+    const err = await runCurator(d).then(() => null).catch((e) => e);
+    expect((err as ToolError).code).toBe("curator_timeout");
+    expect((err as ToolError).message).toContain("excedió 30 ms");
+
+    // Con opts.timeoutMs explícito → manda el de opts.
+    const slow2 = new SlowLLM();
+    const err2 = await runCurator({ ...deps(), llm: slow2, timeoutMs: 0 }, { timeoutMs: 40 })
+      .then(() => null)
+      .catch((e) => e);
+    expect((err2 as ToolError).code).toBe("curator_timeout");
+    expect((err2 as ToolError).message).toContain("excedió 40 ms");
+  });
+
+  it("timeoutMs inválido → validation y no se crea ningún job", async () => {
+    await service.capture({ texto: "x" });
+    for (const bad of [-1, 1.5, CURATOR_MAX_TIMEOUT_MS + 1, Number.NaN]) {
+      const err = await runCurator(deps(), { timeoutMs: bad })
+        .then(() => null)
+        .catch((e) => e);
+      expect((err as ToolError).code, `timeoutMs=${String(bad)}`).toBe(
+        "validation",
+      );
+    }
+    expect(await count("SELECT count(*)::int AS n FROM jobs")).toBe(0);
+  });
+
+  it("timer limpio: una corrida rápida con timeout amplio no deja aborts pendientes", async () => {
+    await service.capture({ texto: "rápido" });
+    const { jobId } = await runCurator(deps(), { timeoutMs: 50 });
+    // Esperar más del doble del timeout: el timer fue limpiado
+    // (clearTimeout + unref); no hay abort pendiente ni errores.
+    await new Promise((r) => setTimeout(r, 130));
+    const res = await store.pg.query<{ status: string }>(
+      "SELECT status FROM jobs WHERE id = $1",
+      [jobId],
+    );
+    expect(res.rows[0].status).toBe("done");
   });
 });

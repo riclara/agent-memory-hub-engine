@@ -575,6 +575,7 @@ como deuda diferida explícita).
   configurable; `inFlight` evita la poda de una sesión ocupada, pero una
   corrida del curador que no termina bloquea esa tool call. Requiere
   semántica de cancelación (deuda anotada, no implementada en H8).
+  **→ Cerrada después: ver "H8 — deuda del timeout: cerrada" abajo.**
 - **Tests**: nuevo `tools/list` con schema real (types, enums de
   `tipo`/`estado`/`veredicto`/`capa`/`destino`/`resolucion`/`tareas`,
   `required`, cero `default`/sentinels), wildcard+token con `Origin`
@@ -596,6 +597,42 @@ aquí (más la deuda del timeout, aceptada):
   publicaba `9007199254740991` (ruido). `CURATOR_MAX_BATCH_SIZE = 1000`
   en `curator/types.ts` (re-exportada en el barrel); el schema publica
   `min(1).max(1000)` y el pipeline conserva su validación de entero >= 1.
+
+### H8 — deuda del timeout: cerrada
+
+La deuda diferida de H8 (timeout de `run_curator`) quedó implementada con
+aborto **cooperativo** (no `Promise.race`, que dejaría la corrida viva):
+
+- **Contrato**: nuevo código `curator_timeout` en `ToolError`; nuevo
+  `config.curator.timeout_ms` (opcional, entero 0..`CURATOR_MAX_TIMEOUT_MS`
+  = 24 h; 0 = sin timeout) validado por `validateConfig` y leído por
+  `buildCuratorDeps`. `run_curator.timeout_ms` (MCP) y `amh curate
+  --timeout-ms` (CLI) sobreescriben el default por corrida.
+- **Aborto real**: `runCurator` arma un `AbortController` con timer
+  (`reason = ToolError("curator_timeout")`) DESPUÉS de adquirir el lock;
+  `throwIfAborted` se chequea en las fronteras de etapa y dentro de las
+  tx (destilar/tracks/profile/estados + `transitionTo`). El signal se
+  propaga a los providers (`ProviderCallOptions.signal`); `postJson` lo
+  combina con el timeout HTTP (60 s) y distingue el origen
+  (`curator_timeout` vs `curator_unavailable`).
+- **Consistencia**: timeout antes de la tx → no se escribe nada; dentro
+  de la tx → rollback, watermark intacto; tras un lote commiteado → el
+  watermark queda en ese lote y el reintento continúa desde ahí. El job
+  queda `failed` con `run_curator excedió N ms`. Límites conocidos
+  documentados en `curator.md`: el timer no cuenta la espera del lock y
+  un `embed()` en curso termina (transformers.js no acepta abort).
+- **Tests**: h6 (+6: timeout antes de escribir, lote parcial + retry,
+  rollback dentro de tx, default de `deps.timeoutMs`, `timeoutMs`
+  inválido → validation sin job, timer limpio), h8 (+1: `timeout_ms` en
+  `tools/list` con rango real; +1 end-to-end con provider HTTP colgado →
+  `curator_timeout` en el contrato y job failed), h1 (+1: validación de
+  `curator.timeout_ms`).
+- **Docs**: `mcp-contract.md` (input `timeout_ms`, código de error,
+  semántica de aborto/watermark), `curator.md` (§timeout cooperativo),
+  `schema.md` (shape de `config.curator`), README (`amh curate
+  --timeout-ms`).
+- **Verificación**: suite completa **237/237**, hermética **218/218**,
+  typecheck/lint/build limpios.
 
 ---
 

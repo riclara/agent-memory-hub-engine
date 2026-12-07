@@ -30,7 +30,7 @@ import type { SqlExecutor } from "../src/memory/repository.js";
 import { createUiApp } from "../src/ui/index.js";
 import { createMcpHandler, pickPrunableSessions } from "../src/mcp/index.js";
 import { CuratorStore } from "../src/curator/index.js";
-import { ensureDefaults, setConfig, bindAllowlists } from "../src/config.js";
+import { ensureDefaults, getConfig, setConfig, bindAllowlists } from "../src/config.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
 
 const execFileAsync = promisify(execFile);
@@ -701,4 +701,60 @@ describe("P2: npm pack empaqueta lo correcto y no filtra fuente", () => {
     expect(paths.some((p) => p.startsWith("src/"))).toBe(false);
     expect(paths.some((p) => p.startsWith("test/"))).toBe(false);
   }, 120_000);
+});
+// --- Deuda H8 cerrada: timeout de run_curator en el contrato MCP --------
+
+describe("H8 deuda cerrada: run_curator timeout → curator_timeout (no internal)", () => {
+  it("el timeout aborta la corrida de verdad: job failed y el error vuelve en el contrato", async () => {
+    // Server HTTP que NUNCA responde (simula un LLM/provider colgado).
+    const hang = http.createServer(() => {
+      /* sin respuesta: el fetch queda pendiente hasta el abort */
+    });
+    await new Promise<void>((r) => hang.listen(0, "127.0.0.1", r));
+    const hangPort = (hang.address() as { port: number }).port;
+
+    const prevCurator = await getConfig(store.pg, "curator");
+    const prevDecision = await getConfig(store.pg, "decision");
+    try {
+      await setConfig(store.pg, "curator", {
+        url: `http://127.0.0.1:${hangPort}/v1/chat/completions`,
+        model: "fake",
+        timeout_ms: 0,
+      });
+      await setConfig(store.pg, "decision", {
+        provider: "mock",
+        url: `http://127.0.0.1:${hangPort}/decide`,
+        thresholds: { high: 0.9, low: 0.5 },
+      });
+
+      const port = await makeServer({});
+      const client = await connectClient(port);
+
+      // Un raw para que el lote de destilación tenga trabajo.
+      await client.callTool({
+        name: "capture",
+        arguments: { texto: "material lento" },
+      });
+
+      // timeout_ms 50: el fetch al provider colgado se aborta y el error
+      // debe volver como `curator_timeout` del contrato, no `internal`.
+      const err = await callErr(client, "run_curator", {
+        tareas: ["destilar"],
+        timeout_ms: 50,
+      });
+      expect(err.code).toBe("curator_timeout");
+      expect(err.message).toContain("run_curator excedió 50 ms");
+
+      // El job quedó failed con el error de timeout (data consistente).
+      const job = await store.pg.query<{ status: string; error: string | null }>(
+        "SELECT status, error FROM jobs ORDER BY scheduled_at DESC LIMIT 1",
+      );
+      expect(job.rows[0].status).toBe("failed");
+      expect(job.rows[0].error).toContain("run_curator excedió 50 ms");
+    } finally {
+      hang.close();
+      await setConfig(store.pg, "curator", prevCurator);
+      await setConfig(store.pg, "decision", prevDecision);
+    }
+  }, 60_000);
 });

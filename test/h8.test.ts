@@ -22,6 +22,10 @@ import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
 import { createUiApp } from "../src/ui/index.js";
 import { createMcpHandler, type McpHttpHandler } from "../src/mcp/index.js";
 import { ensureDefaults, setConfig, resolveUiBind } from "../src/config.js";
+import {
+  CURATOR_MAX_TIMEOUT_MS,
+  CURATOR_MAX_BATCH_SIZE,
+} from "../src/curator/index.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
 
 const TOKEN = "***";
@@ -241,6 +245,24 @@ describe("H8: cliente MCP real por Streamable HTTP", () => {
       "profile",
       "estados",
     ]);
+
+    // Deuda H8 cerrada: `run_curator.timeout_ms` está en el schema con
+    // su rango real (0 = sin timeout; máximo CURATOR_MAX_TIMEOUT_MS).
+    interface NumProp extends Prop {
+      minimum?: number;
+      maximum?: number;
+    }
+    const numPropsOf = (name: string): Record<string, NumProp> =>
+      propsOf(name) as unknown as Record<string, NumProp>;
+    expect(numPropsOf("run_curator").timeout_ms.type).toBe("integer");
+    expect(numPropsOf("run_curator").timeout_ms.minimum).toBe(0);
+    expect(numPropsOf("run_curator").timeout_ms.maximum).toBe(
+      CURATOR_MAX_TIMEOUT_MS,
+    );
+    expect(numPropsOf("run_curator").batch_size.minimum).toBe(1);
+    expect(numPropsOf("run_curator").batch_size.maximum).toBe(
+      CURATOR_MAX_BATCH_SIZE,
+    );
 
     // Sin ruido: ni sentinels ni `default` (el sentinel de `.catch()` se
     // filtraba al schema en la variante descartada).

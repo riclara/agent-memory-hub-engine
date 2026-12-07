@@ -22,6 +22,7 @@
 | `invalid_transition` | transición de estado no permitida (ver matriz) |
 | `embedding_mismatch` | modelo de embeddings ≠ modelo con el que se indexó (D4) |
 | `curator_unavailable` | `run_curator` sin URL de curador configurada o endpoint caído |
+| `curator_timeout` | `run_curator` excedió su timeout (`timeout_ms`); la corrida se abortó de verdad y el job queda `failed` |
 | `internal` | error inesperado |
 
 ## Matriz de transiciones de estado (D9)
@@ -404,10 +405,13 @@ D6). Bloqueante hasta terminar o con timeout configurable.
 ```json
 {
   "tareas": ["destilar", "reconciliar", "tracks", "profile", "estados"],
-  "batch_size": 20
+  "batch_size": 20,
+  "timeout_ms": 60000
 }
-// ambos opcionales; tareas default: todas las pendientes.
+// todos opcionales; tareas default: todas las pendientes.
 // batch_size: raws por lote del pipeline de destilación (default 20).
+// timeout_ms: 0..86400000 (CURATOR_MAX_TIMEOUT_MS); 0 = sin timeout.
+//   Si se omite, vale config.curator.timeout_ms (default 0 = sin timeout).
 ```
 
 Notas:
@@ -419,6 +423,15 @@ Notas:
   `curator_unavailable`.
 - Corridas concurrentes se **serializan** (lock in-process, D2): una
   segunda llamada espera a la primera; el watermark evita reprocesar.
+- **Timeout cooperativo**: al vencer `timeout_ms`, la corrida se ABORTA de
+  verdad (no solo responde antes al cliente): el job queda `failed` con
+  `{error:{code:"curator_timeout"}}` y el watermark solo avanza en
+  transacciones commiteadas — reintentar es seguro (los lotes ya
+  commiteados no se re-procesan; el lote en curso revierte completo).
+  Detalle en `curator.md` §"Timeout cooperativo". El timer arranca tras
+  adquirir el lock de corrida (la espera de otra corrida no cuenta).
+  Nota: un `embed()` ya en curso termina aunque el timeout haya
+  disparado (transformers.js no acepta abort).
 
 **Output**
 ```json

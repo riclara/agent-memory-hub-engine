@@ -66,6 +66,7 @@ import {
   runCuratorTool,
   CURATOR_TASKS,
   CURATOR_MAX_BATCH_SIZE,
+  CURATOR_MAX_TIMEOUT_MS,
   type CuratorTask,
 } from "../curator/index.js";
 
@@ -330,6 +331,15 @@ const TOOLS: readonly ToolSpec[] = [
         .min(1)
         .max(CURATOR_MAX_BATCH_SIZE)
         .optional(),
+      // Timeout de ESTA corrida (ms; 0 = sin timeout). Si se omite, vale
+      // config.curator.timeout_ms. El timeout aborta la corrida de verdad
+      // (abort cooperativo): job failed, watermark solo en tx commiteadas.
+      timeout_ms: z
+        .number()
+        .int()
+        .min(0)
+        .max(CURATOR_MAX_TIMEOUT_MS)
+        .optional(),
     }),
     // Los tipos ya se validaron (schema) antes de tocar el curador: un tipo
     // incorrecto vuelve `validation`, nunca `curator_unavailable` ni un
@@ -341,6 +351,7 @@ const TOOLS: readonly ToolSpec[] = [
       return runCuratorTool(curatorDeps, {
         tareas: a.tareas as CuratorTask[] | undefined,
         batchSize: a.batch_size,
+        timeoutMs: a.timeout_ms,
       });
     },
   }),

@@ -30,6 +30,9 @@ Docs completos en [`docs/`](docs/).
 npm install -g agent-memory-hub
 amh init      # crea data dir, aplica migraciones, cachea el modelo
 amh start     # arranca el hub (UI en /ui, MCP en /mcp)
+# corrida manual del curador; --timeout-ms sobreescribe
+# config.curator.timeout_ms para ESTA corrida (0 = sin timeout):
+amh curate --tareas destilar,reconciliar --timeout-ms 60000
 amh doctor    # diagnostica todo
 ```
 

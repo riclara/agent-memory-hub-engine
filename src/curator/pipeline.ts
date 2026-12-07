@@ -42,6 +42,7 @@ import {
 import { isUuid } from "../memory/uuid.js";
 import { CuratorStore } from "./store.js";
 import {
+  CURATOR_MAX_TIMEOUT_MS,
   CURATOR_TASKS,
   type CuratorLLMProvider,
   type CuratorSummary,
@@ -73,11 +74,19 @@ export interface CuratorDeps {
   embeddings: EmbeddingProvider;
   thresholds: DecisionThresholds;
   candidateThreshold: number;
+  /**
+   * Timeout por defecto de la corrida (ms; 0 = sin timeout). Default de
+   * `config.curator.timeout_ms`; `run_curator`/`amh curate` pueden
+   * sobreescribirlo por corrida.
+   */
+  timeoutMs?: number;
 }
 
 export interface RunCuratorOptions {
   tareas?: CuratorTask[];
   batchSize?: number;
+  /** Timeout de ESTA corrida (ms; 0 = sin timeout). Si se omite, vale `deps.timeoutMs`. */
+  timeoutMs?: number;
 }
 
 export interface RunCuratorResult {
@@ -136,17 +145,57 @@ function requireLLM(deps: CuratorDeps): CuratorLLMProvider {
  * `destilar` y `reconciliar` son una unidad indivisible (el lote se
  * destila y se reconcilia en la misma tx); pedir una u otra corre el
  * pipeline de lotes. `estados`, `tracks` y `profile` son independientes.
+ *
+ * **Timeout cooperativo** (deuda de H8 cerrada): si `timeoutMs > 0`, al
+ * vencer se aborta un `AbortController` cuyo `reason` es
+ * `ToolError("curator_timeout")`. El abort se chequea en las fronteras
+ * de etapa y dentro de las tx: la corrida SE DETIENE de verdad (no solo
+ * responde antes al cliente), el job queda `failed` y el watermark solo
+ * avanza en tx commiteadas → reintentar es seguro. Nota: el timer
+ * arranca DESPUÉS de adquirir el lock de corrida (cubrir la espera de
+ * otra corrida haría falta un lock signal-aware; fuera de alcance).
  */
 export async function runCurator(
   deps: CuratorDeps,
   opts: RunCuratorOptions = {},
 ): Promise<RunCuratorResult> {
-  return withRunLock(() => runCuratorInner(deps, opts));
+  return withRunLock(() => {
+    const timeoutMs = opts.timeoutMs ?? deps.timeoutMs ?? 0;
+    if (
+      !Number.isInteger(timeoutMs) ||
+      timeoutMs < 0 ||
+      timeoutMs > CURATOR_MAX_TIMEOUT_MS
+    ) {
+      throw new ToolError(
+        "validation",
+        `timeoutMs inválido: ${String(timeoutMs)}. Debe ser entero entre 0 y ${CURATOR_MAX_TIMEOUT_MS}`,
+      );
+    }
+    const ac = new AbortController();
+    const timer =
+      timeoutMs > 0
+        ? setTimeout(
+            () =>
+              ac.abort(
+                new ToolError(
+                  "curator_timeout",
+                  `run_curator excedió ${timeoutMs} ms`,
+                ),
+              ),
+            timeoutMs,
+          )
+        : null;
+    timer?.unref?.();
+    return runCuratorInner(deps, opts, ac.signal).finally(() => {
+      if (timer !== null) clearTimeout(timer);
+    });
+  });
 }
 
 async function runCuratorInner(
   deps: CuratorDeps,
   opts: RunCuratorOptions,
+  signal: AbortSignal,
 ): Promise<RunCuratorResult> {
   const tareas = new Set<CuratorTask>(opts.tareas ?? [...CURATOR_TASKS]);
   for (const t of tareas) {
@@ -189,23 +238,38 @@ async function runCuratorInner(
   try {
     const haceLotes = tareas.has("destilar") || tareas.has("reconciliar");
     if (haceLotes) {
-      await runBatchLoop(deps, batchSize, resumen);
+      await runBatchLoop(deps, batchSize, resumen, signal);
     }
-    if (tareas.has("estados")) await runEstados(deps, resumen);
-    if (tareas.has("tracks")) await runTracks(deps, resumen);
-    if (tareas.has("profile")) await runProfile(deps, resumen);
+    throwIfAborted(signal);
+    if (tareas.has("estados")) await runEstados(deps, resumen, signal);
+    throwIfAborted(signal);
+    if (tareas.has("tracks")) await runTracks(deps, resumen, signal);
+    throwIfAborted(signal);
+    if (tareas.has("profile")) await runProfile(deps, resumen, signal);
 
     await root.markJobDone(jobId, resumen);
     return { jobId, resumen };
   } catch (err) {
-    // Provider caído o error inesperado: el job queda failed con el
-    // error; los lotes ya commiteados conservan su watermark (data
-    // consistente, reintentable).
+    // Provider caído, error inesperado o TIMEOUT de la corrida: el job
+    // queda failed con el error; los lotes ya commiteados conservan su
+    // watermark (data consistente, reintentable).
     await root
       .markJobFailed(jobId, err instanceof Error ? err.message : String(err))
       .catch(() => {});
     throw err;
   }
+}
+
+/**
+ * Aborto cooperativo del timeout: si el signal se abortó, propaga el
+ * `reason` (que `runCurator` arma como ToolError("curator_timeout")) o
+ * arma uno genérico si el abort vino de otra fuente.
+ */
+function throwIfAborted(signal: AbortSignal): void {
+  if (!signal.aborted) return;
+  const reason = signal.reason;
+  if (reason instanceof ToolError) throw reason;
+  throw new ToolError("curator_timeout", "run_curator abortado por timeout");
 }
 
 // --- Lote: ingest → destilar → reconciliar → estados (por lote) ---
@@ -214,18 +278,24 @@ async function runBatchLoop(
   deps: CuratorDeps,
   batchSize: number,
   resumen: CuratorSummary,
+  signal: AbortSignal,
 ): Promise<void> {
   const llm = requireLLM(deps);
   let cursor: Watermark | null = await readWatermark(deps);
   for (;;) {
+    // Timeout antes de leer el lote: si ya expiró, no se abre nada.
+    throwIfAborted(signal);
     const probe = new CuratorStore(deps.pg as unknown as SqlExecutor);
     const raws = await probe.listRawAfter(cursor, batchSize);
     if (raws.length === 0) break;
 
-    // Embeddings fuera de la tx (provider externo/pesado).
+    // Embeddings fuera de la tx (provider externo/pesado); el signal le
+    // viaja al provider (timeout HTTP propio + abort externo).
     const destilados = await llm.distill(
       raws.map((r) => ({ id: r.id, text: r.text })),
+      { signal },
     );
+    throwIfAborted(signal);
 
     await deps.pg.transaction(async (tx) => {
       const exec = tx as unknown as SqlExecutor;
@@ -241,8 +311,12 @@ async function runBatchLoop(
       };
 
       for (const d of destilados) {
-        await applyDistilled(mem, cur, deps, d, idsLote, resumen);
+        await applyDistilled(mem, cur, deps, d, idsLote, resumen, signal);
       }
+
+      // Timeout dentro de la tx: el throw revierte la transacción y el
+      // watermark NO avanza (el lote siguiente lo re-procesará).
+      throwIfAborted(signal);
 
       // P0-2 (D4): sellar index_meta en la MISMA tx que escribe el
       // primer embedding (idempotente; la primera corrida lo sella).
@@ -274,7 +348,10 @@ async function applyDistilled(
   d: DistilledRecord,
   idsLote: Set<string>,
   resumen: CuratorSummary,
+  signal: AbortSignal,
 ): Promise<void> {
+  // Timeout cooperativo: dentro de la tx, el throw revierte todo el lote.
+  throwIfAborted(signal);
   // Validaciones del output del LLM (prohibido inventar provenance).
   if (!d.texto || !d.texto.trim()) return;
 
@@ -313,7 +390,11 @@ async function applyDistilled(
   let tipo = d.tipo;
   if (!RECORD_TYPES.includes(tipo)) {
     const decision = requireDecision(deps);
-    const q = await decision.decide({ kind: "type", text: d.texto });
+    throwIfAborted(signal);
+    const q = await decision.decide(
+      { kind: "type", text: d.texto },
+      { signal },
+    );
     if (
       q.type &&
       RECORD_TYPES.includes(q.type) &&
@@ -345,6 +426,10 @@ async function applyDistilled(
   ) {
     const target = await mem.getRecord(dValido.target_id);
     if (target) {
+      // embed() (transformers.js) no acepta abort: se chequea antes; un
+      // embed en curso terminará aunque el timeout ya haya disparado
+      // (documentado en curator.md).
+      throwIfAborted(signal);
       const [vecHint] = await deps.embeddings.embed([dValido.texto]);
       if (dValido.accion === "update") {
         await mem.updateRecordFields(dValido.target_id, {
@@ -375,6 +460,7 @@ async function applyDistilled(
     // target inexistente → cae al dictamen por similitud (más abajo).
   }
 
+  throwIfAborted(signal);
   const [vec] = await deps.embeddings.embed([d.texto]);
   // P0-4: candidatos por similitud pura (sin exigir keywords solapadas).
   const candidatos = await mem.findSimilarRecords(
@@ -386,11 +472,15 @@ async function applyDistilled(
   if (candidatos.length > 0) {
     const top = candidatos[0];
     const decision = requireDecision(deps);
-    const dup = await decision.decide({
-      kind: "duplicate",
-      a: dValido.texto,
-      b: top.text,
-    });
+    throwIfAborted(signal);
+    const dup = await decision.decide(
+      {
+        kind: "duplicate",
+        a: dValido.texto,
+        b: top.text,
+      },
+      { signal },
+    );
     const resDup = classify(dup.confidence, deps.thresholds);
 
     if (resDup === "high" && dup.yes) {
@@ -461,11 +551,15 @@ async function applyDistilled(
   if (candidatos.length > 0) {
     const top = candidatos[0];
     const decision = requireDecision(deps);
-    const con = await decision.decide({
-      kind: "contradiction",
-      a: dValido.texto,
-      b: top.text,
-    });
+    throwIfAborted(signal);
+    const con = await decision.decide(
+      {
+        kind: "contradiction",
+        a: dValido.texto,
+        b: top.text,
+      },
+      { signal },
+    );
     const resCon = classify(con.confidence, deps.thresholds);
 
     if (resCon === "high" && con.yes) {
@@ -552,11 +646,15 @@ async function applyDistilled(
     // retornaron), se pregunta corroboración. Con confianza alta, el
     // candidato existente se promueve a `verified` y el record destilado
     // entra como evidencia (relación `supports`).
-    const cor = await decision.decide({
-      kind: "corroboration",
-      record: top.text,
-      evidence: [dValido.texto],
-    });
+    throwIfAborted(signal);
+    const cor = await decision.decide(
+      {
+        kind: "corroboration",
+        record: top.text,
+        evidence: [dValido.texto],
+      },
+      { signal },
+    );
     if (classify(cor.confidence, deps.thresholds) === "high" && cor.yes) {
       if (
         await transitionTo(
@@ -583,6 +681,7 @@ async function applyDistilled(
   }
 
   // Sin señal fuerte: se guarda como record nuevo en learning.
+  throwIfAborted(signal);
   await insertRecord(mem, cur, dValido, vec, rawIds);
   resumen.records_creados += 1;
 }
@@ -636,6 +735,7 @@ async function unionProvenance(
 async function runEstados(
   deps: CuratorDeps,
   resumen: CuratorSummary,
+  signal: AbortSignal,
 ): Promise<void> {
   await deps.pg.transaction(async (tx) => {
     const exec = tx as unknown as SqlExecutor;
@@ -644,6 +744,7 @@ async function runEstados(
 
     const promotables = await cur.listPromotableRecords(CORROBORATION_MIN);
     for (const r of promotables) {
+      throwIfAborted(signal);
       if (
         await transitionTo(
           mem,
@@ -651,6 +752,7 @@ async function runEstados(
           "backed",
           "curator",
           `corroboración: ≥${CORROBORATION_MIN} feedbacks useful distintos`,
+          signal,
         )
       ) {
         resumen.transiciones_estado += 1;
@@ -664,7 +766,9 @@ async function runEstados(
 async function runTracks(
   deps: CuratorDeps,
   resumen: CuratorSummary,
+  signal: AbortSignal,
 ): Promise<void> {
+  throwIfAborted(signal);
   const llm = requireLLM(deps);
   const cur = new CuratorStore(deps.pg as unknown as SqlExecutor);
   const last = await cur.getCuratorState<string>(LAST_TRACKS_KEY);
@@ -680,7 +784,9 @@ async function runTracks(
   const proposals = await llm.consolidateTracks(
     records.map((r) => ({ id: r.id, text: r.text, type: r.type as RecordType })),
     existing,
+    { signal },
   );
+  throwIfAborted(signal);
 
   // Budget duro: ≤ MAX_TRACKS en total (existentes + nuevos).
   const slots = Math.max(0, MAX_TRACKS - (await cur.countTracks()));
@@ -696,6 +802,7 @@ async function runTracks(
     );
     for (const p of actualizaciones) {
       if (!existentes.has(p.id as string)) continue;
+      throwIfAborted(signal);
       await c.updateTrack({
         id: p.id as string,
         titulo: p.titulo,
@@ -710,6 +817,7 @@ async function runTracks(
     }
     for (const p of nuevas) {
       const id = crypto.randomUUID();
+      throwIfAborted(signal);
       const [vec] = await deps.embeddings.embed([p.narrativa]);
       await c.insertTrack({
         id,
@@ -722,6 +830,7 @@ async function runTracks(
       await c.replaceTrackEvidence(id, validos);
       resumen.tracks_actualizados += 1;
     }
+    throwIfAborted(signal);
     // P0-2 (D4): los tracks también llevan embedding; sellar el índice.
     await sealIndexMeta(tx as unknown as EmbeddingPg, deps.embeddings);
     await c.setCuratorState(LAST_TRACKS_KEY, new Date().toISOString());
@@ -733,7 +842,9 @@ async function runTracks(
 async function runProfile(
   deps: CuratorDeps,
   resumen: CuratorSummary,
+  signal: AbortSignal,
 ): Promise<void> {
+  throwIfAborted(signal);
   const llm = requireLLM(deps);
   const cur = new CuratorStore(deps.pg as unknown as SqlExecutor);
   const last = await cur.getCuratorState<string>(LAST_PROFILE_KEY);
@@ -747,7 +858,9 @@ async function runProfile(
   const texto = await llm.refreshProfile(
     current?.content ?? null,
     records.map((r) => ({ id: r.id, text: r.text, type: r.type as RecordType })),
+    { signal },
   );
+  throwIfAborted(signal);
 
   // Budget + validación: salida inválida → history valid=false y se
   // conserva la versión anterior (curator.md, D7).
@@ -758,6 +871,7 @@ async function runProfile(
   const version = (current?.version ?? 0) + 1;
 
   await deps.pg.transaction(async (tx) => {
+    throwIfAborted(signal);
     const c = new CuratorStore(tx as unknown as SqlExecutor);
     // P1-11: el historial guarda el contenido INTENTADO (aunque sea
     // inválido) para poder auditar qué propuso el LLM; el profile
@@ -796,9 +910,11 @@ async function transitionTo(
   to: RecordState,
   actor: string,
   justification: string,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   const record = await mem.getRecord(recordId);
   if (!record || !isValidTransition(record.state, to)) return false;
+  if (signal) throwIfAborted(signal);
   await mem.updateRecordState(recordId, to);
   await mem.insertStateChange({
     id: crypto.randomUUID(),

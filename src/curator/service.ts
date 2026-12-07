@@ -10,11 +10,18 @@ import {
   OpenAICompatibleLLM,
 } from "./providers.js";
 import { runCurator, type CuratorDeps } from "./pipeline.js";
-import type { CuratorLLMProvider, CuratorTask, DecisionProvider } from "./types.js";
+import { CURATOR_MAX_TIMEOUT_MS } from "./types.js";
+import type {
+  CuratorLLMProvider,
+  CuratorTask,
+  DecisionProvider,
+} from "./types.js";
 
 interface CuratorConfig {
   url: string;
   model: string;
+  /** Timeout de corrida (ms; 0/ausente = sin timeout). */
+  timeout_ms?: number;
 }
 
 interface DecisionConfig {
@@ -74,6 +81,21 @@ export async function buildCuratorDeps(
     decisionProvider = new HttpDecisionProvider(decision.url, decision.provider);
   }
 
+  // Timeout de corrida: el default viene de `config.curator.timeout_ms`
+  // (0/ausente = sin timeout); `run_curator` puede sobreescribirlo por
+  // corrida. Se valida el rango acá para fallar antes de crear el job.
+  const timeoutMs = curator?.timeout_ms ?? 0;
+  if (
+    !Number.isInteger(timeoutMs) ||
+    timeoutMs < 0 ||
+    timeoutMs > CURATOR_MAX_TIMEOUT_MS
+  ) {
+    throw new ToolError(
+      "validation",
+      `config.curator.timeout_ms inválido: ${String(curator?.timeout_ms)}. Debe ser entero entre 0 y ${CURATOR_MAX_TIMEOUT_MS}`,
+    );
+  }
+
   return {
     pg,
     embeddings,
@@ -81,12 +103,15 @@ export async function buildCuratorDeps(
     llm,
     thresholds: decision?.thresholds ?? { high: 0.9, low: 0.5 },
     candidateThreshold: dedupe?.candidate_threshold ?? 0.85,
+    timeoutMs,
   };
 }
 
 export interface RunCuratorInput {
   tareas?: CuratorTask[];
   batchSize?: number;
+  /** Timeout de esta corrida (ms; 0 = sin timeout). Si se omite, vale config. */
+  timeoutMs?: number;
 }
 
 export interface RunCuratorOutput {
@@ -107,6 +132,8 @@ export async function runCuratorTool(
   deps: CuratorDeps,
   input: RunCuratorInput = {},
 ): Promise<RunCuratorOutput> {
+  // `input.timeoutMs` (del tool MCP) tiene prioridad sobre el default de
+  // config; `runCurator` lo resuelve y valida.
   const { jobId, resumen } = await runCurator(deps, input);
   return { job_id: jobId, resumen };
 }

@@ -10,25 +10,37 @@ import type {
   DecisionProvider,
   DecisionQuestion,
   DistilledRecord,
+  ProviderCallOptions,
   TrackProposal,
 } from "./types.js";
 import type { RecordType } from "../memory/types.js";
 
 const FETCH_TIMEOUT_MS = 60_000;
 
+/**
+ * POST JSON con DOS timeouts combinados:
+ * - el timeout HTTP propio (60 s por request) → `curator_unavailable`;
+ * - el signal externo (timeout de la corrida de `run_curator`) →
+ *   `curator_timeout`, distinguido del fallo HTTP.
+ * Si el signal externo se abortó, su `reason` (si es ToolError) se
+ * propaga tal cual para no perder el mensaje del pipeline.
+ */
 async function postJson(
   url: string,
   body: unknown,
   what: string,
+  outerSignal?: AbortSignal,
 ): Promise<unknown> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+  const httpTimeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const signal = outerSignal
+    ? AbortSignal.any([outerSignal, httpTimeout])
+    : httpTimeout;
   try {
     const res = await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
-      signal: ctrl.signal,
+      signal,
     });
     if (!res.ok) {
       throw new ToolError(
@@ -39,12 +51,24 @@ async function postJson(
     return await res.json();
   } catch (err) {
     if (err instanceof ToolError) throw err;
+    // Orden importante: si el signal externo se abortó, el abort del
+    // fetch viene de AHÍ → el origen es el timeout de la corrida, no el
+    // timeout HTTP ni el provider caído.
+    if (outerSignal?.aborted) {
+      const reason = outerSignal.reason;
+      if (reason instanceof ToolError) throw reason;
+      throw new ToolError(
+        "curator_timeout",
+        `${what}: timeout de run_curator`,
+      );
+    }
+    if (httpTimeout.aborted) {
+      throw new ToolError("curator_unavailable", `${what}: timeout HTTP`);
+    }
     throw new ToolError(
       "curator_unavailable",
       `${what}: ${err instanceof Error ? err.message : String(err)}`,
     );
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -95,7 +119,11 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
     this.id = `openai-compatible:${model}`;
   }
 
-  private async chat(system: string, user: string): Promise<string> {
+  private async chat(
+    system: string,
+    user: string,
+    opts?: ProviderCallOptions,
+  ): Promise<string> {
     const res = await postJson(
       this.url,
       {
@@ -107,11 +135,15 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
         temperature: 0.2,
       },
       "curador LLM",
+      opts?.signal,
     );
     return chatContent(res);
   }
 
-  async distill(batch: { id: string; text: string }[]): Promise<DistilledRecord[]> {
+  async distill(
+    batch: { id: string; text: string }[],
+    opts?: ProviderCallOptions,
+  ): Promise<DistilledRecord[]> {
     const system =
       `Destilas material bruto en records de memoria tipados. Responde SOLO JSON. ` +
       `Formato: {"records":[{"texto":"...","tipo":"${RECORD_TYPES_LIST}",` +
@@ -120,7 +152,10 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
       `preferir menos records mejores (lista vacía si nada es memorable); ` +
       `texto en el idioma original del material.`;
     const user = JSON.stringify({ raw_entries: batch });
-    const out = parseJsonBlock(await this.chat(system, user), "destilar");
+    const out = parseJsonBlock(
+      await this.chat(system, user, opts),
+      "destilar",
+    );
     const records = (out as { records?: unknown[] }).records ?? [];
     return records.map((r) => {
       const rec = r as Record<string, unknown>;
@@ -143,6 +178,7 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
   async consolidateTracks(
     records: { id: string; text: string; type: RecordType }[],
     existing: { id: string; titulo: string; resumen: string }[],
+    opts?: ProviderCallOptions,
   ): Promise<TrackProposal[]> {
     const system =
       `Consolidás records en topic tracks (máximo 20 en total). Responde SOLO JSON. ` +
@@ -151,7 +187,7 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
       `record_ids debe referir solo records del listado.`;
     const user = JSON.stringify({ records, existing_tracks: existing });
     const out = parseJsonBlock(
-      await this.chat(system, user),
+      await this.chat(system, user, opts),
       "consolidar tracks",
     );
     const tracks = (out as { tracks?: unknown[] }).tracks ?? [];
@@ -172,12 +208,13 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
   async refreshProfile(
     current: string | null,
     records: { id: string; text: string; type: RecordType }[],
+    opts?: ProviderCallOptions,
   ): Promise<string> {
     const system =
       `Refrescás el profile de usuario del hub. Responde SOLO el nuevo texto ` +
       `del profile (markdown, máx 8000 caracteres), sin cercas ni JSON.`;
     const user = JSON.stringify({ profile_actual: current, records });
-    return (await this.chat(system, user)).trim();
+    return (await this.chat(system, user, opts)).trim();
   }
 }
 
@@ -196,8 +233,11 @@ export class HttpDecisionProvider implements DecisionProvider {
     this.id = `${providerId}:${url}`;
   }
 
-  async decide(question: DecisionQuestion): Promise<Decision> {
-    const res = await postJson(this.url, { question }, "decisión (Jev)");
+  async decide(
+    question: DecisionQuestion,
+    opts?: ProviderCallOptions,
+  ): Promise<Decision> {
+    const res = await postJson(this.url, { question }, "decisión (Jev)", opts?.signal);
     const d = res as Record<string, unknown>;
     const confidence = Number(d.confidence);
     if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
