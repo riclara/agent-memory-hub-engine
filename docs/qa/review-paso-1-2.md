@@ -1,193 +1,128 @@
-# Review — Pasos 1 y 2 (cambios requeridos)
+# Review — Pasos 1 y 2 (con re‑review post‑ajuste)
 
-- **Rama bajo review**: `fix/probe-ssrf` @ `443eb2e` (cadena: `af221b0` → `0e05944` Paso 1 → `4818eb2` follow‑up P2‑5 → `443eb2e` Paso 2)
-- **Gates verificados**: `typecheck` OK · `lint` OK · `npx vitest run test/probe-ssrf.test.ts test/h9-config-ui.test.ts` = **59/59** · `npm test` = **301/301**
-- **Método**: lectura completa de los 3 diffs + verificación empírica con `tsx` (stubs de `fetch`, `SettingsService` sobre PGlite temporal) para las hipótesis de bypass.
+- **Rama**: `fix/probe-ssrf` @ `dd2013c`
+- **Cadena revisada**: `0e05944` (Paso 1) → `4818eb2` (F1/N1) → `443eb2e` (Paso 2) → `f8aa4c2` (B1) → `2ca09e4` (B2) → `c8a13e9` (F1 test) → `a88ffe8` (nits) → `dd2013c` (N2/N3)
+- **Gates (re‑review)**: `typecheck` OK · `lint` OK · `build` OK · targeted `test/probe-ssrf.test.ts` + `test/h9-config-ui.test.ts` = **69/69** · `npm test` = **311/311**
+- **Método**: lectura completa de los 5 commits del ajuste + repetición de los exploits originales (unit `assertProbeUrl`, `SettingsService` sobre PGlite temporal, `fetch` stubbeado).
 
 ---
 
 ## Resumen
 
-| Paso | Estado | Bloqueantes |
+| Paso | Estado | Detalle |
 |---|---|---|
-| **Paso 1** (P1‑1 + P2‑5 + F1/N1) | **Aprobado** | 1 hueco de test (F1 sin regresión), 2 nits |
-| **Paso 2** (P1‑2: key/URL + SSRF) | **Cambios requeridos** | **B1** y **B2** (ambos P1) |
+| **Paso 1** (P1‑1 + P2‑5 + F1/N1) | **APROBADO** | F1 y N1 aplicados; test de regresión de F1 agregado en `c8a13e9`; N2/N3 en `dd2013c` |
+| **Paso 2** (P1‑2 key/URL + SSRF) | **APROBADO con residuales** | B1 y B2 resueltos y verificados; quedan 6 residuales P3/P2 (abajo) |
 
 ---
 
-## Paso 1 — Aprobado
+## Re‑review post‑ajuste: qué se verificó
 
-- `0e05944` implementa lo planeado; `4818eb2` aplica **F1** (draft en los 2 errores de `/ui/config/curator/models`, L711‑720 y L748‑757) y **N1** (`expect(hidden).toBe(d1)`).
-- TDD verificado la vez anterior (los 2 tests fallan sin el fix). Gates verdes.
+### B1 — RESUELTO (`f8aa4c2`)
 
-### Hallazgo residual (P2)
+- `assertProbeUrl` ya no hace early‑return por allowlist: `hostAllowed` **solo** habilita privados (`isPrivateIPv4(ip) && !puedePrivado`), y los bloqueados (metadata/link‑local/CGNAT) se evalúan primero.
+- `probeAllowedHosts()` ya **no** auto‑agrega los hosts de `curator.url`/`decision.url`; devuelve solo `server.probe_allowed_hosts`.
+- Tests nuevos: `assertProbeUrl(metadata, [metadata])` rechaza; guardar `curator.url` de metadata y probar no llama a `fetch`; `10.0.0.5` sin allowlist rechaza y con allowlist permite.
 
-**F1 no tiene test de regresión.** El commit `4818eb2` solo endureció el assert existente; no agregó un caso para el camino `models` que falla. Si otro cambio vuelve a quitar el `draft` de esos `settingsView`, nada lo detecta.
+**Exploits originales, repetidos ahora:**
 
-**Test a agregar** (`test/h9-config-ui.test.ts`):
+```
+assertProbeUrl("http://169.254.169.254", ["169.254.169.254"])  → RECHAZA ✅
+assertProbeUrl("http://100.100.100.200", ["100.100.100.200"])  → RECHAZA ✅
+assertProbeUrl("http://[::ffff:a9fe:a9fe]")                    → RECHAZA ✅
+assertProbeUrl("http://2852039166") / "http://0xA9FEA9FE"      → RECHAZA ✅ (URL los normaliza a 169.254.169.254)
 
-```ts
-it("P2-5: el draft sobrevive si 'Ver modelos' falla", async () => {
-  // 1) models OK con K1 → d1
-  // 2) stub fetch que devuelve 500 (o lanza) y post /ui/config/curator/models
-  //    con { url: URL_X, draft: d1 }
-  // 3) expect(res.status).toBe(400)
-  //    const hidden = DRAFT_RE.exec(await res.text())?.[1]
-  //    expect(hidden).toBe(d1)
-});
+probeCurator (guardado = metadata)  → ok=false | fetch: 0 | "Destino rechazado: destino de probe bloqueado…"
+probeCurator (guardado = loopback)  → ok=true  | fetch: 1 | "Bearer saved-key"   ← flujo legítimo intacto
 ```
 
-### Nits (opcionales)
+### B2 — RESUELTO (`2ca09e4`)
 
-- **N2**: `renderWithError` recibe `draftForForm(b)` como argumento, que se evalúa antes de validar `err.code === "validation"`. Mover la creación adentro del `if`.
-- **N3**: `draftForForm` devuelve `b.draft` aunque la URL no coincida (no refresca TTL). Comentar que en save se persiste a propósito ("vacío = conservar").
+- `probeDecision` valida con `assertProbeUrl` **antes** de construir el provider (endpoint normalizado con `systemOneUrl` para `jev`/`typesafe`/`systemone`; URL cruda para legacy).
+- `ProviderCallOptions` gana `redirect` y `maxBytes`; `postJson` de `src/curator/providers.ts` los aplica (3xx con `manual` → `ToolError`; `readCapped` si hay `maxBytes`). Default de la curaduría intacto: `follow`, sin cap.
+- `readCapped` movido a `src/http/read-capped.ts` (sin ciclo `probe ↔ providers`) y re‑exportado desde `probe.ts`.
+- Tests nuevos: metadata/privado sin allowlist → fetch 0; privado con allowlist → fetch 1; 302 → un solo fetch.
+
+**Exploits originales, repetidos ahora:**
+
+```
+probeDecision (10.0.0.5, sin allow)     → ok=false | fetch: 0
+probeDecision (10.0.0.5, con allow)     → ok=true  | fetch: 1
+probeDecision (169.254.169.254)         → ok=false | fetch: 0
+```
+
+### F1 — TEST AGREGADO (`c8a13e9`)
+
+- `P2-5: el draft sobrevive si "Ver modelos" falla`: D1 → `/models` devuelve 500 → 400 con hidden `draft === d1`.
+
+### Nits — APLICADOS
+
+- **N1**: `expect(hidden).toBe(d1)` (`4818eb2`).
+- **N2**: `renderWithError` recibe un thunk y no evalúa `draftForForm` si el error no es de validación (`dd2013c`).
+- **N3**: comentario en `draftForForm` explicando el "vacío = conservar" (`dd2013c`).
+- **Mensaje**: rechazo del guard → `Destino rechazado: …` en vez de "LLM inalcanzable" (`a88ffe8`).
+- **Cap por bytes**: `readCapped` cuenta `byteLength` y decodifica al final; test con "é" (2 bytes) (`a88ffe8`).
 
 ---
 
-## Paso 2 — Cambios requeridos
+## Residuales (para el otro agente)
 
-Lo implementado está bien en lo estructural: `assertProbeUrl`, `readCapped`, `redirect:"manual"`, política key/URL en los 3 métodos, `probe_allowed_hosts` validado y documentado. **Pero hay 2 formas de saltarse el guard**, ambas verificadas empíricamente.
+> Nada de esto reabre B1/B2. Son mejoras de completitud, documentación o tests.
 
-### B1 (P1) — La allowlist anula el bloqueo de metadata
+### R1 (P2) — IPv6 privado no se trata como privado
 
-En `src/settings/probe.ts` L139:
-
-```ts
-if (allowed.has(host) || allowed.has(hostNoPort)) return;   // ← antes de checkIp
-```
-
-Y `SettingsService.probeAllowedHosts()` (`src/settings/service.ts` L374) agrega **automáticamente** los hosts de `config.curator.url` y `config.decision.url`. Como esas URLs se guardan desde `/ui/config` (sin fetch), la secuencia es:
-
-1. `POST /ui/config/curator` con `url=http://169.254.169.254`, `model=x` → se guarda (no hay fetch).
-2. `POST /ui/config/curator/test` sin body → `sameEndpoint` = true, `probeAllowedHosts` incluye `169.254.169.254`, el guard retorna temprano, y se hace `POST` **con la key guardada**.
-
-Evidencia reproducible (`SettingsService` + PGlite temporal + `fetch` stubbeado):
+`src/settings/probe.ts` L86 (`isPrivateIPv4`) y L133 (`checkIp`): las ULA `fc00::/7` y las site‑local `fec0::/10` **pasan** sin allowlist.
 
 ```
-curator guardado=metadata -> ok= true | fetch: 1 http://169.254.169.254/v1/chat/completions | auth: PRESENTE
+PASA   http://[fc00::1]/
+PASA   http://[fd12::1]/
+PASA   http://[fec0::1]/
+RECHAZA http://[fe80::1]/  (link-local, correcto)
 ```
 
-Y a nivel unitario:
+**Cambio**: agregar un `isPrivateIPv6(ip)` (`/^f[cd]/` para `fc00::/7`; `/^fe[c-f]/` para `fec0::/10`) y usarlo en la rama IPv6 de `checkIp` con `puedePrivado` (allowlistable, **no** bloqueado permanente). Tests en `test/probe-ssrf.test.ts`.
 
-```
-assertProbeUrl("http://169.254.169.254/", ["169.254.169.254"])  → PASA (no debería)
-assertProbeUrl("http://100.100.100.200/", ["100.100.100.200"])  → PASA (no debería)
-```
+### R2 (P3) — TOCTOU de DNS
 
-Contradice la doc (`docs/ui-spec.md`: "metadata ... nunca se permiten") y el propio objetivo de P1‑2.
+Ya está documentado en el comentario de `assertProbeUrl` (aceptado). Si se quiere cerrar: pinear la IP validada con un `undici.Agent` cuyo `connect.lookup` devuelva la IP ya chequeada (o conectar a la IP y mandar `Host`). No bloqueante.
 
-**Cambios:**
+### R3 (P3) — `readCapped` puede leer un chunk de más
 
-1. **Los rangos bloqueados ganan siempre.** En `assertProbeUrl`, eliminar el early‑return del allowlist y evaluar `checkIp` primero. El allowlist solo habilita **privados** (10/8, 172.16/12, 192.168/16), nunca metadata/link-local/CGNAT. También quitar `if (allowed.has(a.address)) continue;` del loop de DNS.
+`src/http/read-capped.ts` L18‑23: el loop corta cuando `bytesRead >= max`, pero el último `reader.read()` puede aportar hasta un chunk completo (acota el retorno con `slice`, no la lectura). Opcional: recortar el último chunk a `max - bytesRead` antes de `merged.set`.
 
-```ts
-const hostAllowed = allowed.has(host) || allowed.has(hostNoPort);
+### R4 (P3) — Allowlist no matchea IPv4 mapeada
 
-const checkIp = (ip: string, puedePrivado: boolean): void => {
-  // ... IPv6 mapeada → v4 ...
-  if (isBlockedIPv4(ip)) throw new Error(`destino de probe bloqueado (metadata/CGNAT): ${ip}`);
-  if (isLoopbackIPv4(ip)) return;
-  if (isPrivateIPv4(ip) && !puedePrivado) throw new Error(`destino de probe privado sin allowlist: ${ip}`);
-};
+`http://[::ffff:10.0.0.5]` con `probe_allowed_hosts=["10.0.0.5"]` se rechaza (el host “permitido” es la forma mapeada). Mejor comparar la IPv4 subyacente contra el allowlist en `checkIp` (pasar también el conjunto). Test nuevo.
 
-if (isIPv4(host) || host.includes(":")) { checkIp(host, hostAllowed); return; }
-if (host === "localhost" || host.endsWith(".localhost")) return;
-const addrs = await lookup(host, { all: true });
-for (const a of addrs) checkIp(a.address, hostAllowed);   // sin allowlist por IP resuelta
-```
+### R5 (P3) — F1 cubre un solo camino de error
 
-2. **No auto‑allowear los hosts guardados.** `probeAllowedHosts()` debe devolver **solo** `server.probe_allowed_hosts` (operador, CLI/DB). Motivo: la URL guardada es editable desde la UI; auto‑allowearla convierte el allowlist de privados en "cualquier URL que pueda guardar" (pivot a servicios internos y, con B1, a metadata). Esto ya es lo que promete la doc. Impacto en el deploy real: `curator.url=http://localhost:4000` (loopback, permitido igual) y `decision.url` público → sin regresión.
+El test cubre `!lookup.result.ok` (L711‑720). El `catch` de validación (L748‑757) tiene el mismo `draft: draftForForm(b)` pero sin test propio. Agregar un caso (URL inválida) o extraer un helper común para ambos.
 
-**Tests a agregar** (`test/probe-ssrf.test.ts` + `h9`):
+### R6 (P2, docs/ops) — Nota de release del cambio de comportamiento
 
-```ts
-await expect(assertProbeUrl("http://169.254.169.254", ["169.254.169.254"])).rejects.toThrow();
-await expect(assertProbeUrl("http://100.100.100.200", ["100.100.100.200"])).rejects.toThrow();
-await expect(assertProbeUrl("http://10.0.0.5", ["10.0.0.5"])).resolves.toBeUndefined();
-// h9: guardar curator.url = metadata → POST /curator/test → 200, fetch NO llamado
-// h9: guardar curator.url = 10.0.0.5 sin probe_allowed_hosts → 400, fetch NO llamado
-// h9: con probe_allowed_hosts=["10.0.0.5"] → fetch sí
-```
+Un LLM legítimo en `10/8`, `172.16/12` o `192.168/16` **ya no se puede probar** hasta agregarlo a `server.probe_allowed_hosts` (CLI/DB, no UI). `docs/schema.md` y `docs/ui-spec.md` ya lo dicen, pero conviene una línea en el README/CHANGELOG de release para que no sorprenda en el deploy.
 
-### B2 (P1) — El probe del decision provider no pasa por el guard
+### R7 (P3, opcional) — Validar `probe_allowed_hosts` contra rangos bloqueados
 
-`probeDecision` (`src/settings/probe.ts` L364) delega en `createDecisionProvider(...).decide(...)`, que usa el `postJson` de `src/curator/providers.ts` (L39): **sin `assertProbeUrl`, sin `redirect:"manual"`, sin cap de body**. La política key/URL del servicio no alcanza: con una key tipeada (`clear_api_key` o cualquier texto) el request sale igual.
-
-Evidencia:
-
-```
-probeDecision({url:"http://169.254.169.254/v1/systemone", provider:"jev", apiKey:"K"})
-  -> fetch calls: 1  http://169.254.169.254/v1/systemone
-SettingsService.probeDecision({url:"http://10.0.0.5/v1/systemone", apiKey:"K"})
-  -> fetch: 1  http://10.0.0.5/v1/systemone
-```
-
-O sea: `POST /ui/config/decision/test` es SSRF pleno (y el body de la respuesta, truncado a 300 chars, se muestra en el flash).
-
-**Cambio recomendado** (sin duplicar el contrato TypeSafe):
-
-1. `src/curator/types.ts` — ampliar `ProviderCallOptions`:
-   ```ts
-   export interface ProviderCallOptions {
-     signal?: AbortSignal;
-     /** Solo probes: no seguir redirects. Default "follow". */
-     redirect?: "follow" | "manual" | "error";
-     /** Solo probes: cap de lectura del body. Default sin cap. */
-     maxBytes?: number;
-   }
-   ```
-2. `src/curator/providers.ts` — `postJson` acepta y aplica `redirect`/`maxBytes` (cap con un helper neutro `src/http/read-capped.ts`, para no crear ciclo `probe ↔ providers`). Los `decide()` pasan `opts` completo a `postJson` (hoy solo `opts?.signal`).
-   - Un 3xx con `redirect:"manual"` → `ToolError("curator_unavailable", "HTTP N no seguido (redirect rechazado)")`.
-   - El default para la curaduría sigue siendo `follow` y sin cap (no tocar el comportamiento del pipeline).
-3. `src/settings/probe.ts` — `DecisionProbeConfig` gana `allowedHosts?: string[]`; `probeDecision` valida **antes** de construir el provider:
-   ```ts
-   const endpoint = cfg.provider === "jev" || cfg.provider === "typesafe"
-     ? systemOneUrl(cfg.url) : cfg.url;
-   try { await assertProbeUrl(endpoint, cfg.allowedHosts ?? []); }
-   catch (err) { return { target: "decision", ok: false, latency_ms: 0,
-     detail: `Destino rechazado: ${err instanceof Error ? err.message : String(err)}` }; }
-   const d = await createDecisionProvider({...}).decide(question,
-     { redirect: "manual", maxBytes: 8192, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
-   ```
-4. `src/settings/service.ts` — `probeDecision` pasa `allowedHosts: await this.probeAllowedHosts()`.
-
-Alternativa más barata (no recomendada): hacer el POST del probe con el `postJson` de `settings/probe.ts` replicando el request de TypeSafe. Se evita tocar providers, pero duplica el contrato y se desincroniza con la curaduría.
-
-**Tests a agregar**:
-
-```ts
-// probe-ssrf.test.ts
-probeDecision({ url: "http://169.254.169.254/v1/systemone", provider: "jev", apiKey: "K" })
-  → ok:false y fetch no llamado
-probeDecision({ url: "http://10.0.0.5/v1/systemone", provider: "jev", apiKey: "K" })
-  → ok:false y fetch no llamado
-// redirect 302 → un solo fetch, ok:false
-// h9: POST /ui/config/decision/test con url privada → 400/ok:false sin fetch
-```
-
-### P3 — Nits del Paso 2
-
-- **Mensaje**: en `probeCurator`, un rechazo del guard (status 0) se reporta como "LLM inalcanzable". Distinguir: si el texto empieza con `destino de probe`/`protocolo no permitido`/`no se pudo resolver` → `Destino rechazado: …`.
-- **`readCapped` cuenta caracteres, no bytes** (`out.length` UTF‑16). Cap real hasta ~4× en UTF‑8. Contar `value.byteLength` acumulado.
-- **DNS TOCTOU**: se valida la IP resuelta y luego `fetch` vuelve a resolver. Un DNS controlado por el atacante puede devolver una IP pública en el check y metadata en el fetch. Mitigación robusta: `undici.Agent` con `connect.lookup` que devuelva la IP ya validada, o pinear la IP y mandar `Host`. Documentar como riesgo residual si no se implementa.
-- **`probe_allowed_hosts`** solo valida "strings no vacíos"; opcional: rechazar en validación los rangos bloqueados (defensa en profundidad).
+`validateServerValue` solo exige strings no vacíos. Hoy es inofensivo (los bloqueados ganan), pero rechazar entradas de metadata/link‑local en la validación es defensa en profundidad y evita configuraciones confusas.
 
 ---
 
-## Orden de commits sugerido (sobre `fix/probe-ssrf`)
+## Criterios de aceptación (re‑review)
+
+- [x] `assertProbeUrl(metadata, [metadata])` rechaza.
+- [x] Guardar `curator.url`/`decision.url` de metadata y probar → `fetch` no llamado, sin `Authorization`.
+- [x] URL privada sin `probe_allowed_hosts` → rechazo; con el host en la lista → permitido.
+- [x] `POST /ui/config/decision/test` a metadata/privado → `ok:false`, `fetch` no llamado; 302 no seguido.
+- [x] Flujo legítimo intacto: URL guardada (loopback/pública) sin key → 200 y `Bearer saved`; key tipeada → funciona.
+- [x] Gates: `typecheck`, `lint`, `build`, `npm test` 311/311.
+
+## Commits del ajuste
 
 ```
-fix(settings): los rangos bloqueados ganan a la allowlist y no se auto-permiten hosts guardados (B1)
-fix(settings): guard SSRF + redirect/cap en el probe del decision provider (B2)
-test(ui): regresión del draft en errores de Ver modelos (F1)
-chore(settings): distinguir Destino rechazado y cap por bytes (nits)
+f8aa4c2 fix(settings): los rangos bloqueados ganan a la allowlist y no se auto-permiten hosts guardados (B1)
+2ca09e4 fix(settings): guard SSRF + redirect/cap en el probe del decision provider (B2)
+c8a13e9 test(ui): regresión del draft en errores de Ver modelos (F1)
+a88ffe8 chore(settings): distinguir Destino rechazado y cap por bytes (nits)
+dd2013c chore(ui): nits N2/N3 del draft (thunk en renderWithError, comentario en draftForForm)
 ```
-
-## Criterios de aceptación
-
-1. `assertProbeUrl(metadata, [metadata])` **rechaza**; `10.0.0.5` con allowlist **acepta**.
-2. Guardar `curator.url`/`decision.url` = metadata y probar → **fetch no llamado**, sin `Authorization`.
-3. Guardar una URL privada sin `probe_allowed_hosts` → rechazo; con el host en la lista → permitido.
-4. `POST /ui/config/decision/test` a metadata/privado → `ok:false`, fetch no llamado; 302 no seguido.
-5. Flujo legítimo intacto: `curator.url` guardada (loopback o pública) sin key → 200 y `Bearer saved`; "Ver modelos"/"Probar" con key tipeada → funciona.
-6. Gates: `typecheck`, `lint`, `npm test` (301 + nuevos), `test:hermetic`.
