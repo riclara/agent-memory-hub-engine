@@ -826,6 +826,49 @@ describe("H6 review: P1-7 tracks — evidencia y uuids del LLM", () => {
   });
 });
 
+describe("H6 fix QA dic2026: P2-1 dedupe de propuestas de tracks", () => {
+  it("3 propuestas con el mismo id existente → tracks_actualizados === 1 y gana la última", async () => {
+    await service.remember({ texto: "hecho A", tipo: "fact" });
+    await service.remember({ texto: "hecho B", tipo: "fact" });
+    const trackId = crypto.randomUUID();
+    await store.pg.query(
+      "INSERT INTO topic_tracks (id, title, summary, narrative) VALUES ($1, 't', 's', 'n')",
+      [trackId],
+    );
+    // El LLM devuelve 3 propuestas para el MISMO track existente (el bug
+    // inflaba `tracks_actualizados` y dejaba la evidencia según cuál
+    // corrida ganara; debe deduplicarse por id y ganar la última).
+    llm.trackProposals = [
+      { id: trackId, titulo: "v1", resumen: "s1", narrativa: "n1", record_ids: [] },
+      { id: trackId, titulo: "v2", resumen: "s2", narrativa: "n2", record_ids: [] },
+      { id: trackId, titulo: "v3", resumen: "s3", narrativa: "n3", record_ids: [] },
+    ];
+    const { resumen } = await runCurator(deps(), { tareas: ["tracks"] });
+    expect(resumen.tracks_actualizados).toBe(1);
+    const t = await store.pg.query<{ narrative: string }>(
+      "SELECT narrative FROM topic_tracks WHERE id = $1",
+      [trackId],
+    );
+    // track_evidence consistente con la ÚLTIMA propuesta.
+    expect(t.rows[0].narrative).toBe("n3");
+  });
+
+  it("ids que no existen no cuentan ni fallan (comportamiento actual, mantener)", async () => {
+    await service.remember({ texto: "hecho", tipo: "fact" });
+    llm.trackProposals = [
+      {
+        id: crypto.randomUUID(),
+        titulo: "fantasma",
+        resumen: "r",
+        narrativa: "n",
+        record_ids: [],
+      },
+    ];
+    const { resumen } = await runCurator(deps(), { tareas: ["tracks"] });
+    expect(resumen.tracks_actualizados).toBe(0);
+  });
+});
+
 describe("H6 review: P1-11 profile history auditable", () => {
   it("la salida inválida se guarda en history con su contenido intentado", async () => {
     llm.profileText = "profile valido";

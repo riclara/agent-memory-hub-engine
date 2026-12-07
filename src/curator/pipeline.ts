@@ -50,6 +50,7 @@ import {
   type DecisionProvider,
   type DecisionThresholds,
   type DistilledRecord,
+  type TrackProposal,
 } from "./types.js";
 
 const DEFAULT_BATCH_SIZE = 20;
@@ -799,7 +800,12 @@ async function runTracks(
   // Budget duro: ≤ MAX_TRACKS en total (existentes + nuevos).
   const slots = Math.max(0, MAX_TRACKS - (await cur.countTracks()));
   const nuevas = proposals.filter((p) => p.id === null).slice(0, slots);
-  const actualizaciones = proposals.filter((p) => p.id !== null);
+  // P2-1: dedupe por id — el LLM puede repetir el mismo track en varias
+  // propuestas; gana la última (la evidencia queda consistente con la
+  // propuesta ganadora y `tracks_actualizados` no se infla).
+  const byId = new Map<string, TrackProposal>();
+  for (const p of proposals) if (p.id !== null) byId.set(p.id, p);
+  const actualizaciones = [...byId.values()];
 
   await deps.pg.transaction(async (tx) => {
     const exec = tx as unknown as SqlExecutor;
