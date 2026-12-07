@@ -71,6 +71,8 @@ probeDecision (169.254.169.254)         → ok=false | fetch: 0
 
 ### R1 (P2) — IPv6 privado no se trata como privado
 
+> **Estado: RESUELTO en `49dfa71`.** Se trata `fc00::/7` y `fec0::/10` como privados allowlistables (sin allowlist se rechazan; `fd00:ec2::254` sigue bloqueado siempre). Ver `docs/qa/review-paso-3.md`. El texto de abajo queda como historial.
+
 `src/settings/probe.ts` L86 (`isPrivateIPv4`) y L133 (`checkIp`): las ULA `fc00::/7` y las site‑local `fec0::/10` **pasan** sin allowlist.
 
 ```
