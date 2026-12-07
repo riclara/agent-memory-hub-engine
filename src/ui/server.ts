@@ -465,7 +465,13 @@ export function createUiApp(
       return id;
     };
 
-    const draftApiKey = (id: string | undefined): string | undefined => {
+    const sameUrl = (a: string, b: string): boolean =>
+      a.trim().replace(/\/+$/, "") === b.trim().replace(/\/+$/, "");
+
+    const draftApiKey = (
+      id: string | undefined,
+      url?: string, // si viene, exige que el draft sea de esa URL
+    ): string | undefined => {
       if (!id) return undefined;
       const d = drafts.get(id);
       if (!d) return undefined;
@@ -473,30 +479,43 @@ export function createUiApp(
         drafts.delete(id);
         return undefined;
       }
+      if (url !== undefined && !sameUrl(d.url, url)) return undefined;
       d.createdAt = Date.now();
       return d.apiKey;
     };
 
-    /** Id de draft para el form: reusa el enviado o crea uno si hay key. */
+    /**
+     * Id de draft para el form: si hay key tipeada, SIEMPRE se crea un
+     * draft nuevo (la key tipeada pisa a la del draft anterior, P1-1);
+     * si no, se reusa la enviada.
+     */
     const draftForForm = (b: Record<string, string>): string | undefined => {
-      if (b.draft && drafts.has(b.draft)) {
-        draftApiKey(b.draft);
+      const typed = (b.api_key ?? "").trim();
+      if (typed) return newDraft((b.url ?? "").trim(), typed);
+      if (b.draft) {
+        draftApiKey(b.draft, (b.url ?? "").trim());
         return b.draft;
       }
-      const typed = (b.api_key ?? "").trim();
-      return typed ? newDraft((b.url ?? "").trim(), typed) : undefined;
+      return undefined;
     };
 
     /** Key efectiva: la tipeada en el form o la del draft (o undefined). */
-    const apiKeyForForm = (b: Record<string, string>): string | undefined => {
+    const apiKeyForForm = (
+      b: Record<string, string>,
+      opts?: { bindUrl?: boolean },
+    ): string | undefined => {
       const typed = (b.api_key ?? "").trim();
-      return typed ? typed : draftApiKey(b.draft);
+      if (typed) return typed;
+      // bindUrl: en requests que salen por HTTP la key del draft solo vale
+      // si el draft es de la misma URL (defensa en profundidad de P1-2).
+      return draftApiKey(b.draft, opts?.bindUrl ? (b.url ?? "") : undefined);
     };
 
     const renderWithError = async (
       c: Context,
       err: unknown,
       values: SettingsFormValues,
+      opts?: { draft?: string },
     ): Promise<Response> => {
       if (!(err instanceof ToolError) || err.code !== "validation") throw err;
       const snapshot = await settings.snapshot();
@@ -504,6 +523,7 @@ export function createUiApp(
         settingsView(snapshot, {
           flash: { errors: err.message.split("; ") },
           values,
+          draft: opts?.draft,
           csrf: csrfToken,
         }),
         400,
@@ -541,13 +561,18 @@ export function createUiApp(
         if (b.draft) drafts.delete(b.draft);
         return c.redirect("/ui/config?saved=curator", 303);
       } catch (err) {
-        return renderWithError(c, err, {
-          curator: {
-            url: b.url ?? "",
-            model: b.model ?? "",
-            timeout_ms: b.timeout_ms ?? "",
+        return renderWithError(
+          c,
+          err,
+          {
+            curator: {
+              url: b.url ?? "",
+              model: b.model ?? "",
+              timeout_ms: b.timeout_ms ?? "",
+            },
           },
-        });
+          { draft: draftForForm(b) },
+        );
       }
     });
 
@@ -572,15 +597,20 @@ export function createUiApp(
         if (b.draft) drafts.delete(b.draft);
         return c.redirect("/ui/config?saved=decision", 303);
       } catch (err) {
-        return renderWithError(c, err, {
-          decision: {
-            provider: b.provider ?? "",
-            url: b.url ?? "",
-            model: b.model ?? "",
-            high: b.high ?? "",
-            low: b.low ?? "",
+        return renderWithError(
+          c,
+          err,
+          {
+            decision: {
+              provider: b.provider ?? "",
+              url: b.url ?? "",
+              model: b.model ?? "",
+              high: b.high ?? "",
+              low: b.low ?? "",
+            },
           },
-        });
+          { draft: draftForForm(b) },
+        );
       }
     });
 
@@ -653,7 +683,7 @@ export function createUiApp(
           settings.probeCurator({
             url: b.url,
             model: b.model,
-            apiKey: apiKeyForForm(b),
+            apiKey: apiKeyForForm(b, { bindUrl: true }),
             clearApiKey: b.clear_api_key,
           }),
         curatorValues(b),
@@ -672,7 +702,7 @@ export function createUiApp(
       try {
         const lookup = await settings.lookupCuratorModels({
           url: b.url,
-          apiKey: apiKeyForForm(b),
+          apiKey: apiKeyForForm(b, { bindUrl: true }),
           clearApiKey: b.clear_api_key,
         });
         const snapshot = await settings.snapshot();
@@ -741,7 +771,7 @@ export function createUiApp(
             provider: b.provider,
             url: b.url,
             model: b.model,
-            apiKey: apiKeyForForm(b),
+            apiKey: apiKeyForForm(b, { bindUrl: true }),
             clearApiKey: b.clear_api_key,
           }),
         decisionValues(b),

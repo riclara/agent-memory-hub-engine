@@ -914,3 +914,97 @@ describe("H9: descubrir modelos del LLM (dropdown)", () => {
     ).toBe("http://localhost:4000/v1/models");
   });
 });
+
+describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
+  const DRAFT_RE = /name="draft" value="([^"]+)"/;
+
+  it("P1-1: la key tipeada en Probar pisa la del draft y se persiste", async () => {
+    const fetchMock = vi.fn(async (url: string) =>
+      url.endsWith("/models")
+        ? new Response(JSON.stringify({ data: [{ id: "m1" }] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          })
+        : new Response(
+            JSON.stringify({ choices: [{ message: { content: "OK" } }] }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    // 1) Ver modelos con key tipeada K1 → draft D1.
+    const first = await post("/ui/config/curator/models", {
+      url: "http://x",
+      model: "",
+      timeout_ms: "0",
+      api_key: "K1",
+    });
+    expect(first.status).toBe(200);
+    const d1 = DRAFT_RE.exec(await first.text())?.[1];
+    expect(d1).toBeTruthy();
+
+    // 2) Probar con el draft D1 y una key nueva tipeada K2 → hidden D2 ≠ D1.
+    const second = await post("/ui/config/curator/test", {
+      url: "http://x",
+      model: "m1",
+      draft: d1 ?? "",
+      api_key: "K2",
+    });
+    expect(second.status).toBe(200);
+    const html2 = await second.text();
+    const d2 = DRAFT_RE.exec(html2)?.[1];
+    expect(d2).toBeTruthy();
+    expect(d2).not.toBe(d1);
+    // La key tipeada nunca se re-renderiza en el HTML.
+    expect(html2).not.toContain("K2");
+
+    // 3) Guardar desde el draft D2 → persiste K2 (no la K1 del draft viejo).
+    const save = await post("/ui/config/curator", {
+      url: "http://x",
+      model: "m1",
+      timeout_ms: "0",
+      draft: d2 ?? "",
+    });
+    expect(save.status).toBe(303);
+    const cfg = (await getConfig(store.pg, "curator")) as Record<
+      string,
+      unknown
+    >;
+    expect(cfg.api_key).toBe("K2");
+  });
+
+  it("P2-5: el draft sobrevive al error de validación al guardar", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ data: [{ id: "m1" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+
+    const first = await post("/ui/config/curator/models", {
+      url: "http://x",
+      model: "",
+      timeout_ms: "0",
+      api_key: "K1",
+    });
+    const d1 = DRAFT_RE.exec(await first.text())?.[1];
+    expect(d1).toBeTruthy();
+
+    // timeout_ms=-5 → 400 y el hidden draft debe seguir presente.
+    const res = await post("/ui/config/curator", {
+      url: "http://x",
+      model: "m1",
+      timeout_ms: "-5",
+      draft: d1 ?? "",
+    });
+    expect(res.status).toBe(400);
+    const html = await res.text();
+    const hidden = DRAFT_RE.exec(html)?.[1];
+    expect(hidden).toBeTruthy();
+    // La key tampoco se re-renderiza en la página de error.
+    expect(html).not.toContain("K1");
+  });
+});
