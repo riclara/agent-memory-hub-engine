@@ -711,6 +711,7 @@ export function createUiApp(
             settingsView(snapshot, {
               flash: { errors: [lookup.result.detail] },
               values: curatorValues(b),
+              draft: draftForForm(b),
               csrf: csrfToken,
             }),
             400,
@@ -749,6 +750,7 @@ export function createUiApp(
           settingsView(snapshot, {
             flash: { errors: err.message.split("; ") },
             values: curatorValues(b),
+            draft: draftForForm(b),
             csrf: csrfToken,
           }),
           400,

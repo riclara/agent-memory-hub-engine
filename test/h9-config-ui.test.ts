@@ -1003,7 +1003,7 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
     expect(res.status).toBe(400);
     const html = await res.text();
     const hidden = DRAFT_RE.exec(html)?.[1];
-    expect(hidden).toBeTruthy();
+    expect(hidden).toBe(d1);
     // La key tampoco se re-renderiza en la página de error.
     expect(html).not.toContain("K1");
   });
