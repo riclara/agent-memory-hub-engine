@@ -554,6 +554,34 @@ describe("H9-fix: Origin (proxy/túnel/hostname)", () => {
     expect(
       badProbe.errors.some((e) => e.includes("probe_allowed_hosts")),
     ).toBe(true);
+
+    // R7 (defensa en profundidad): los rangos SIEMPRE bloqueados no se
+    // pueden allowlistar; la validación los rechaza temprano (el guard
+    // también los bloquea en probe-time, con o sin allowlist).
+    for (const blocked of [
+      ["169.254.169.254"],
+      ["100.100.100.200"],
+      ["100.64.0.5"],
+      ["fe80::1"],
+      ["fd00:ec2::254"],
+      ["::ffff:169.254.169.254"],
+    ]) {
+      await setConfig(store.pg, "server", {
+        ...server,
+        probe_allowed_hosts: blocked,
+      });
+      const badRange = await validateConfig(store.pg);
+      expect(badRange.ok).toBe(false);
+      expect(
+        badRange.errors.some((e) => e.includes("probe_allowed_hosts")),
+      ).toBe(true);
+    }
+    // Privados y hostnames legítimos siguen aceptados.
+    await setConfig(store.pg, "server", {
+      ...server,
+      probe_allowed_hosts: ["10.0.0.5", "192.168.1.10", "mi-llm.local"],
+    });
+    expect((await validateConfig(store.pg)).ok).toBe(true);
   });
 });
 

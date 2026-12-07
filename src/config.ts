@@ -1,6 +1,7 @@
 import type { PGlite } from "@electric-sql/pglite";
 import { CURATOR_MAX_TIMEOUT_MS } from "./curator/types.js";
 import { parseCron } from "./curator/schedule.js";
+import { isBlockedProbeHost } from "./settings/probe.js";
 
 /** Claves de config previstas (docs/schema.md §2). */
 export const CONFIG_KEYS = [
@@ -343,6 +344,20 @@ export function validateServerValue(value: unknown): string[] {
     errors.push(
       "config.server.probe_allowed_hosts inválido (array de strings no vacíos)",
     );
+  }
+  // R7 (defensa en profundidad): los rangos SIEMPRE bloqueados
+  // (metadata/link-local/CGNAT) no se pueden allowlistar. El guard de
+  // probe también los rechaza, pero fallar acá da un error claro al
+  // configurar (solo literales; los hostnames que resuelven a rangos
+  // bloqueados los atrapa el guard en probe-time).
+  if (server && Array.isArray(server.probe_allowed_hosts)) {
+    for (const h of server.probe_allowed_hosts) {
+      if (typeof h === "string" && isBlockedProbeHost(h)) {
+        errors.push(
+          `config.server.probe_allowed_hosts: "${h}" está en un rango bloqueado (metadata/link-local/CGNAT); no se permite`,
+        );
+      }
+    }
   }
   return errors;
 }

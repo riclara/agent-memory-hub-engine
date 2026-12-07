@@ -218,6 +218,27 @@ export async function assertProbeUrl(
   }
 }
 
+/**
+ * R7 (defensa en profundidad): true si `host` es una IP literal (o IPv4
+ * mapeada) en un rango SIEMPRE bloqueado para probes (metadata,
+ * link-local, CGNAT). La allowlist nunca lo habilita; validarlo temprano
+ * (config) da un error claro en vez de un rechazo en cada probe.
+ * Solo literales: los hostnames que resuelven a rangos bloqueados los
+ * atrapa `assertProbeUrl` en probe-time (la validación de config no
+ * resuelve DNS).
+ */
+export function isBlockedProbeHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const v4 = mappedIPv4Dotted(h);
+  if (v4) return isBlockedIPv4(v4);
+  if (h.includes(":")) {
+    if (/^fe[89ab]/.test(h)) return true; // fe80::/10 link-local
+    if (h === "fd00:ec2::254") return true; // metadata AWS
+    return false;
+  }
+  return isBlockedIPv4(h);
+}
+
 function truncate(text: string, max = DETAIL_MAX): string {
   const clean = text.replace(/\s+/g, " ").trim();
   return clean.length > max ? `${clean.slice(0, max)}…` : clean;
