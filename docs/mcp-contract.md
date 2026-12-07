@@ -197,6 +197,13 @@ posterior es del curador):
 ### `search`
 Búsqueda híbrida (pgvector + FTS, RRF k=60, D5).
 
+> **Nota (P2-9, QA dic2026):** una query sin tokens de contenido — vacía,
+> solo whitespace, o compuesta únicamente de stopwords/puntuación según
+> `buildFtsTsquery` — devuelve `hits: []` sin llamar al embedder ni escanear
+> el índice. Esto incluye el caso extremo de un record cuyo texto sea
+> exactamente una stopword (p. ej. `"que"`): la query no matchea y el
+> resultado es vacío por contrato, no un fallback semántico.
+
 **Input**
 ```json
 {

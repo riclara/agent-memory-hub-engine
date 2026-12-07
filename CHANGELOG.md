@@ -1,0 +1,54 @@
+# Changelog
+
+## QA dic2026 (`fix/qa-adversarial-dic2026`)
+
+Auditoría adversarial de QA (ver `docs/qa/`). Resumen de cambios con impacto
+en operadores.
+
+### Cambios de comportamiento (ATENCIÓN al actualizar)
+
+- **LLMs privados ahora exigen `server.probe_allowed_hosts`** (B1, review
+  P1-2): antes, las URLs guardadas de curator/decision se auto-allowlistaban
+  para probe; ahora **solo** `server.probe_allowed_hosts` habilita rangos
+  privados (10/8, 172.16/12, 192.168/16, fc00::/7, fec0::/10). Si tu LLM de
+  curación/decision vive en una red privada, agregá su host a esa lista en
+  `/ui/config` → sección server. Los rangos SIEMPRE bloqueados (metadata
+  169.254/16 y 100.100.100.200, CGNAT 100.64/10, link-local fe80::/10,
+  metadata AWS fd00:ec2::254) siguen bloqueados y **no** pueden
+  allowlistearse; desde R7 la config también los rechaza al guardar.
+- **Probes sin redirects ni bodies grandes** (B2): `probeDecision` y
+  `probeCurator` rechazan 3xx (`redirect: "manual"`) y limitan la lectura del
+  body (`readCapped`, 8 KB) — un LLM malicioso o comprometido no puede
+  redirigir el probe ni inflar la respuesta.
+- **`search` sin tokens de contenido devuelve `[]`** (P2-9): queries vacías,
+  de whitespace o solo de stopwords/puntuación no llaman al embedder ni
+  escanean el índice (ver `docs/mcp-contract.md`).
+
+### Fixes principales
+
+- **P1-1/P2-5**: los drafts de API key en `/ui/config` sobreviven a errores
+  de "Ver modelos" (camino `!ok` y catch de validación, R5).
+- **P1-2**: política de key/URL (la key guardada solo viaja a la URL
+  guardada) + guard SSRF en probes (bloqueos por rango, allowlist, DNS
+  resuelto y validado por IP).
+- **P2-1**: dedupe de propuestas de tracks por id en el pipeline del curador.
+- **P2-2**: `DEFAULT_DEDUPE.candidate_threshold` alineado a 0.45 (antes el
+  fallback del service usaba 0.85).
+- **P2-3**: el scheduler loguea el skip de curación una sola vez por mensaje.
+- **P2-4**: `Cache-Control: no-store` en las respuestas de `/ui`.
+- **P2-7**: desempate determinista de RRF (`score DESC, updated_at DESC, id`).
+- **R4**: la allowlist de probe matchea IPv4-mapeada por su forma dotted
+  (`[::ffff:10.0.0.5]` con `["10.0.0.5"]`).
+
+### Deuda aceptada (documentada)
+
+- **R2 (P3)**: ventana TOCTOU de DNS entre `assertProbeUrl` y el `fetch` del
+  probe — un DNS controlado por el atacante podría resolver a una IP pública
+  en la validación y a metadata en el fetch. El guard valida el destino final
+  y la key guardada solo viaja a la URL guardada; el pinning completo de IP
+  (custom lookup en el agente de undici) queda como mejora futura. Ver
+  comentario en `src/settings/probe.ts`.
+- **R3 (P3)**: `readCapped` puede leer hasta un chunk de más del cap (la
+  memoria queda acotada por el tamaño del último chunk y el slice final
+  devuelve a lo sumo `max` caracteres). Ver comentario en
+  `src/http/read-capped.ts`.

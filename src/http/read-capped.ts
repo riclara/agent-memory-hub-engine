@@ -15,6 +15,11 @@ export async function readCapped(
     // El cap es por bytes leídos (no por caracteres decodificados): en
     // UTF-8 un carácter puede ocupar hasta 4 bytes y contar caracteres
     // permitiría un body ~4× del cap (nit del review P1-2).
+    // R3 (deuda aceptada, review QA dic2026): un chunk puede hacer que
+    // `bytesRead` sobrepase `max` hasta en un chunk (el stream se corta
+    // al detectar el cap, pero no se trocea el chunk actual). Memoria
+    // acotada por el tamaño del último chunk; el slice final devuelve a
+    // lo sumo `max` caracteres.
     while (bytesRead < max) {
       const { done, value } = await reader.read();
       if (done) break;
