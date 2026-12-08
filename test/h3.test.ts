@@ -101,7 +101,8 @@ describe("H3: remember", () => {
 
     // Recalibrado dic 2026: ya NO se exige solape de keywords (el doble
     // filtro nunca disparaba con paráfrasis reales). Keywords distintas
-    // con alta similitud TAMPOCO se reporta.
+    // con alta similitud TAMPOCO se reportan como duplicado: igual se
+    // reportan, porque el dedupe es similitud pura (aviso advisory).
     const tercero = await service.remember({
       texto: "El proyecto agent-memory-hub usa PGlite con pgvector como persistencia",
       tipo: "decision",
