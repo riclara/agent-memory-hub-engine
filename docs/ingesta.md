@@ -219,16 +219,28 @@ Detalles de implementación que importan:
   `tsv` se genera desde `text`) y ver el texto en la UI. Recuperable en un
   click, y el vector sigue ahí.
 
-## 9. Lo que falta (en orden)
+## 9. Lo que falta (y lo que ya no)
 
-1. **Persistir la política** — clave `config.ingest` (ventana, dirs extra,
-   retención) para que `--dir` y `--since` no se repitan en cada corrida.
-2. **Ganchos** — ingesta y retención al arrancar `amh start` y al final de
-   cada `runCurator` (hoy: `amh raw archive` y el botón del dashboard).
-3. **`doctor`** — línea de estado de la ingesta (fuentes, último offset,
-   archivos con drift).
+Ya está (v0.2.2): política persistida en `config.ingest` (editable en
+`/ui/config`), automatización al arrancar **y en las tres vías del curador**
+(cron, `amh curate`, `run_curator` por MCP), y `amh doctor` reportando ingesta
+(fuentes, raws ingeridos, última pasada) y retención (archivados, archivos, MB).
 
-## 7. Costo
+Pendiente, en orden de valor:
+
+1. **Medición incremental** — la ingesta YA es incremental (arranca del
+   `offset_bytes` guardado), pero la **medición** (`?scan=1`, la que arma el
+   plan) relee los archivos completos en cada corrida: ~5 s para 747 MB, y
+   crece lineal con la historia. Los `.jsonl` son append-only, así que un
+   caché por `(ruta, tamaño, mtime)` —con la ventana en la clave— dejaría la
+   segunda medición en ~50 ms. No está en el camino automático: solo corre si
+   el usuario lo pide.
+2. **Watch en vivo** (`fs.watch`) — opcional y por ahora innecesario: el
+   `.jsonl` **es** el spool (si el hub está parado no se pierde nada), el
+   consumidor de los raws es el curador (que corre por horario) y `run_curator`
+   por MCP ya ingiere antes de destilar.
+
+## 10. Costo
 
 `amh ingest` muestra la estimación antes de escribir:
 
