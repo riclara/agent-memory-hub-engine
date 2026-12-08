@@ -39,6 +39,7 @@ import {
 import { SettingsService } from "./settings/index.js";
 import { createMcpHandler } from "./mcp/index.js";
 import { buildServiceUnit } from "./systemd.js";
+import { VERSION } from "./version.js";
 
 const DEFAULT_DATA_DIR = path.join(
   os.homedir(),
@@ -85,7 +86,7 @@ const program = new Command();
 program
   .name("amh")
   .description("Agent Memory Hub — memoria a largo plazo para agentes")
-  .version("0.1.0");
+  .version(VERSION);
 
 program
   .command("init")
