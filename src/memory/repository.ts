@@ -247,9 +247,15 @@ const FTS_STOPWORDS = new Set([
  * `websearch` unen TODAS las palabras con &, así que una pregunta como
  * "qué modelos puedo usar con litellm" no matcheaba nada por texto y
  * el híbrido degradaba a vector-only en silencio. Se tokenizea la
- * consulta (conservando acentos: el config 'simple' los preserva en el
- * tsv), se filtran stopwords y se unen con |. Entrada vacía → "",
- * que como tsquery matchea nada (verificado en PGlite).
+ * consulta (conservando acentos), se filtran stopwords y se unen con
+ * |. Entrada vacía → "", que como tsquery matchea nada (verificado en
+ * PGlite).
+ *
+ * P2-10: el plegado de acentos NO se hace acá (no hay divergencia
+ * JS/Postgres): la rama kw consulta `tsv_fold` (indexado con
+ * unaccent) y pliega el tsquery en SQL con el mismo diccionario,
+ * `amh_unaccent($2)::tsquery` (ver repository.ts searchRecords /
+ * searchRaw). Esta función solo tokeniza y filtra stopwords.
  */
 export function buildFtsTsquery(query: string): string {
   const tokens = query
@@ -486,10 +492,10 @@ export class PgMemoryRepository implements MemoryRepository {
        ),
        kw AS (
          SELECT id, row_number() OVER (
-                  ORDER BY ts_rank(tsv, $2::tsquery) DESC
+                  ORDER BY ts_rank(tsv_fold, amh_unaccent($2)::tsquery) DESC
                 ) AS r
          FROM records
-         WHERE tsv @@ $2::tsquery AND ${where}
+         WHERE tsv_fold @@ amh_unaccent($2)::tsquery AND ${where}
          LIMIT ${RRF_CANDIDATES}
        ),
        fused AS (
@@ -528,10 +534,10 @@ export class PgMemoryRepository implements MemoryRepository {
        ),
        kw AS (
          SELECT id, row_number() OVER (
-                  ORDER BY ts_rank(tsv, $2::tsquery) DESC
+                  ORDER BY ts_rank(tsv_fold, amh_unaccent($2)::tsquery) DESC
                 ) AS r
          FROM raw_entries
-         WHERE tsv @@ $2::tsquery
+         WHERE tsv_fold @@ amh_unaccent($2)::tsquery
          LIMIT ${RRF_CANDIDATES}
        ),
        fused AS (
