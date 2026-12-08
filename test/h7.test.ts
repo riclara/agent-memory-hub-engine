@@ -198,10 +198,20 @@ describe("H7: render y seguridad", () => {
     await seed();
     const res = await get("/ui");
     const html = await res.text();
-    expect(html).not.toMatch(/<link[^>]+href/);
+    // <link> solo permitido same-origin bajo /ui/static/ (favicon, etc.).
+    expect(html).not.toMatch(/<link[^>]+href=["'](?!\/ui\/static\/)/);
     expect(html).not.toMatch(/<script[^>]+src/);
     expect(html).not.toMatch(/@import/);
     expect(html).not.toMatch(/(src|href)=["']https?:\/\//);
+  });
+
+  it("el favicon se sirve same-origin como SVG", async () => {
+    await seed();
+    const res = await get("/ui/static/logo.svg");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("image/svg+xml");
+    const body = await res.text();
+    expect(body).toContain("Agent Memory Hub Engine");
   });
 });
 

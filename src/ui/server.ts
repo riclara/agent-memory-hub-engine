@@ -247,22 +247,30 @@ export function createUiApp(
   });
 
   // htmx vendorizado (D15 fase 2): mismo origen, sin CDN (offline-safe).
-  // Whitelist fija: solo se sirve el archivo que el layout referencia.
-  let htmxCache: string | null = null;
-  app.get("/ui/static/htmx.js", (c) => {
-    if (htmxCache === null) {
-      const file = path.join(
-        path.dirname(fileURLToPath(import.meta.url)),
-        "static",
-        "htmx.js",
-      );
-      htmxCache = readFileSync(file, "utf8");
-    }
-    return c.body(htmxCache, 200, {
-      "Content-Type": "application/javascript; charset=utf-8",
-      "Cache-Control": "public, max-age=86400",
+  // Whitelist fija: solo se sirven los archivos que el layout referencia.
+  const STATIC_FILES: Record<string, { file: string; type: string }> = {
+    "/ui/static/htmx.js": { file: "htmx.js", type: "application/javascript; charset=utf-8" },
+    "/ui/static/logo.svg": { file: "logo.svg", type: "image/svg+xml" },
+  };
+  const staticCaches = new Map<string, string>();
+  for (const [route, spec] of Object.entries(STATIC_FILES)) {
+    app.get(route, (c) => {
+      let body = staticCaches.get(route);
+      if (body === undefined) {
+        const file = path.join(
+          path.dirname(fileURLToPath(import.meta.url)),
+          "static",
+          spec.file,
+        );
+        body = readFileSync(file, "utf8");
+        staticCaches.set(route, body);
+      }
+      return c.body(body, 200, {
+        "Content-Type": spec.type,
+        "Cache-Control": "public, max-age=86400",
+      });
     });
-  });
+  }
 
   // Protección contra DNS rebinding (P1 review H8): valida Host/Origin
   // contra las allowlists del bind resuelto. Opt-in — si no se proveen

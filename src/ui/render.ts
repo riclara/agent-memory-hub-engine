@@ -144,6 +144,7 @@ export function layout(content: string, opts: LayoutOptions): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>${esc(opts.title)}</title>
+<link rel="icon" type="image/svg+xml" href="/ui/static/logo.svg">
 <style>${UI_CSS}</style>
 </head>
 <body>
@@ -166,6 +167,7 @@ export function layoutAuth(content: string, opts: LayoutOptions): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>${esc(opts.title)}</title>
+<link rel="icon" type="image/svg+xml" href="/ui/static/logo.svg">
 <style>${UI_CSS}</style>
 </head>
 <body>
