@@ -1,0 +1,278 @@
+# Onboarding — de cero a memoria funcionando
+
+Objetivo de este documento: que en ~15 minutos tengas el hub corriendo,
+conectado a tu agente, con una memoria creada y recuperable. Cada paso trae
+**la salida esperada**; si no coincide, pará ahí (hay tabla de diagnóstico al
+final).
+
+> **Estado real hoy (v0.2.1).** La herramienta existe y funciona, pero la
+> **captura automática no está implementada**: la memoria la crea el agente
+> llamando tools (`remember` / `capture`). Este documento deja funcionando
+> exactamente eso. Lo que falta para el "un comando y listo" está al final.
+
+---
+
+## 0. Qué vas a tener al final
+
+| | |
+|---|---|
+| ✅ Hub local (PGlite) con UI y MCP en un proceso | `:8787` → `/ui`, `/mcp` |
+| ✅ 12 tools MCP disponibles para el agente | `remember`, `capture`, `search`, `get`, `read`, `feedback`, `set_state`, `update_record`, `list_tracks`, `review_queue`, `resolve_review`, `run_curator` |
+| ✅ Búsqueda híbrida (vector + texto) y UI de revisión | `/ui/records`, `/ui/search`, `/ui/review` |
+| ✅ Curador (destilado, tracks, profile) — opcional, necesita un LLM | `/ui/config` |
+| ❌ Captura automática de transcripts | pendiente (`amh ingest`) |
+| ❌ Comando para escribir memoria desde la terminal | pendiente (`amh remember "..."`) |
+| ❌ Paquete publicado en npm | el nombre está ocupado por otro proyecto |
+
+---
+
+## 1. Prerrequisitos (2 min)
+
+```sh
+node --version    # >= 22
+```
+
+En esta máquina Node **no** está en `/usr/bin`: está en `~/.local/node/bin`.
+Espacio: ~130 MB para el modelo (se baja una vez). Red la primera vez, o
+pre-sembrá `<dataDir>/models`.
+
+---
+
+## 2. Instalar el binario (3 min)
+
+El paquete **no** se instala desde npm (el nombre `agent-memory-hub` pertenece
+a otro autor). Se instala desde el repo:
+
+```sh
+git clone git@github.com:riclara/agent-memory-hub-engine.git ~/amh-src
+cd ~/amh-src
+npm ci && npm run build
+npm pack                                  # → agent-memory-hub-0.2.1.tgz
+npm install -g ./agent-memory-hub-0.2.1.tgz
+
+amh --version                             # → 0.2.1
+```
+
+---
+
+## 3. Crear el hub (2 min)
+
+```sh
+amh init
+```
+
+```
+Hub inicializado en /home/<vos>/.local/share/agent-memory-hub
+Modelo paraphrase-multilingual-MiniLM-L12-v2 cacheado en .../models
+```
+
+Verificá el estado:
+
+```sh
+amh doctor
+```
+
+```
+✓ Data dir: /home/<vos>/.local/share/agent-memory-hub
+✓ Tablas: 17 (schema aplicado)
+· Índice de embeddings: sin datos aún (se sella en la primera escritura)
+✓ Config válida
+✓ Migraciones al día
+✓ Jobs: sin pendientes ni fallidos
+✓ Modelo paraphrase-multilingual-MiniLM-L12-v2 cacheado en .../models
+· Curador sin configurar (configuralo en /ui/config)
+· Decision provider sin configurar (la curaduría de decisiones no correrá)
+· Schedule del curador desactivado (cron: 0 3 * * *) — activalo en /ui/config
+```
+
+**Los tres `·` son normales y no son errores**: sin LLM configurado la memoria
+funciona igual; lo que no corre es el destilado. Se enciende en el paso 8.
+
+---
+
+## 4. Arrancar (30 s)
+
+En primer plano, para ver los logs:
+
+```sh
+amh start
+```
+
+```
+Hub listo en /home/<vos>/.local/share/agent-memory-hub (UI /ui + MCP /mcp)
+Schedule del curador desactivado (activalo en /ui/config)
+Hub HTTP en http://127.0.0.1:8787 — UI /ui, MCP /mcp (sin token: bind loopback)
+Ctrl-C para salir.
+```
+
+En otra terminal:
+
+```sh
+curl -fsS http://127.0.0.1:8787/ui -o /dev/null && echo UI-OK
+```
+
+> Sin token el hub **fuerza** `127.0.0.1`. Para exponerlo a la LAN hace falta
+> `amh config set server '{"host":"0.0.0.0","token":"..."}'`.
+> Si ya tenés otro hub corriendo sobre el mismo data dir, el arranque falla con
+> `StoreLockedError` (un solo dueño por directorio).
+
+---
+
+## 5. Verificar el MCP sin ningún agente (1 min)
+
+Este es el paso que evita la confusión "¿tengo la herramienta o no?".
+Si esto funciona, el hub está bien y cualquier problema posterior es del
+**cableado del harness**, no del hub.
+
+```sh
+U=http://127.0.0.1:8787/mcp
+H=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
+
+# 1) handshake
+curl -s -D /tmp/h.txt "${H[@]}" -X POST $U \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
+SID=$(grep -i '^mcp-session-id:' /tmp/h.txt | tr -d '\r' | awk '{print $2}')
+
+# 2) listar tools
+curl -s "${H[@]}" -H "mcp-session-id: $SID" -X POST $U \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | head -c 400
+```
+
+Esperado: `"tools":[...]` con las 12. Las respuestas llegan como SSE
+(`event: message` + `data: {...}`), eso es correcto.
+
+**Crear la primera memoria:**
+
+```sh
+curl -s "${H[@]}" -H "mcp-session-id: $SID" -X POST $U \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"remember","arguments":{"texto":"Usamos PGlite para no depender de un Postgres gestionado.","tipo":"decision","keywords":["arquitectura","pglite"]}}}'
+```
+
+```
+{"id":"01cdbd64-...","tipo":"decision","estado":"learning","duplicados_posibles":[]}
+```
+
+**Recuperarla:**
+
+```sh
+curl -s "${H[@]}" -H "mcp-session-id: $SID" -X POST $U \
+  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search","arguments":{"query":"por qué no usamos postgres gestionado","limite":3}}}'
+```
+
+Esperado: un hit con `"origen":"ambas"` (coincidió vector y texto).
+
+Y en la UI: `http://127.0.0.1:8787/ui/records` → ahí está.
+
+---
+
+## 6. Conectar tu agente (2 min)
+
+**pi** (conecta al arrancar cada sesión):
+
+```sh
+pi mcp add amh --url http://127.0.0.1:8787/mcp
+pi mcp list          # → amh: connected, 12 tools
+```
+
+Con token (recomendado si el hub no es solo loopback):
+
+```sh
+export AMH_TOKEN='<config.server.token>'
+pi mcp add amh --url http://127.0.0.1:8787/mcp --bearer-token-env-var AMH_TOKEN
+```
+
+**Claude Code:**
+
+```sh
+claude mcp add --transport http amh http://127.0.0.1:8787/mcp
+claude mcp list
+```
+
+**Cualquier otro cliente MCP**: entrada `url` + header
+`Authorization: Bearer <token>` en su `mcpServers`.
+
+> El harness **no** se conecta al instalar: conecta al iniciar cada sesión,
+> en background. Las tools aparecen como `mcp__amh__search`, etc.
+> Si editás la config con una sesión abierta, hace falta `/reload`.
+
+---
+
+## 7. Dejarlo como servicio (2 min)
+
+Cuando estés conforme con el arranque manual:
+
+```sh
+amh install-service
+systemctl --user daemon-reload
+systemctl --user enable --now agent-memory-hub
+loginctl enable-linger "$USER"     # arranca sin sesión abierta
+
+systemctl --user status agent-memory-hub
+journalctl --user -u agent-memory-hub -f
+```
+
+Override recomendado (`systemctl --user edit agent-memory-hub`):
+`Restart=always`, `MemoryHigh=1200M`, `MemoryMax=1536M` (pico medido: 976 MB).
+Detalle y variante de servicio de sistema: [`produccion.md`](produccion.md).
+
+---
+
+## 8. Encender el curador (opcional, 5 min)
+
+Sin esto la memoria **se llena pero no se destila**: los records quedan en
+`learning` y no hay tracks ni profile.
+
+1. Abrí `/ui/config`.
+2. LLM generativo (OpenAI-compatible): `url`, `model`, `api_key` → **Probar conexión** → Guardar.
+3. Decision provider (Jev/TypeSafe): `url`, `model` → Probar → Guardar.
+4. Schedule: `0 3 * * *`, `enabled` → Guardar.
+
+Corrida manual para ver el resumen sin esperar al cron:
+
+```sh
+amh curate --tareas destilar,reconciliar --timeout-ms 600000
+```
+
+---
+
+## 9. Uso diario (esto es todo)
+
+| cuándo | qué |
+|---|---|
+| El agente aprende algo estable | `remember` (record directo, `learning`) |
+| Material crudo que después se destila | `capture` (capa raw) |
+| Antes de responder algo del pasado del proyecto | `search` |
+| Necesita el detalle y la evidencia de un record | `get` (record + provenance) |
+| Un record le sirvió | `feedback` con `veredicto: "useful"` |
+| Encontró algo que lo contradice | `feedback` con `contradicts` + `contradice_id` |
+| Vos, 30 segundos al día | `/ui` → badge "Pendiente de revisión" → `/ui/review` |
+
+Regla para el agente, en una línea: **`capture` para material, `remember` para
+conclusiones, `search` antes de afirmar, `feedback` después de usar.**
+
+---
+
+## 10. Diagnóstico
+
+| Síntoma | Causa | Arreglo |
+|---|---|---|
+| `pi mcp list` → disconnected | el hub no está corriendo / otro puerto | `amh start`, verificar el puerto en `/ui/config` |
+| `401 Unauthorized` | hay token configurado y el cliente no lo manda | `--bearer-token-env-var` con la env var seteada |
+| `curl /mcp` → 406 | falta `Accept: application/json, text/event-stream` | agregar el header |
+| `StoreLockedError` | otro proceso con el mismo data dir | pararlo (es un solo dueño) o usar otro `--data-dir` |
+| `Validación fallida, el hub no arranca` | `index_meta` no matchea el modelo de `config.embedding` | `amh doctor`; no mezclar modelos en un índice |
+| El agente "no se acuerda" | nunca llamó `search`/`remember` | ver §6 (¿está conectado?) y §9 (la regla) |
+| El curador no corre | `schedule.enabled=false` o falta `curator.url` | `/ui/config` |
+| Record creado pero no aparece en tracks/profile | el curador no corrió todavía | `amh curate --tareas tracks,profile` |
+
+---
+
+## 11. Lo que falta para que el onboarding sea de 3 comandos
+
+1. **`amh remember "texto"`** — probar la memoria sin ningún agente.
+2. **`amh ingest`** — captura automática de `~/.pi/agent/sessions` y
+   `~/.claude/projects` (diseño y mediciones en [`bench.md`](bench.md) y
+   [`diseno.md`](diseno.md); volumen real medido: ~9.000 raws, ~15 MB,
+   −98% del disco).
+3. **`amh up`** — `init` + `start` + servicio en un paso.
+4. **Paquete publicado** (o `npx` desde el repo) para que el paso 2 sea una línea.

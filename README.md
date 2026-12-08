@@ -32,6 +32,9 @@ Docs completos en [`docs/`](docs/).
 > proyecto** (pertenece a otro autor; `npm owner ls agent-memory-hub`).
 > Hasta definir un nombre/scope propio, se instala desde el repo.
 
+**¿Primera vez?** Seguí [`docs/onboarding.md`](docs/onboarding.md): va de cero
+hasta una memoria creada y recuperable, con la salida esperada de cada paso.
+
 ```sh
 git clone git@github.com:riclara/agent-memory-hub-engine.git
 cd agent-memory-hub-engine
