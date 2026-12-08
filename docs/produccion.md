@@ -1,0 +1,282 @@
+# Despliegue en producción
+
+Este documento define **las dos cosas** que faltan para dejar el hub en
+producción:
+
+1. **Cómo se instala** (qué se instala, dónde, con qué usuario y versión).
+2. **Cómo queda como servicio** (unit de systemd, política de reinicio,
+   límites, operación diaria, upgrade y rollback).
+
+Lo que corre hoy en la máquina de desarrollo
+(`node dist/cli.js start` desde un shell, sobre `dist/` del repo) es la
+**instancia de desarrollo**: no sobrevive a un cierre de terminal, no
+reinicia sola y comparte código con el build de trabajo. No es un
+despliegue.
+
+---
+
+## 0. Estado actual y decisión pendiente
+
+Verificado en el código (`src/cli.ts`, `src/systemd.ts`):
+
+| Pieza | Estado |
+|---|---|
+| `amh init` | ✅ crea data dir, migra, siembra config, cachea el modelo (~130 MB) y valida |
+| `amh start` | ✅ valida, precalienta embeddings, recupera jobs `running` huérfanos, arranca scheduler + HTTP |
+| `amh doctor` | ⚠️ **no es read-only**: aplica migraciones pendientes |
+| `amh install-service` | ⚠️ solo genera unit **de usuario** (`WantedBy=default.target`), sin `User=`, sin límites de memoria, `Restart=on-failure` |
+| Parada ordenada | ✅ `SIGTERM`/`SIGINT` → cierra HTTP + scheduler + store (libera `hub.lock`) y sale con código 0 |
+| Lock | ✅ un solo dueño; si el pid del lock está muerto, se reclama solo (reiniciar tras un crash es seguro) |
+| `/health` | ❌ **no existe** endpoint barato de salud |
+
+### Decisión que hay que tomar primero
+
+**Restricción de la máquina:** no hay Node del sistema
+(`/usr/bin/node` no existe). El único Node es
+`/home/agentes/.local/node/bin/node` (v24.21.0) y el prefijo de npm es
+`~/.local/node`. Eso condiciona el modelo de servicio:
+
+| Modelo | Cuándo | Requisito |
+|---|---|---|
+| **A. Servicio de usuario** (`systemctl --user`) | Un solo humano, un solo host, uso personal multi-agente. **Recomendado hoy**: no hay que instalar Node del sistema. | `loginctl enable-linger` para que arranque sin sesión abierta |
+| **B. Servicio de sistema** (`/etc/systemd/system`, usuario dedicado `amh`) | Varios usuarios/hosts consumen el hub, o querés que no dependa de una cuenta humana. | **Instalar Node del sistema** (`/usr/local/bin/node`, LTS) y `npm i -g` con ese npm |
+
+El resto del documento cubre **A** completo y **B** con sus diferencias.
+
+---
+
+## 1. Instalación
+
+### 1.A Servicio de usuario (recomendado en esta máquina)
+
+```sh
+# 1. Versión fijada (no "latest": producción se reproduce)
+npm install -g agent-memory-hub@0.2.1
+amh --version            # debe imprimir 0.2.1
+
+# 2. Data dir + migraciones + config por defecto + modelo cacheado
+amh init                 # default: ~/.local/share/agent-memory-hub
+
+# 3. Config mínima de producción: bind, token, providers, schedule
+amh config set server  '{"host":"127.0.0.1","port":8787,"token":"'"$(openssl rand -hex 24)"'"}'
+amh config set curator   '{"url":"http://127.0.0.1:11434/v1","model":"qwen35b","timeout_ms":1800000}'
+amh config set decision  '{"provider":"typesafe","url":"http://127.0.0.1:8080","model":"jev-latest"}'
+amh config set schedule  '{"cron":"0 3 * * *","enabled":true}'
+
+# 4. Verificación previa al servicio
+amh doctor
+```
+
+Reglas de bind que impone `resolveUiBind` (`src/config.ts`):
+
+- **sin token ⇒ el bind se fuerza a `127.0.0.1`** aunque pongas `0.0.0.0`;
+- con token podés exponer a la LAN (`host: "0.0.0.0"`), y entonces
+  conviene agregar las allowlists Host/Origin:
+  `amh config set server '{"host":"0.0.0.0","token":"…","allowed_hosts":["hub.local"]}'`;
+- para un proxy/TLS propio, `AMH_ALLOWED_HOSTS` / `AMH_ALLOWED_ORIGINS`
+  (coma-separadas) se leen del entorno al arrancar.
+
+### 1.B Servicio de sistema (usuario dedicado)
+
+```sh
+# 0. Node del sistema (no hay /usr/bin/node en esta máquina)
+#    instalación LTS por tarball o nodesource; verificar:
+/usr/local/bin/node --version    # >= 22
+/usr/local/bin/npm --version
+
+# 1. Usuario de servicio sin login
+sudo useradd --system --home-dir /var/lib/agent-memory-hub \
+     --shell /usr/sbin/nologin amh
+
+# 2. Paquete global con el npm del sistema
+sudo /usr/local/bin/npm install -g agent-memory-hub@0.2.1
+sudo -u amh /usr/local/bin/amh --version
+
+# 3. Init con el data dir de sistema (requiere egress para el modelo)
+sudo -u amh /usr/local/bin/amh init --data-dir /var/lib/agent-memory-hub
+
+# 4. Misma config que 1.A, pero con --data-dir
+sudo -u amh /usr/local/bin/amh config set server '{"host":"0.0.0.0","port":8787,"token":"…","allowed_hosts":["hub.local"]}'
+```
+
+Si el host de producción **no tiene salida a internet**, el modelo hay que
+pre-sembrarlo: copiar `<dataDir>/models` (~130 MB) desde una máquina que
+sí lo descargó. `init` avisa pero no falla si no puede bajarlo; el primer
+embed lo volvería a intentar.
+
+---
+
+## 2. Servicio
+
+### 2.A Unit de usuario
+
+Se genera con el propio CLI (no inventar el archivo a mano):
+
+```sh
+amh install-service            # escribe ~/.config/systemd/user/agent-memory-hub.service
+systemctl --user daemon-reload
+systemctl --user enable --now agent-memory-hub
+
+# Que arranque sin tener la sesión abierta:
+loginctl enable-linger "$USER"
+
+systemctl --user status agent-memory-hub
+curl -fsS http://127.0.0.1:8787/ui -o /dev/null && echo UI-OK
+```
+
+Unit resultante (`src/systemd.ts`):
+
+```ini
+[Unit]
+Description=Agent Memory Hub (MCP + UI)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=<node> <prefix>/lib/node_modules/agent-memory-hub/dist/cli.js start --data-dir <dataDir>
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
+```
+
+**Recomendado ajustar** (hoy no lo genera): `Restart=always` — un
+`process.exit(0)` no se reinicia con `on-failure` — y `MemoryMax`, porque
+el pico medido es **976 MB** (RSS 790 MB con el modelo cargado):
+
+```sh
+systemctl --user edit agent-memory-hub   # override sin tocar el unit
+```
+```ini
+[Service]
+Restart=always
+MemoryHigh=1200M
+MemoryMax=1536M
+TimeoutStopSec=30
+```
+
+### 2.B Unit de sistema
+
+```ini
+# /etc/systemd/system/agent-memory-hub.service
+[Unit]
+Description=Agent Memory Hub (MCP + UI)
+After=network-online.target
+Wants=network-online.target
+# evita crash-loop: 3 arranques por minuto como máximo
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=amh
+Group=amh
+WorkingDirectory=/var/lib/agent-memory-hub
+
+# OJO: con Node, no con un wrapper de shell. Ruta del Node DEL SISTEMA
+# (/home/*/... no es válido para un usuario de servicio).
+ExecStart=/usr/local/bin/node /usr/local/lib/node_modules/agent-memory-hub/dist/cli.js start --data-dir /var/lib/agent-memory-hub
+
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+
+# Crea /var/lib/agent-memory-hub con dueño User:Group y permite escribir
+# ahí bajo ProtectSystem=strict (ahí viven los datos Y el modelo).
+StateDirectory=agent-memory-hub
+StateDirectoryMode=0750
+
+# Allowlists para DNS rebinding desde la config/entorno
+Environment=AMH_ALLOWED_HOSTS=hub.local
+
+# Pico medido 976 MB (incluye cache de página del modelo). Ajustar al host.
+MemoryHigh=1200M
+MemoryMax=1536M
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now agent-memory-hub
+sudo systemctl status agent-memory-hub
+journalctl -u agent-memory-hub -f
+```
+
+---
+
+## 3. Operación (runbook)
+
+| Tarea | Comando |
+|---|---|
+| Estado | `systemctl [--user] status agent-memory-hub` |
+| Logs | `journalctl [--user] -u agent-memory-hub -f` (el hub loguea a stdout; journald rota) |
+| Reiniciar | `systemctl [--user] restart agent-memory-hub` |
+| Salud | `curl -fsS http://127.0.0.1:8787/ui -o /dev/null` (no hay `/health`; ver §4) |
+| Corrida manual del curador | `amh curate --tareas destilar,reconciliar --timeout-ms 1800000` |
+| Backup | **con el servicio parado** (PGlite admite un solo dueño): `systemctl stop … && tar czf amh-$(date +%F).tgz -C /var/lib agent-memory-hub && systemctl start …` |
+| Restore | parar, restaurar el directorio completo, arrancar |
+
+Semántica que ya está resuelta en el código (no hay que hacer nada):
+
+- **Parada ordenada**: `SIGTERM` cierra HTTP, scheduler y store → libera
+  `hub.lock`. `systemctl stop` es limpio.
+- **Crash**: el lock queda huérfano pero se reclama solo si el pid está
+  muerto; los jobs que quedaron `running` se marcan `failed` en el
+  siguiente arranque.
+- **Migraciones**: corren en cada `openStore` (o sea, al arrancar). Un
+  `CREATE INDEX` no bloqueante-pero-lento (007) retrasa el arranque en
+  data dirs grandes: hacer el upgrade en ventana.
+
+### Upgrade / rollback
+
+```sh
+# upgrade (versión fijada)
+systemctl [--user] stop agent-memory-hub
+npm install -g agent-memory-hub@0.2.2
+systemctl [--user] start agent-memory-hub
+journalctl [--user] -u agent-memory-hub -n 50     # ver "Hub listo", bind, schedule
+
+# rollback
+systemctl [--user] stop agent-memory-hub
+npm install -g agent-memory-hub@0.2.1
+systemctl [--user] start agent-memory-hub
+```
+
+El rollback de 0.2.1 → 0.2.0 es seguro: la migración 007 solo agrega
+índices y `migrate()` ignora filas de `schema_migrations` cuyo `.sql` ya
+no está en disco. Nunca compilar sobre un servicio corriendo: `stop` →
+`install` → `start`.
+
+---
+
+## 4. Lo que falta en el código para que esto sea de una pieza
+
+1. **`install-service --system`** (`--user amh --group amh --memory-max`):
+   hoy solo genera la unit de usuario; la de sistema es copy/paste de §2.B
+   y se puede desincronizar del binario real.
+2. **`Restart=always`** en la unit generada (hoy `on-failure`).
+3. **`GET /health`** barato (`SELECT 1` + versión + uptime) para
+   `ExecStartPost`/monitor externo; hoy el único chequeo es `/ui`, que
+   renderiza la UI y pega a la base.
+4. **`amh doctor --no-migrate`**: hoy `doctor` aplica migraciones, así que
+   no sirve como diagnóstico read-only en producción.
+5. **`amh backup` / `amh restore`** (PGlite expone `dumpDataDir()`): hoy
+   el backup es un `tar` manual con el servicio parado.

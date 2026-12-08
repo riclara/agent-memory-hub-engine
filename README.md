@@ -40,6 +40,9 @@ amh doctor    # diagnostica todo
 
 Requiere Node >= 22 (probado en la LTS vigente).
 
+Para dejarlo **como servicio** (instalación de producción, systemd,
+upgrade/rollback, backup): ver [`docs/produccion.md`](docs/produccion.md).
+
 Un solo proceso (`amh start`) sirve dos superficies bajo `config.server`
 (host/puerto/token, default `127.0.0.1:8787`):
 
