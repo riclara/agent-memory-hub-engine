@@ -1,6 +1,7 @@
 # Verificación de release — v0.1.2
 
-- **`main` = `origin/main` = `01e1b36`**, **tag anotado `v0.1.2`** sobre el mismo commit.
+- **Tag anotado `v0.1.2`** sobre el commit de release **`01e1b36`**; `main` avanzó después
+  con commits solo-docs (verificación y backlog, sin cambios de código).
 - **Versión**: `package.json` = lock = `amh --version` = **0.1.2**; MCP `serverInfo.version` = **0.1.2**.
 - **Hub**: pid `1709985` (ad hoc, setsid), `GET /ui` 200, MCP `initialize` 200.
 - **Gates**: `typecheck` OK · `lint` OK · `npm test` **352/352**.
