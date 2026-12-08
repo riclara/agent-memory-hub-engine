@@ -112,6 +112,11 @@ export function isBlockedProbeHost(host: string): boolean {
     }
     if (/^fe[89ab]/.test(normalized)) return true; // fe80::/10 link-local
     if (normalized === "fd00:ec2::254") return true; // metadata AWS
+    // N1-1: la IPv4-mapeada EXPANDIDA (`0:0:0:0:0:ffff:169.254.169.254`)
+    // normaliza a `::ffff:a9fe:a9fe`; re-chequear la forma mapeada
+    // después de normalizar (el primer chequeo corre sobre el literal).
+    const v4Norm = mappedIPv4Dotted(normalized);
+    if (v4Norm) return isBlockedIPv4(v4Norm);
     return false;
   }
   return isBlockedIPv4(h);

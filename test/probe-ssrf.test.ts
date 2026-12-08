@@ -269,6 +269,11 @@ describe("isBlockedProbeHost (R7/N1)", () => {
     expect(isBlockedProbeHost("fd00:0ec2:0:0:0:0:0:254")).toBe(true);
     expect(isBlockedProbeHost("FD00:EC2::254")).toBe(true);
     expect(isBlockedProbeHost("FE80:0:0:0:0:0:0:1")).toBe(true);
+    // N1-1: IPv4-mapeada en forma expandida también se detecta.
+    expect(isBlockedProbeHost("0:0:0:0:0:ffff:169.254.169.254")).toBe(true);
+    expect(
+      isBlockedProbeHost("0000:0000:0000:0000:0000:ffff:a9fe:a9fe"),
+    ).toBe(true);
     // Y una ULA expandida legítima sigue sin marcarse.
     expect(isBlockedProbeHost("fd00:0:0:0:0:0:0:1")).toBe(false);
   });
