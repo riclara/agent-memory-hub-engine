@@ -1573,3 +1573,235 @@ describe("H6 fix QA dic2026: P2-2 fallback de candidate_threshold", () => {
     expect(deps.candidateThreshold).toBe(0.45);
   });
 });
+
+describe("H6 P2-8: auditoría de dictámenes (curator_decisions)", () => {
+  async function sembrarParis(): Promise<void> {
+    await service.remember({
+      texto: "París es la capital de Francia",
+      tipo: "fact",
+      keywords: ["paris", "francia"],
+    });
+  }
+
+  async function capturarRawParis(): Promise<string> {
+    await service.capture({ texto: "raw sobre paris" });
+    const raw = await store.pg.query<{ id: string }>(
+      "SELECT id FROM raw_entries LIMIT 1",
+    );
+    return raw.rows[0].id;
+  }
+
+  it("skip de confianza alta queda auditado (y no se crea nada)", async () => {
+    await sembrarParis();
+    const rawId = await capturarRawParis();
+    llm.distilled = [
+      {
+        texto: "París es la capital de Francia",
+        tipo: "fact",
+        keywords: ["paris", "francia"],
+        raw_ids: [rawId],
+        accion: "store",
+        target_id: null,
+      },
+    ];
+    decision.script({ yes: true, action: "skip", confidence: 0.95 });
+
+    const { jobId, resumen } = await runCurator(deps());
+
+    // Comportamiento intacto: nada se crea ni se revisa; el job done.
+    expect(resumen.records_creados).toBe(0);
+    expect(resumen.review_items_creados).toBe(0);
+    const job = await store.pg.query<{ status: string }>(
+      "SELECT status FROM jobs WHERE id = $1",
+      [jobId],
+    );
+    expect(job.rows[0].status).toBe("done");
+
+    // Pero el dictamen queda auditado, con contexto completo.
+    const filas = await store.pg.query<{
+      kind: string;
+      answer: { action?: string; yes: boolean; confidence: number };
+      confidence: string;
+      a: string | null;
+      b: string | null;
+      job_id: string;
+      record_ids: string[];
+      raw_ids: string[];
+      provider: string | null;
+      thresholds: { high: number; low: number };
+    }>("SELECT * FROM curator_decisions");
+    expect(filas.rows).toHaveLength(1);
+    const fila = filas.rows[0];
+    expect(fila.kind).toBe("duplicate");
+    // A1: quién dictaminó y con qué umbrales vigentes.
+    expect(fila.provider).toBe("mock-decision");
+    expect(fila.thresholds).toEqual({ high: 0.9, low: 0.5 });
+    expect(fila.answer.action).toBe("skip");
+    expect(fila.answer.yes).toBe(true);
+    expect(Number(fila.confidence)).toBe(0.95);
+    expect(fila.a).toContain("París");
+    expect(fila.b).toContain("París");
+    expect(fila.job_id).toBe(jobId);
+    expect(fila.raw_ids).toContain(rawId);
+    expect(fila.record_ids.length).toBe(1); // la candidata existente
+  });
+
+  it("dictamen de tipo queda auditado", async () => {
+    const raw = await capturarRawParis();
+    llm.distilled = [
+      {
+        texto: "dato con tipo inventado",
+        tipo: "factura" as unknown as RecordType,
+        keywords: [],
+        raw_ids: [raw],
+        accion: "store",
+        target_id: null,
+      },
+    ];
+    decision.script({ yes: true, type: "fact", confidence: 0.95 });
+
+    await runCurator(deps());
+
+    const filas = await store.pg.query<{ kind: string; a: string }>(
+      "SELECT kind, a FROM curator_decisions",
+    );
+    expect(filas.rows).toHaveLength(1);
+    expect(filas.rows[0].kind).toBe("type");
+    expect(filas.rows[0].a).toBe("dato con tipo inventado");
+  });
+
+  it("contradicción queda auditada con su confianza", async () => {
+    await sembrarParis();
+    const rawId = await capturarRawParis();
+    llm.distilled = [
+      {
+        texto: "París es la capital de Francia",
+        tipo: "fact",
+        keywords: ["paris", "francia"],
+        raw_ids: [rawId],
+        accion: "store",
+        target_id: null,
+      },
+    ];
+    decision.script(
+      { yes: false, confidence: 0.95 }, // duplicate: high, no
+      { yes: true, confidence: 0.7, reason: "afirmación opuesta" }, // contradicción mid
+    );
+
+    await runCurator(deps());
+
+    const filas = await store.pg.query<{
+      kind: string;
+      confidence: string;
+      record_ids: string[];
+    }>("SELECT kind, confidence, record_ids FROM curator_decisions ORDER BY created_at");
+    expect(filas.rows.map((r) => r.kind)).toEqual(["duplicate", "contradiction"]);
+    expect(Number(filas.rows[1].confidence)).toBe(0.7);
+    expect(filas.rows[1].record_ids.length).toBe(1);
+  });
+
+  it("corroboración queda auditada (el 4º kind)", async () => {
+    const r = await service.remember({
+      texto: "París es la capital de Francia",
+      tipo: "fact",
+    });
+    const rawId = await capturarRawParis();
+    llm.distilled = [
+      {
+        texto: "París es la capital de Francia",
+        tipo: "fact",
+        keywords: ["paris", "francia"],
+        raw_ids: [rawId],
+        accion: "store",
+        target_id: null,
+      },
+    ];
+    decision.script(
+      { yes: false, confidence: 0.95 }, // dup: high, no
+      { yes: false, confidence: 0.95 }, // contradicción: high, no
+      { yes: true, confidence: 0.95 }, // corroboración: high, yes
+    );
+
+    await runCurator(deps());
+
+    const filas = await store.pg.query<{
+      kind: string;
+      a: string;
+      record_ids: string[];
+    }>(
+      "SELECT kind, a, record_ids FROM curator_decisions ORDER BY created_at",
+    );
+    expect(filas.rows.map((f) => f.kind)).toEqual([
+      "duplicate",
+      "contradiction",
+      "corroboration",
+    ]);
+    // En corroboration: a = el record evaluado, b = la evidencia.
+    const cor = filas.rows[2];
+    expect(cor.a).toBe("París es la capital de Francia");
+    expect(cor.record_ids).toEqual([r.id]);
+  });
+
+  it("fallo posterior al dictamen revierte la tx → 0 filas (misma tx)", async () => {
+    // Record existente para que haya candidato (y dictamen) en el 1er
+    // destilado; el embed del 2do destilado falla DENTRO de la tx → el
+    // lote completo revierte, incluidas las filas de auditoría ya
+    // escritas. La promesa "misma tx" de P2-8.
+    await sembrarParis();
+    await capturarRawParis();
+    const raws = await store.pg.query<{ id: string }>(
+      "SELECT id FROM raw_entries ORDER BY created_at",
+    );
+    expect(raws.rows).toHaveLength(1);
+    await service.capture({ texto: "otro raw" });
+    const raws2 = await store.pg.query<{ id: string }>(
+      "SELECT id FROM raw_entries ORDER BY created_at",
+    );
+    llm.distilled = [
+      {
+        texto: "París es la capital de Francia",
+        tipo: "fact",
+        keywords: ["paris", "francia"],
+        raw_ids: [raws.rows[0].id],
+        accion: "store",
+        target_id: null,
+      },
+      {
+        texto: "otro dato destilado",
+        tipo: "fact",
+        keywords: [],
+        raw_ids: [raws2.rows[1].id],
+        accion: "store",
+        target_id: null,
+      },
+    ];
+    // 1er embed (candidato del 1er destilado) OK; el 2do revienta.
+    const original = embeddings.embed.bind(embeddings);
+    let calls = 0;
+    embeddings.embed = async (texts: string[]) => {
+      calls += 1;
+      if (calls === 2) throw new Error("fallo simulado post-dictamen");
+      return original(texts);
+    };
+
+    await expect(runCurator(deps())).rejects.toThrow("fallo simulado");
+
+    expect(
+      await count("SELECT count(*)::int AS n FROM curator_decisions"),
+    ).toBe(0);
+    const failed = await store.pg.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM jobs WHERE status = 'failed'",
+    );
+    expect(Number(failed.rows[0].n)).toBe(1);
+  });
+
+  it("sin candidatos no se llama al provider → 0 filas", async () => {
+    // Store fresco SIN records existentes: no hay candidatos → el
+    // pipeline no consulta al DecisionProvider → nada que auditar.
+    await service.capture({ texto: "material huérfano" });
+    const { resumen } = await runCurator(deps());
+    expect(resumen.records_creados).toBe(1);
+    expect(decision.calls).toHaveLength(0);
+    expect(await count("SELECT count(*)::int AS n FROM curator_decisions")).toBe(0);
+  });
+});
