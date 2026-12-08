@@ -554,16 +554,25 @@ describe("H9-fix: Origin (proxy/túnel/hostname)", () => {
     expect(
       badProbe.errors.some((e) => e.includes("probe_allowed_hosts")),
     ).toBe(true);
+  });
 
-    // R7 (defensa en profundidad): los rangos SIEMPRE bloqueados no se
-    // pueden allowlistar; la validación los rechaza temprano (el guard
-    // también los bloquea en probe-time, con o sin allowlist).
+  it("R7: probe_allowed_hosts rechaza rangos bloqueados", async () => {
+    // N2 (review residuals): aserciones propias, fuera del test de listas
+    // extra, para atribución de fallos.
+    const server = (await getConfig(store.pg, "server")) as Record<
+      string,
+      unknown
+    >;
+    // Los rangos SIEMPRE bloqueados no se pueden allowlistar; la
+    // validación los rechaza temprano (el guard también los bloquea en
+    // probe-time, con o sin allowlist).
     for (const blocked of [
       ["169.254.169.254"],
       ["100.100.100.200"],
       ["100.64.0.5"],
       ["fe80::1"],
       ["fd00:ec2::254"],
+      ["fd00:0ec2:0:0:0:0:0:254"], // N1: forma expandida
       ["::ffff:169.254.169.254"],
     ]) {
       await setConfig(store.pg, "server", {
