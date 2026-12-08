@@ -21,6 +21,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { openStore } from "../src/db/store.js";
 import { setConfig } from "../src/config.js";
 
@@ -99,10 +100,14 @@ describe("P2 re-review: el tarball instalado corre en ambiente limpio", () => {
 
       const amh = path.join(proj, "node_modules", ".bin", "amh");
 
-      // 3. Wiring del bin.
+      // 3. Wiring del bin. La versión sale de package.json (fuente única,
+      // N1) — no se hardcodea acá.
+      const repoPkg = JSON.parse(
+        readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+      ) as { version: string };
       const v = await run(amh, ["--version"], { cwd: proj, timeout: 30_000 });
       expect(v.code).toBe(0);
-      expect(v.stdout.trim()).toBe("0.1.0");
+      expect(v.stdout.trim()).toBe(repoPkg.version);
 
       // 4. doctor en data dir fresco: migraciones desde dist/ sin crash.
       const fresh = path.join(tmp, "doctor-data");

@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.1.1 (dic 2026)
+
+### Docs/calibración (P2-6)
+
+- Corregidos los números de calibración de dedupe y search en
+  `docs/mcp-contract.md`, `docs/schema.md` y `src/config.ts` (ya no dicen
+  "paráfrasis ≥ 0.62; distintos ≤ 0.30"): ahora citan los rangos que
+  reproduce la muestra commiteada `docs/calibration-samples.jsonl`
+  (paráfrasis 0.44–0.88; cross-domain −0.14–0.11; hard negatives
+  0.42–0.95; recall 8/12 con umbral 0.5). El ejemplo de `score` de
+  search pasa de 0.87 (imposible con RRF k=60) a 0.0328 (máx 2/61) y el
+  piso de relevancia documenta su margen real (~0.04).
+- **Nuevo `npm run calibrate -- --samples docs/calibration-samples.jsonl`**
+  (`tools/calibrate.ts`): calibración reproducible — vectoriza con el
+  modelo real sin abrir la DB (corre con el hub vivo), imprime
+  distribución por clase/tag, matriz de confusión, recall/precisión por
+  umbral y un umbral sugerido marcado EXPLORATORIO con muestras chicas.
+  No cambia ningún umbral.
+- El error de `validateConfig` cuando el `index_meta` no matchea la config
+  ahora también recuerda recalibrar el piso de search
+  (`SEARCH_MIN_SIMILARITY`, hardcodeado) y `dedupe` (`npm run calibrate`).
+
+### Nuevo
+
+- **Fuente única de versión** (`src/version.ts`, leída de `package.json`):
+  `amh --version` y el `serverInfo` de MCP ya no llevan literales; el
+  test de empaquetado compara contra `package.json`.
+
 ## QA dic2026 (`fix/qa-adversarial-dic2026`)
 
 Auditoría adversarial de QA (ver `docs/qa/`). Resumen de cambios con impacto
