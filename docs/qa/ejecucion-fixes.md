@@ -322,6 +322,8 @@ fix(search): stopword-only devuelve vacío y desempate determinista (P2-9, P2-7)
 - Test: `search("pagina")` encuentra un record con "página".
 - **Cuidado**: rebuild de índice en un data dir grande; documentar ventana.
 
+**Estado**: cerrado en `feat/fts-unaccent` (migración `006_unaccent_fts.sql`, commits `6e5cbec`/`377ab2b`/`8a35bd7`). Notas de implementación: la extensión `unaccent` se registra en `PGlite.create` (`store.ts`); `ADD COLUMN ... GENERATED ... STORED` reescribe la tabla (ventana + backup en data dirs grandes); `ñ→n` con el diccionario default (colisión año/ano documentada); `tsv`/`rec_tsv_idx`/`raw_tsv_idx` quedan para rollback hasta 007.
+
 ### 5c. Gate narrativo (P2‑11)
 
 - `CuratorStore.listRecordsForCurator(limit, { includeLearning = false })` → `WHERE state IN ('backed','verified')` por defecto para profile/tracks.

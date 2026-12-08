@@ -255,8 +255,15 @@ Búsqueda híbrida (pgvector + FTS, RRF k=60, D5).
   pregunta como "qué modelos puedo usar con litellm" no matcheaba nada
   por texto y el híbrido degradaba a vector-only en silencio
   (`websearch_to_tsquery` tampoco servía: también produce `&`). Ahora se
-  tokenizea la consulta (acentos preservados), se filtran stopwords ES
-  y se unen con `|`.
+  tokenizea la consulta, se filtran stopwords ES y se unen con `|`.
+- **Acentos plegados (P2-10, migración 006)**: los acentos se pliegan
+  en el índice — la columna generada `tsv_fold` pasa texto y keywords
+  por `amh_unaccent` (extensión `unaccent`) — y el tsquery se pliega
+  en SQL con el mismo diccionario (`amh_unaccent($2)::tsquery`), así
+  `search("pagina")` encuentra "página" y viceversa. Con las reglas
+  default `ñ→n`: "año" y "ano" colisionan (aceptado; un diccionario
+  custom queda fuera de alcance). El plegado lo hace Postgres, no la
+  app: no hay divergencia JS/SQL.
 - Si un hit está `disputed`, `relaciones` incluye la otra cara
   (D9: el agente ve el gap, no se elige un bando).
 - Capa `all`: **grafo primero** (D10). Los hits de `records` van

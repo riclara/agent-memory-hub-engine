@@ -166,10 +166,15 @@ CREATE TABLE raw_entries (
   text       text NOT NULL,
   embedding  vector(384) NOT NULL,
   tsv        tsvector GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, text)) STORED,
+  -- 006 (P2-10): FTS sin acentos; `tsv` queda hasta la migración 007.
+  tsv_fold   tsvector GENERATED ALWAYS AS (
+               to_tsvector('simple'::regconfig, amh_unaccent(text))
+             ) STORED,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX raw_vec_idx  ON raw_entries USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
 CREATE INDEX raw_tsv_idx  ON raw_entries USING gin (tsv);
+CREATE INDEX raw_tsv_fold_idx ON raw_entries USING gin (tsv_fold); -- 006
 ```
 
 ## 5. Capa 2 — `records` (D7, D8, D9)
@@ -186,18 +191,38 @@ CREATE TABLE records (
   tsv        tsvector GENERATED ALWAYS AS (
                to_tsvector('simple'::regconfig, text || ' ' || amh_join_keywords(keywords))
              ) STORED,
+  -- 006 (P2-10): FTS sin acentos (texto + keywords plegados);
+  -- `tsv` queda hasta la migración 007 (rollback).
+  tsv_fold   tsvector GENERATED ALWAYS AS (
+               to_tsvector('simple'::regconfig,
+                           amh_unaccent(text || ' ' || amh_join_keywords(keywords)))
+             ) STORED,
   created_by text,                      -- agente/humano que lo escribió
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX rec_vec_idx ON records USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
 CREATE INDEX rec_tsv_idx ON records USING gin (tsv);
+CREATE INDEX rec_tsv_fold_idx ON records USING gin (tsv_fold); -- 006
 CREATE INDEX rec_state_idx ON records (state) WHERE state <> 'debunked';
 ```
 
 Notas:
 - El search default excluye `debunked` (filtro de aplicación + índice
   parcial).
+- **006 — FTS sin acentos (P2-10)**: la columna generada `tsv_fold`
+  pliega acentos con `amh_unaccent(text)` (wrapper `IMMUTABLE` de
+  `unaccent('unaccent'::regdictionary, $1)`; la forma de 2 args del
+  `unaccent` nativo es *stable* y las columnas generadas requieren
+  *immutable*). Las queries FTS usan `tsv_fold` y pliegan el tsquery
+  con el mismo diccionario (`amh_unaccent($2)::tsquery`), así no hay
+  divergencia JS/Postgres. Ojo: las reglas default pliegan `ñ→n`
+  ("año" y "ano" colisionan; documentado y aceptado). La extensión
+  `unaccent` se registra en `PGlite.create` (`src/db/store.ts`).
+  `ADD COLUMN ... GENERATED ... STORED` reescribe la tabla: en un data
+  dir grande, aplicar en ventana (hub detenido) y con backup.
+  `tsv` y sus índices `rec_tsv_idx`/`raw_tsv_idx` siguen existiendo
+  para rollback; el `DROP` va en la migración 007 (release siguiente).
 - `disputed` se resuelve vía `record_relations` (below), no con un flag:
   las dos caras siguen siendo records independientes enlazados
   `contradicts`.
@@ -391,7 +416,7 @@ WITH vec AS (
 ),
 kw AS (
   SELECT id, row_number() OVER (ORDER BY tsv_rank DESC) AS r
-  FROM records_ts_rank($1)  -- ts_rank sobre tsv
+  FROM records_ts_rank($1)  -- ts_rank sobre tsv_fold + tsquery plegado (006)
   WHERE state <> 'debunked'
   LIMIT 50
 )

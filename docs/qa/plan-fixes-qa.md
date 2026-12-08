@@ -22,7 +22,7 @@
 | P2-7 | Comentario contradictorio en test | P2 | Confusión | 3 |
 | P2-8 | `skip` del curador sin auditoría — **cerrado** (migración 005 `curator_decisions` + instrumentación en `79a1208`) | P2 | Imposible explicar descartes | 4 |
 | P2-9 | Stopword-only → vector-only basura | P2 | Resultados sin sentido | 2 |
-| P2-10 | FTS no pliega acentos | P2 | Falsos negativos ("pagina"/"página") | 4 |
+| P2-10 | FTS no pliega acentos — **cerrado** (migración 006 `tsv_fold` + `amh_unaccent`, queries plegadas en `377ab2b`) | P2 | Falsos negativos ("pagina"/"página") | 4 |
 | P2-11 | Perfil/tracks ingieren `learning` no verificado | P2 | Datos QA en el perfil real | 0/4 |
 | C3/C5 | Piso hardcodeado, empates RRF, "score" sin origen | diseño | Recall/precisión y contrato | 4 |
 

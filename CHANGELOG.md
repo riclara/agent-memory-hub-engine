@@ -4,6 +4,19 @@
 
 ### Nuevo
 
+- **P2-10: FTS sin acentos** (migración `006_unaccent_fts.sql`):
+  nuevas columnas generadas `tsv_fold` en `records` y `raw_entries`
+  (texto + keywords pasados por `amh_unaccent`, wrapper IMMUTABLE de
+  la extensión `unaccent` de PGlite) con índices GIN, y la rama FTS
+  del search ahora consulta `tsv_fold` y pliega el tsquery con el
+  mismo diccionario (`amh_unaccent($2)::tsquery`). `search("pagina")`
+  encuentra "página" y viceversa. Con las reglas default `ñ→n`:
+  "año" y "ano" colisionan (documentado). El `buildFtsTsquery` no
+  cambia (sin divergencia JS/Postgres); piso de similitud y RRF
+  intactos. Las columnas `tsv` y sus índices siguen para rollback;
+  el `DROP` va en la migración 007 (release siguiente). La extensión
+  se registra en `PGlite.create` (`openStore`).
+
 - **P2-8: auditoría de dictámenes del curador** (migración
   `005_curator_decisions.sql`): cada llamada al DecisionProvider deja
   una fila en `curator_decisions` con la pregunta, la respuesta
