@@ -14,8 +14,16 @@ import {
   ensureDefaults,
   validateConfig,
   getConfig,
+  setConfig,
   resolveUiBind,
   bindAllowlists,
+  CONFIG_KEYS,
+  validateEmbeddingValue,
+  validateCuratorValue,
+  validateDecisionValue,
+  validateScheduleValue,
+  validateDedupeValue,
+  validateServerValue,
 } from "./config.js";
 import { createEmbeddingProvider } from "./embeddings/index.js";
 import {
@@ -545,6 +553,98 @@ program
         schedule?.enabled
           ? `✓ Schedule del curador activo: ${schedule.cron}`
           : `· Schedule del curador desactivado (cron: ${schedule?.cron ?? "?"}) — activalo en /ui/config`,
+      );
+    } finally {
+      await store.close();
+    }
+  });
+
+// D2 (review residuals): la UI no expone la sección `server`, así que
+// sin este comando un operador no podía habilitar su LLM privado
+// (`server.probe_allowed_hosts`). Valida ANTES de persistir: si la
+// config resultante es inválida, se revierte y sale con exit 1.
+const configCmd = program
+  .command("config")
+  .description("Gestiona la config del hub (hoy: `set`)");
+
+configCmd
+  .command("set <key> <json>")
+  .description(
+    "Setea una sección de config fusionando el JSON sobre la actual (ej.: amh config set server '{\"probe_allowed_hosts\":[\"10.0.0.5\"]}')",
+  )
+  .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
+  .action(async (key: string, json: string, opts) => {
+    if (!(CONFIG_KEYS as readonly string[]).includes(key)) {
+      console.error(
+        `✗ Sección desconocida: ${key}. Válidas: ${CONFIG_KEYS.join(", ")}`,
+      );
+      process.exit(1);
+    }
+    const configKey = key as (typeof CONFIG_KEYS)[number];
+
+    let value: unknown;
+    try {
+      value = JSON.parse(json);
+    } catch {
+      console.error(`✗ El valor debe ser JSON válido: ${json}`);
+      process.exit(1);
+    }
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      console.error(`✗ El valor debe ser un objeto JSON (ej.: '{"port": 8787}')`);
+      process.exit(1);
+    }
+
+    let store;
+    try {
+      store = await openStore(opts.dataDir);
+    } catch (err) {
+      if (err instanceof StoreLockedError) {
+        console.error(
+          `✗ ${err.message} — detené el hub (o apuntá --data-dir a otro dir) antes de cambiar la config.`,
+        );
+      } else {
+        console.error(`✗ No se pudo abrir el data dir: ${String(err)}`);
+      }
+      process.exit(1);
+    }
+    try {
+      await ensureDefaults(store.pg);
+      const current = (await getConfig(store.pg, configKey)) ?? {};
+      const merged = { ...(current as Record<string, unknown>), ...(value as Record<string, unknown>) };
+
+      // Validación de la sección ANTES de persistir (falla temprano y
+      // claro); `validateConfig` corre después como red de seguridad.
+      const sectionErrors: string[] =
+        configKey === "embedding"
+          ? validateEmbeddingValue(merged)
+          : configKey === "curator"
+            ? validateCuratorValue(merged)
+            : configKey === "decision"
+              ? validateDecisionValue(merged)
+              : configKey === "schedule"
+                ? validateScheduleValue(merged)
+                : configKey === "dedupe"
+                  ? validateDedupeValue(merged)
+                  : validateServerValue(merged);
+      if (sectionErrors.length > 0) {
+        console.error(`✗ Config inválida, no se guardó:`);
+        for (const e of sectionErrors) console.error(`  - ${e}`);
+        process.exit(1);
+      }
+
+      await setConfig(store.pg, configKey, merged);
+      const full = await validateConfig(store.pg);
+      if (!full.ok) {
+        // Red de seguridad (checks cross-sección, identidad del índice):
+        // revertimos para no dejar la config en un estado inválido.
+        await setConfig(store.pg, configKey, current);
+        console.error(`✗ Config inválida en conjunto, se revirtió:`);
+        for (const e of full.errors) console.error(`  - ${e}`);
+        process.exit(1);
+      }
+      console.log(`✓ config.${configKey} actualizada.`);
+      console.log(
+        "· Reiniciá el hub (amh start) para que el cambio surta efecto.",
       );
     } finally {
       await store.close();

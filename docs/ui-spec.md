@@ -122,7 +122,7 @@ Filtros siempre por querystring (links, sin JS):
   metadata/link-local/CGNAT (169.254/16, 100.100.100.200, fe80::/10,
   fd00:ec2::254), los redirects (3xx no se siguen) y los hosts privados
   (10/8, 172.16/12, 192.168/16) salvo que estén en
-  `server.probe_allowed_hosts` (solo CLI/DB, no editable desde la UI,
+  `server.probe_allowed_hosts` (solo CLI — `amh config set`, no editable desde la UI,
   D11). El body de la respuesta se lee con cap de 8 KB.
 - **Ver modelos** (solo LLM): consulta `GET /v1/models` con la URL/key
   del formulario y re-renderiza el campo Modelo como `<select>` con los
