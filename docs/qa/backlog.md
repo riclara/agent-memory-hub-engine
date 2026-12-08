@@ -8,9 +8,10 @@ Regla vigente: **solo P0/P1/P2 bloquean**. Lo de acá no frena merges ni tags; s
   Evidencia post-rebuild: `profile` v1 sin “Toby”; 11 tracks sin Toby; `track_evidence`
   con 0 filas `disputed|debunked` (antes 10: 1 disputed + 9 debunked); `records`/`raw` 42/9 intactos;
   `profile_history` conserva v1/v2/v3 (v3 con Toby, auditoría) + el v1 nuevo.
+  La conservación de v3 con “Toby” es **intencional** (auditoría: el vigente no lo tiene).
 - **P3 derivado**: tras resetear el profile, el nuevo empieza en `version = 1` y
-  `profile_history` queda con **dos “version 1”** (viejo y nuevo). Considerar versión
-  monotónica (max+1) o un marcador de reset si la UI/auditoría lo necesita.
+  `profile_history` queda con **dos “version 1”** (viejo y nuevo). No rompe nada; si la
+  UI/auditoría necesita monotonía, subir la versión del nuevo profile (max+1) o marcar el reset.
 
 ## P3 — código/robustez
 
