@@ -57,6 +57,8 @@
 
 ## Hallazgos nuevos
 
+> **Actualización (ver `docs/qa/review-d1-d2.md`):** D1 **resuelto** y D2 **implementado** (`amh config set`), pendiente de 2 correcciones (L1 lint y D2-1 lock sucio). N1/N2/N3 aplicados; queda N1-1 (IPv4-mapeada expandida).
+
 ### D1 (P2, docs) — La nota de release indica un lugar que no existe
 
 `CHANGELOG.md`:
