@@ -31,7 +31,7 @@ export function buildServiceUnit(input: ServiceUnitInput): string {
     systemdQuote(input.dataDir),
   ].join(" ");
   return `[Unit]
-Description=Agent Memory Hub (MCP + UI)
+Description=Agent Memory Hub Engine (MCP + UI)
 After=network.target
 
 [Service]

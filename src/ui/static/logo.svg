@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="128" height="128" role="img" aria-label="Agent Memory Hub Engine">
+  <!-- Logo: rombo de memoria (núcleo) conectado a 4 nodos (agentes).
+       Fuente única de verdad embebida en src/ui/components.tsx (LOGO_SVG,
+       con currentColor para/heredar el acento del tema). -->
+  <g stroke="#1d5aa0" stroke-width="1.6" opacity="0.55">
+    <line x1="16" y1="16" x2="5" y2="6"/>
+    <line x1="16" y1="16" x2="27" y2="6"/>
+    <line x1="16" y1="16" x2="5" y2="26"/>
+    <line x1="16" y1="16" x2="27" y2="26"/>
+  </g>
+  <circle cx="5" cy="6" r="2.6" fill="#1d5aa0"/>
+  <circle cx="27" cy="6" r="2.6" fill="#1d5aa0"/>
+  <circle cx="5" cy="26" r="2.6" fill="#1d5aa0"/>
+  <circle cx="27" cy="26" r="2.6" fill="#1d5aa0"/>
+  <path d="M16 7.5 L24.5 16 L16 24.5 L7.5 16 Z" fill="#1d5aa0"/>
+  <path d="M16 12 L20 16 L16 20 L12 16 Z" fill="#ffffff" opacity="0.9"/>
+</svg>

@@ -143,7 +143,7 @@ async function runValidateJob(
 const program = new Command();
 program
   .name("amh")
-  .description("Agent Memory Hub — memoria a largo plazo para agentes")
+  .description("Agent Memory Hub Engine — memoria a largo plazo para agentes")
   .version(VERSION);
 
 program

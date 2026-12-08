@@ -114,6 +114,7 @@ ul, ol { margin: 0; padding-left: 1.25em; }
 }
 .brand { font-family: var(--mono); font-size: var(--fs-sm); font-weight: 600; color: var(--text); text-decoration: none; white-space: nowrap; display: flex; align-items: center; gap: var(--s2); }
 .brand__mark { color: var(--accent); }
+.brand svg.brand__mark { width: 1.15em; height: 1.15em; flex: none; }
 .nav { flex: 1; min-width: 0; overflow-x: auto; }
 .nav ul { list-style: none; margin: 0; padding: 0; display: flex; gap: var(--s1); }
 .nav a {

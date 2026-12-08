@@ -29,11 +29,30 @@ export type Child = string | number | JSXNode | null | undefined | false;
 
 // ---------- Átomos ----------
 
+/**
+ * Logo: rombo de memoria (núcleo) conectado a 4 nodos (agentes).
+ * `currentColor` → hereda el acento del tema. Fuente única de verdad:
+ * la copia standalone para README/docs vive en src/ui/static/logo.svg.
+ */
+export const LOGO_SVG = `<svg class="brand__mark" viewBox="0 0 32 32" width="16" height="16" role="img" aria-label="Agent Memory Hub Engine">
+  <g stroke="currentColor" stroke-width="1.6" opacity="0.55">
+    <line x1="16" y1="16" x2="5" y2="6"/>
+    <line x1="16" y1="16" x2="27" y2="6"/>
+    <line x1="16" y1="16" x2="5" y2="26"/>
+    <line x1="16" y1="16" x2="27" y2="26"/>
+  </g>
+  <circle cx="5" cy="6" r="2.6" fill="currentColor"/>
+  <circle cx="27" cy="6" r="2.6" fill="currentColor"/>
+  <circle cx="5" cy="26" r="2.6" fill="currentColor"/>
+  <circle cx="27" cy="26" r="2.6" fill="currentColor"/>
+  <path d="M16 7.5 L24.5 16 L16 24.5 L7.5 16 Z" fill="currentColor"/>
+  <path d="M16 12 L20 16 L16 20 L12 16 Z" fill="var(--surface, #fff)" opacity="0.9"/>
+</svg>`;
+
 /** Marca del producto (link a la portada). href="" → sin link. */
 export function brand(href: string): string {
-  const mark = glyph("◆", "brand__mark");
-  if (href === "") return `<span class="brand">${mark}Agent Memory Hub</span>`;
-  return `<a class="brand" href="${href}">${mark}Agent Memory Hub</a>`;
+  if (href === "") return `<span class="brand">${LOGO_SVG}Agent Memory Hub Engine</span>`;
+  return `<a class="brand" href="${href}">${LOGO_SVG}Agent Memory Hub Engine</a>`;
 }
 
 export type TagKind = "ok" | "info" | "warn" | "danger" | "muted";

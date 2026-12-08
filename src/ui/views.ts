@@ -206,7 +206,7 @@ ${emptyHub}
   ${section({ id: "t-tracks", title: "Topic tracks", children: tracksSection })}
   ${section({ id: "t-recientes", title: "Records recientes", children: recentSection })}
 </div></div>`,
-    { title: "Inicio — Agent Memory Hub", active: "/ui" },
+    { title: "Inicio — Agent Memory Hub Engine", active: "/ui" },
   );
 }
 
@@ -278,7 +278,7 @@ export function recordsListView(
 <div class="layout layout--single"><div class="layout__main">
   ${main}
 </div></div>`,
-    { title: "Records — Agent Memory Hub", active: "/ui/records", hx: true },
+    { title: "Records — Agent Memory Hub Engine", active: "/ui/records", hx: true },
   );
 }
 
@@ -497,7 +497,7 @@ export function recordDetailView(
     </div>
     ${accionesRecord(d, opts)}
     </div>`,
-    { title: `Record ${d.id.slice(0, 8)}… — Agent Memory Hub`, active: "/ui/records" },
+    { title: `Record ${d.id.slice(0, 8)}… — Agent Memory Hub Engine`, active: "/ui/records" },
   );
 }
 
@@ -551,7 +551,7 @@ export function rawDetailView(
   ${section({ id: "t-citando", title: "Records que lo citan", children: list })}
   <p><a href="/ui">← volver al inicio</a></p>
 </div></div>`,
-    { title: "Raw entry — Agent Memory Hub", active: "" },
+    { title: "Raw entry — Agent Memory Hub Engine", active: "" },
   );
 }
 
@@ -589,7 +589,7 @@ export function tracksListView(tracks: TrackSummary[]): string {
 <div class="layout layout--single"><div class="layout__main">
   ${section({ id: "t-list", title: "Tracks", count: tracks.length, children: list })}
 </div></div>`,
-    { title: "Tracks — Agent Memory Hub", active: "/ui/tracks" },
+    { title: "Tracks — Agent Memory Hub Engine", active: "/ui/tracks" },
   );
 }
 
@@ -620,7 +620,7 @@ export function trackDetailView(t: TrackDetail): string {
   ${section({ id: "t-evidencia", title: "Evidencia", children: evidencia })}
   <p><a href="/ui/tracks">← volver a tracks</a></p>
 </div></div>`,
-    { title: `${t.titulo} — Agent Memory Hub`, active: "/ui/tracks" },
+    { title: `${t.titulo} — Agent Memory Hub Engine`, active: "/ui/tracks" },
   );
 }
 
@@ -639,7 +639,7 @@ export function profileView(p: ProfileView): string {
     children: `<div class="prose">${renderMarkdown(p.contenido)}</div>`,
   })}
 </div></div>`,
-    { title: "Profile — Agent Memory Hub", active: "/ui/profile" },
+    { title: "Profile — Agent Memory Hub Engine", active: "/ui/profile" },
   );
 }
 
@@ -745,7 +745,7 @@ export function searchView(
 <div class="layout layout--single"><div class="layout__main">
   ${main}
 </div></div>`,
-    { title: "Buscar — Agent Memory Hub", active: "/ui/search", hx: true },
+    { title: "Buscar — Agent Memory Hub Engine", active: "/ui/search", hx: true },
   );
 }
 
@@ -997,7 +997,7 @@ export function reviewView(
   return layout(
     `${pageHead({ title: etiqueta, stats: stats([{ label: estado, value: mostrado }]) })}
     ${main}`,
-    { title: "Revisión — Agent Memory Hub", active: "/ui/review", hx: true },
+    { title: "Revisión — Agent Memory Hub Engine", active: "/ui/review", hx: true },
   );
 }
 
@@ -1381,7 +1381,7 @@ export function settingsView(
     })}
 
     </div></div>`,
-    { title: "Configuración — Agent Memory Hub", active: "/ui/config" },
+    { title: "Configuración — Agent Memory Hub Engine", active: "/ui/config" },
   );
 }
 
@@ -1638,7 +1638,7 @@ export function estadoView(d: EstadoData): string {
     })}
 
     </div></div>`,
-    { title: "Estado — Agent Memory Hub", active: "/ui/estado" },
+    { title: "Estado — Agent Memory Hub Engine", active: "/ui/estado" },
   );
 }
 
