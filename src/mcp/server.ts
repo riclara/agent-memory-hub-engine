@@ -14,6 +14,7 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { registerTools, type McpToolDeps } from "./tools.js";
+import { VERSION } from "../version.js";
 
 export interface McpDeps extends McpToolDeps {
   /** Token bearer estático (`config.server.token`). null = sin auth. */
@@ -60,7 +61,7 @@ interface McpSession {
   inFlight: number;
 }
 
-const SERVER_INFO = { name: "agent-memory-hub", version: "0.1.0" } as const;
+const SERVER_INFO = { name: "agent-memory-hub", version: VERSION };
 const SESSION_IDLE_MS = 30 * 60_000;
 const CLEANUP_INTERVAL_MS = 60_000;
 const DEFAULT_MAX_SESSIONS = 100;
