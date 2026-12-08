@@ -8,9 +8,15 @@ import { fileURLToPath } from "node:url";
  * acá; ningún literal de versión afuera.
  *
  * Se resuelve caminando hacia arriba desde este archivo hasta un
- * package.json con name "agent-memory-hub" (funciona igual desde src/
- * y desde dist/, y dentro de node_modules de un proyecto consumidor).
+ * package.json con un name conocido (funciona igual desde src/ y desde
+ * dist/, y dentro de node_modules de un proyecto consumidor).
+ *
+ * El paquete se llamó `agent-memory-hub` hasta 0.2.1 y se publica como
+ * `agent-memory-hub-engine`; se aceptan los dos para no romper
+ * instalaciones viejas ni un checkout con el nombre viejo.
  */
+const PKG_NAMES = new Set(["agent-memory-hub-engine", "agent-memory-hub"]);
+
 function findPackageJson(): string {
   let dir = path.dirname(fileURLToPath(import.meta.url));
   for (;;) {
@@ -20,14 +26,18 @@ function findPackageJson(): string {
         const pkg = JSON.parse(fs.readFileSync(candidate, "utf8")) as {
           name?: string;
         };
-        if (pkg.name === "agent-memory-hub") return candidate;
+        if (typeof pkg.name === "string" && PKG_NAMES.has(pkg.name)) {
+          return candidate;
+        }
       } catch {
         // package.json corrupto/ajeno: seguir subiendo.
       }
     }
     const parent = path.dirname(dir);
     if (parent === dir) {
-      throw new Error("No se encontró package.json de agent-memory-hub");
+      throw new Error(
+        `No se encontró package.json de ${[...PKG_NAMES].join(" | ")}`,
+      );
     }
     dir = parent;
   }

@@ -40,15 +40,16 @@ pre-sembrá `<dataDir>/models`.
 
 ## 2. Instalar el binario (3 min)
 
-El paquete **no** se instala desde npm (el nombre `agent-memory-hub` pertenece
-a otro autor). Se instala desde el repo:
+El paquete se llama **`agent-memory-hub-engine`** (el nombre
+`agent-memory-hub` en npm pertenece a otro autor). Todavía no está publicado,
+ así que hoy se instala desde el repo:
 
 ```sh
 git clone git@github.com:riclara/agent-memory-hub-engine.git ~/amh-src
 cd ~/amh-src
 npm ci && npm run build
-npm pack                                  # → agent-memory-hub-0.2.1.tgz
-npm install -g ./agent-memory-hub-0.2.1.tgz
+npm pack                                  # → agent-memory-hub-engine-0.2.1.tgz
+npm install -g ./agent-memory-hub-engine-0.2.1.tgz
 
 amh --version                             # → 0.2.1
 ```

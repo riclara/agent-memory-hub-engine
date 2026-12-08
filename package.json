@@ -1,9 +1,28 @@
 {
-  "name": "agent-memory-hub",
+  "name": "agent-memory-hub-engine",
   "version": "0.2.1",
   "description": "Hub de memoria a largo plazo para agentes (MCP + PGlite + interfaz MD)",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/riclara/agent-memory-hub-engine.git"
+  },
+  "homepage": "https://github.com/riclara/agent-memory-hub-engine#readme",
+  "bugs": {
+    "url": "https://github.com/riclara/agent-memory-hub-engine/issues"
+  },
+  "keywords": [
+    "mcp",
+    "memory",
+    "long-term-memory",
+    "agents",
+    "ai-agents",
+    "pglite",
+    "pgvector",
+    "llm",
+    "rag"
+  ],
   "engines": {
     "node": ">=22"
   },

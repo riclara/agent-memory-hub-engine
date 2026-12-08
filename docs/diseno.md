@@ -214,7 +214,7 @@ el resto.
   dependencias del diseño: PGlite (WASM/JS), transformers.js
   (onnxruntime), SDK MCP (TS-first, transporte Streamable HTTP),
   Hono + markdown-it para la UI.
-- **Paquete npm `agent-memory-hub`**, binario CLI **`amh`**:
+- **Paquete npm `agent-memory-hub-engine`**, binario CLI **`amh`**:
   - `amh init` — crea data dir
     (`~/.local/share/agent-memory-hub/` por defecto) + config, baja y
     cachea el modelo de embeddings (~250 MB, una vez), corre la

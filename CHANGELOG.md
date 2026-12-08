@@ -23,6 +23,15 @@
 
 ### Nuevo
 
+- **El paquete se publica como `agent-memory-hub-engine`.** El nombre
+  `agent-memory-hub` en npm pertenece a otro proyecto (`lizhiwu`,
+  `zhiwuli0228/agent-memory-hub`, latest 1.0.5), así que publicar ahí era
+  imposible (E403) y `npm i -g agent-memory-hub` instalaba otro producto.
+  El nombre nuevo coincide con el repo y estaba libre (404 verificado).
+  **No cambia nada de lo que usás**: el binario sigue siendo `amh` (sale del
+  campo `bin`), y el data dir (`~/.local/share/agent-memory-hub`) y el unit
+  (`agent-memory-hub.service`) conservan el nombre viejo para no romper
+  instalaciones existentes. `src/version.ts` acepta los dos nombres.
 - **Migración 007**: índices `raw_entries(created_at, id)` (93× en
   `listRawAfter` a 50k filas) y `records(updated_at)` (49× en
   `listRecordsForCurator`) + `ANALYZE`. Sin ellos el drenaje de un backlog

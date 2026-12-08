@@ -15,33 +15,31 @@ despliegue.
 
 ---
 
-### 0.1 Distribución: el paquete npm **no** es este proyecto
+### 0.1 Distribución: el paquete se llama `agent-memory-hub-engine`
 
-Verificado contra el registry (dic 2026):
+El nombre `agent-memory-hub` en npm **pertenece a otro autor**, así que el
+paquete se llama **`agent-memory-hub-engine`** (igual que el repo). Estado:
 
 | Hecho | Comando / resultado |
 |---|---|
 | `agent-memory-hub` es de otro autor | `npm owner ls agent-memory-hub` → `lizhiwu`; su repo es `zhiwuli0228/agent-memory-hub`, `latest` = **1.0.5** |
-| Nuestro usuario no es owner | `npm whoami` → `riclara`; `npm publish` daría **E403** |
-| Las releases de este repo nunca se publicaron | `npm view agent-memory-hub@0.2.0` → **E404** |
-| `npm install -g agent-memory-hub` instala **otro producto** | `npm view agent-memory-hub description` ≠ este hub |
+| Nuestro usuario no es owner de ese nombre | `npm whoami` → `riclara`; publicar ahí daría **E403** |
+| `agent-memory-hub-engine` está libre | `curl -o /dev/null -w %{http_code} https://registry.npmjs.org/agent-memory-hub-engine` → **404** |
+| Las releases de este repo nunca se publicaron | `npm view agent-memory-hub-engine` → **404** (y `agent-memory-hub@0.2.0` → E404) |
+| El binario `amh` no colisiona | el paquete `amh` en npm es un placeholder `0.0.0` **sin `bin`** |
 
 Consecuencias:
 
-- **Mientras no haya nombre propio, no usar npm para instalar.** Se
-  instala desde el repo (tarball o tag), que es lo que documenta §1.
-- Si se decide publicar, elegir **nombre/scope antes** de la primera
-  publicación: una versión publicada es inmutable y publicar `0.x` movería
-  el tag `latest` desde `1.0.5` (downgrade para los consumidores de ese
-  `agent-memory-hub`, que es ajeno).
-- Opciones: **(a)** scope propio `@riclara/agent-memory-hub`
-  (`npm publish --access public`); **(b)** nombre nuevo sin scope
-  (p. ej. `agent-memory-hub-engine`, igual que el repo); **(c)** no
-  publicar y distribuir por tarball/tag. Para un despliegue de un solo
-  host, **(c)** alcanza y es lo verificado hoy.
-- Falta también el pipeline de publicación (no hay step de
-  `npm publish` ni `NPM_TOKEN` en CI) y el tag del release actual: el
-  último es `v0.2.0` mientras `package.json` dice `0.2.1`.
+- **Hoy se instala desde el repo** (tarball o tag), que es lo que documenta §1.
+  Cuando se publique: `npm i -g agent-memory-hub-engine` y nada más.
+- **El comando sigue siendo `amh`**: el nombre del binario sale del campo
+  `bin` de `package.json`, no del nombre del paquete.
+- Si algún día se publica, hacerlo con el nombre ya decidido: una versión
+  publicada es inmutable y publicaría el tag `latest` de un nombre que ya
+  tiene consumidores si se eligiera uno ocupado.
+- Falta el pipeline de publicación (no hay step de `npm publish` ni
+  `NPM_TOKEN` en CI) y el tag del release actual: el último es `v0.2.0`
+  mientras `package.json` dice `0.2.1`.
 
 ---
 
@@ -86,7 +84,7 @@ El resto del documento cubre **A** completo y **B** con sus diferencias.
 git clone git@github.com:riclara/agent-memory-hub-engine.git ~/amh-src
 cd ~/amh-src && git checkout <tag de release>   # p. ej. v0.2.1 (ver §0.1)
 npm ci && npm run build && npm pack
-npm install -g ./agent-memory-hub-*.tgz
+npm install -g ./agent-memory-hub-engine-*.tgz
 amh --version            # debe imprimir la versión del tag
 
 # 2. Data dir + migraciones + config por defecto + modelo cacheado
@@ -135,7 +133,7 @@ sudo useradd --system --home-dir /var/lib/agent-memory-hub \
      --shell /usr/sbin/nologin amh
 
 # 2. Paquete global con el npm del sistema, desde el MISMO tarball
-sudo /usr/local/bin/npm install -g ./agent-memory-hub-*.tgz
+sudo /usr/local/bin/npm install -g ./agent-memory-hub-engine-*.tgz
 sudo -u amh /usr/local/bin/amh --version
 
 # 3. Init con el data dir de sistema (requiere egress para el modelo)
@@ -179,7 +177,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=<node> <prefix>/lib/node_modules/agent-memory-hub/dist/cli.js start --data-dir <dataDir>
+ExecStart=<node> <prefix>/lib/node_modules/agent-memory-hub-engine/dist/cli.js start --data-dir <dataDir>
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
@@ -224,7 +222,7 @@ WorkingDirectory=/var/lib/agent-memory-hub
 
 # OJO: con Node, no con un wrapper de shell. Ruta del Node DEL SISTEMA
 # (/home/*/... no es válido para un usuario de servicio).
-ExecStart=/usr/local/bin/node /usr/local/lib/node_modules/agent-memory-hub/dist/cli.js start --data-dir /var/lib/agent-memory-hub
+ExecStart=/usr/local/bin/node /usr/local/lib/node_modules/agent-memory-hub-engine/dist/cli.js start --data-dir /var/lib/agent-memory-hub
 
 Restart=always
 RestartSec=5

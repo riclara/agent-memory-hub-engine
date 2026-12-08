@@ -28,9 +28,10 @@ Docs completos en [`docs/`](docs/).
 
 ## Instalación
 
-> **Distribución:** el nombre `agent-memory-hub` en npm **no es este
-> proyecto** (pertenece a otro autor; `npm owner ls agent-memory-hub`).
-> Hasta definir un nombre/scope propio, se instala desde el repo.
+> **Distribución:** el paquete es **`agent-memory-hub-engine`** (el nombre
+> `agent-memory-hub` en npm pertenece a otro autor; no lo uses). Todavía no
+> está publicado, así que hoy se instala desde el repo; cuando se publique,
+> `npm i -g agent-memory-hub-engine` es todo. El comando sigue siendo `amh`.
 
 **¿Primera vez?** Seguí [`docs/onboarding.md`](docs/onboarding.md): va de cero
 hasta una memoria creada y recuperable, con la salida esperada de cada paso.
@@ -39,8 +40,8 @@ hasta una memoria creada y recuperable, con la salida esperada de cada paso.
 git clone git@github.com:riclara/agent-memory-hub-engine.git
 cd agent-memory-hub-engine
 npm ci && npm run build
-npm pack                                  # -> agent-memory-hub-<versión>.tgz
-npm install -g ./agent-memory-hub-*.tgz
+npm pack                                # -> agent-memory-hub-engine-<versión>.tgz
+npm install -g ./agent-memory-hub-engine-*.tgz
 
 amh init      # crea data dir, aplica migraciones, cachea el modelo
 amh start     # arranca el hub (UI en /ui, MCP en /mcp)
