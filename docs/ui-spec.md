@@ -96,7 +96,7 @@ Filtros siempre por querystring (links, sin JS):
   - LLM generativo (OpenAI-compatible): `url` (acepta base, `.../v1` o
     endpoint completo; se normaliza a `/v1/chat/completions`), `model`,
     `api_key` opcional (se envía como `Authorization: Bearer`),
-    `timeout_ms` (0 = sin timeout).
+    `timeout_ms` (default 30 min = `1800000`; `0` = sin timeout).
   - Decision provider: `provider` (`jev`/`typesafe` = contrato real de
     TypeSafe System One; otro id = legacy `POST {question}`), `url`
     (TypeSafe: base o `/v1/systemone`), `model` (ej. `jev-latest`,

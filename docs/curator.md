@@ -191,6 +191,24 @@ de insertarse (misma ronda o la siguiente).
 - Si un provider cae a mitad de corrida: la corrida queda `failed` con
   error; lo hecho hasta el watermark es consistente (raws no se
   pierden, se reintentan).
+- **Pipeline en dos fases (deuda de escala):** cada lote corre en dos
+  pasos separados a propósito, porque PGlite serializa TODAS las queries
+  con un único mutex (una sola conexión por proceso):
+  1. **Fase 1 — sin transacción:** `distill` + lecturas + dictámenes del
+     `DecisionProvider` + embeddings. Acá vive todo el I/O de red (que
+     puede tardar segundos por llamada).
+  2. **Fase 2 — una tx corta:** solo escrituras (records, relaciones,
+     provenance, auditoría, review items) + avance del watermark.
+
+  Motivo medido: con los dictámenes dentro de la tx, un `SELECT 1`
+  externo esperaba **906 ms** con una tx abierta 1 s — el hub entero
+  quedaba congelado mientras el curador consultaba al LLM. Con la fase 1
+  afuera, el hub responde durante toda la corrida. Trade-off asumido: las
+  lecturas de la fase 1 quedan fuera de la tx, así que un agente puede
+  escribir entre medio; la fase 2 lo re-valida (`transitionTo` re-lee el
+  estado actual; un target de `update`/`merge` desaparecido degrada a un
+  insert simple). La atomicidad por lote no cambia: si la fase 1 falla,
+  la fase 2 no empieza y el watermark no avanza.
 - **Lock de corrida (P0-1):** el hub es un solo proceso (D2); `runCurator`
   serializa corridas con un mutex in-process. Scheduler, CLI (`amh
   curate`) y MCP (`run_curator`) pasan por el mismo camino, así que dos
@@ -201,8 +219,11 @@ de insertarse (misma ronda o la siguiente).
   cron inválido guardado por fuera de la UI desactiva el schedule y se
   loguea (nunca se corre con una expresión que no parsea).
 - **Timeout cooperativo (deuda H8 cerrada):** `config.curator.timeout_ms`
-  (default de todas las corridas; 0 = sin timeout) y `run_curator.
-  timeout_ms` / `amh curate --timeout-ms` (sobreescriben por corrida).
+  (default de todas las corridas; **default 30 min**, `0` = sin timeout)
+  y `run_curator.timeout_ms` / `amh curate --timeout-ms` (sobreescriben
+  por corrida). El default era `0` y dejaba la corrida sin techo ante un
+  provider lento; con el watermark commiteando por lote, un timeout es
+  siempre reanudable (no se pierde progreso).
   Al vencer, un `AbortController` aborta la corrida de VERDAD (no solo
   responde antes al cliente): el signal se chequea en las fronteras de
   etapa y dentro de las tx, y se propaga a los providers (que lo

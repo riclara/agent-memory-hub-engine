@@ -1,6 +1,6 @@
 {
   "name": "agent-memory-hub",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Hub de memoria a largo plazo para agentes (MCP + PGlite + interfaz MD)",
   "type": "module",
   "license": "MIT",
@@ -25,7 +25,9 @@
     "test:watch": "vitest",
     "lint": "eslint .",
     "calibrate": "tsx tools/calibrate.ts",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
+    "bench:scale": "tsx tools/bench-scale.mts",
+    "bench:lock": "tsx tools/bench-lock.mts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.1",

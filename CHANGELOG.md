@@ -1,5 +1,44 @@
 # Changelog
 
+## v0.2.1 (dic 2026) — escala del curador
+
+### Corregido
+
+- **El curador ya no congela el hub.** PGlite serializa todas las queries
+  con un único mutex (una conexión por proceso), y el pipeline metía 1–3
+  llamadas al `DecisionProvider` + embeddings **dentro** de la transacción
+  del lote: un `SELECT 1` externo esperaba 906 ms con una tx abierta 1 s.
+  El pipeline se partió en dos fases: fase 1 sin tx (destilado, lecturas,
+  dictámenes, embeddings) y fase 2 (tx corta, solo escrituras + watermark).
+  La atomicidad por lote se conserva; si la fase 1 falla, no se escribe
+  nada. Tests nuevos en `h6.test.ts` («escala»).
+- **`config.curator.timeout_ms` default 1800000 (30 min)** en vez de `0`
+  (sin techo). Un provider lento ya no deja corridas eternas; como el
+  watermark commitea por lote, el timeout es reanudable. `0` sigue
+  válido para desactivarlo explícitamente.
+- **Etapa `estados` 767× más barata:** `listPromotableRecords` era un
+  `count(DISTINCT …)` correlacionado por fila (1.265 s a 50k records);
+  ahora agrega `feedback` y hace JOIN por PK (1.65 ms, constante).
+- **Embeddings de tracks** fuera de la transacción (mismo motivo).
+
+### Nuevo
+
+- **Migración 007**: índices `raw_entries(created_at, id)` (93× en
+  `listRawAfter` a 50k filas) y `records(updated_at)` (49× en
+  `listRecordsForCurator`) + `ANALYZE`. Sin ellos el drenaje de un backlog
+  era O(B·N), o sea cuadrático.
+- **`tools/bench-scale.mts`** (`npm run bench:scale [filas]`) y
+  **`tools/bench-lock.mts`** (`npm run bench:lock`): regresión de escala
+  medible sin data dir real. Números y método en `docs/bench.md`.
+
+### Documentado (no es bug)
+
+- El provider de embeddings **trunca en silencio a ~512 tokens**
+  (coseno 1.0000 entre 1.8k y 17.8k tokens): lo que pase de ~2–3 KB no
+  influye en la búsqueda vectorial, aunque el texto del record se conserva.
+- `countRecordsSince` sigue siendo Seq Scan (el `OR` no usa índice):
+  ~16 ms a 50k, dos veces por corrida. Candidato a `EXISTS` más adelante.
+
 ## v0.2.0 (dic 2026)
 
 ### Nuevo (contrato aditivo)

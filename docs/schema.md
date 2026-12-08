@@ -42,7 +42,7 @@ Claves previstas (validadas al arrancar):
 | key | contenido |
 |---|---|
 | `embedding` | `{"model_id": "paraphrase-multilingual-MiniLM-L12-v2", "dim": 384}` |
-| `curator` | `{"url": "...", "model": "qwen-35b \| deepseek-flash-4.1", "api_key": "...", "timeout_ms": 0}` — LLM generativo (D12); `api_key` opcional (`Authorization: Bearer`); `timeout_ms` entero 0..86400000 (0 = sin timeout) |
+| `curator` | `{"url": "...", "model": "qwen-35b \| deepseek-flash-4.1", "api_key": "...", "timeout_ms": 1800000}` — LLM generativo (D12); `api_key` opcional (`Authorization: Bearer`); `timeout_ms` entero 0..86400000 (**default 1800000 = 30 min**; `0` = sin timeout) |
 | `decision` | `{"provider": "jev", "url": "...", "model": "jev-latest", "api_key": "...", "thresholds": {...}}` — decisiones tipadas (D12); `provider=jev\|typesafe` usa el contrato real de TypeSafe System One (`model` obligatorio para ese provider); `api_key` opcional |
 | `schedule` | `{"cron": "0 3 * * *", "enabled": true}` — se re-lee cada 30 s (H9: editable en `/ui/config`) |
 | `server` | `{"host": "127.0.0.1", "port": 8787, "token": "...", "maxSessions": 100, "allowed_hosts": [], "allowed_origins": [], "probe_allowed_hosts": []}` — transporte MCP HTTP (D2); las listas extra se leen al arrancar (proxy/hostname; también `AMH_ALLOWED_HOSTS`/`AMH_ALLOWED_ORIGINS`). `probe_allowed_hosts` (opcional, solo CLI — no editable desde la UI, D11; ej.: `amh config set server '{"probe_allowed_hosts":["10.0.0.5"]}'`, valida antes de persistir): hosts/IPs a las que el guard SSRF de `/ui/config` permite probar o listar modelos aunque sean privadas (10/8, 172.16/12, 192.168/16); los rangos de metadata (169.254/16, 100.100.100.200, fe80::/10, fd00:ec2::254) y los redirects nunca se permiten |
@@ -101,7 +101,13 @@ El watermark es **compuesto** `(created_at, id)` y se avanza **dentro de
 la misma transacción** que consolida el lote: si un provider cae, el lote
 revierte completo y el watermark no avanza → reintentar un job `curate`
 fallido no re-procesa lo ya consolidado (aceptación H6). La comparación
-es `(created_at, id) > ($1, $2)` en `listRawAfter`.
+es `(created_at, id) > ($1, $2)` en `listRawAfter`. Desde 007 hay índice
+`(created_at, id)`: sin él cada lote ordenaba la tabla entera.
+
+**Dos fases (007, escala):** el I/O de red (dictámenes + embeddings) se
+resuelve ANTES de abrir la tx del lote; la tx contiene solo escrituras.
+PGlite usa una única conexión protegida por un mutex, así que el I/O
+dentro de la tx congelaba el hub completo (ver `bench.md`).
 
 **Lock de corrida (P0-1):** el hub es un solo proceso (D2), así que la
 exclusión de corridas concurrentes es un mutex in-process en `runCurator`
@@ -111,6 +117,20 @@ procesan el mismo raw dos veces.
 También en 004: `CREATE INDEX rec_source_raw_idx ON record_sources
 (raw_id)` — acelera la consulta inversa provenance (raw → records) que
 usa el merge.
+
+### 007 — índices de paginación del curador
+
+```sql
+CREATE INDEX raw_created_id_idx ON raw_entries (created_at, id);
+CREATE INDEX rec_updated_idx     ON records (updated_at);
+ANALYZE raw_entries; ANALYZE records;
+```
+
+`listRawAfter` (curador) pagina por `(created_at, id)` y
+`listRecordsForCurator` (tracks/profile) pagina por `updated_at DESC`:
+sin estos índices ambas leían y ordenaban la tabla completa en cada
+corrida (31 ms y 39 ms por llamada a 50k filas; con índice 0.45 ms y
+0.93 ms). Mediciones y método en `bench.md`.
 
 ## 3c. `curator_decisions` — auditoría de dictámenes (migración 005, P2-8)
 

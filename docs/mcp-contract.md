@@ -465,13 +465,17 @@ D6). Bloqueante hasta terminar o con timeout configurable.
 // todos opcionales; tareas default: todas las pendientes.
 // batch_size: raws por lote del pipeline de destilación (default 20).
 // timeout_ms: 0..86400000 (CURATOR_MAX_TIMEOUT_MS); 0 = sin timeout.
-//   Si se omite, vale config.curator.timeout_ms (default 0 = sin timeout).
+//   Si se omite, vale config.curator.timeout_ms (default 30 min = 1800000).
 ```
 
 Notas:
 - `destilar` y `reconciliar` son una **unidad indivisible** (el lote se
-  destila y se reconcilia en la misma tx); pedir una u otra corre el
+  destila y se reconcilia en la misma corrida); pedir una u otra corre el
   pipeline de lotes. `estados`/`tracks`/`profile` son independientes.
+- **El hub sigue respondiendo durante la corrida:** los dictámenes y los
+  embeddings se resuelven ANTES de abrir la transacción del lote; la tx
+  solo aplica escrituras. Con `timeout_ms` podés acotar la corrida sin
+  bloquear `recall`/`capture` de los demás agentes.
 - Los providers se exigen según las tareas pedidas: `estados` sola no
   necesita LLM ni Jev (P1-9). Falta la URL de un provider necesario →
   `curator_unavailable`.
