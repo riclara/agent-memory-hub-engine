@@ -100,9 +100,9 @@ describe("H3: remember", () => {
     expect(dup.similitud).toBeGreaterThanOrEqual(0.92);
 
     // Recalibrado dic 2026: ya NO se exige solape de keywords (el doble
-    // filtro nunca disparaba con paráfrasis reales). Keywords distintas
-    // con alta similitud TAMPOCO se reportan como duplicado: igual se
-    // reportan, porque el dedupe es similitud pura (aviso advisory).
+    // filtro nunca disparaba con paráfrasis reales). El dedupe es
+    // similitud pura: keywords distintas con alta similitud TAMBIÉN se
+    // reportan como posibles duplicados (aviso advisory).
     const tercero = await service.remember({
       texto: "El proyecto agent-memory-hub usa PGlite con pgvector como persistencia",
       tipo: "decision",

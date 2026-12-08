@@ -12,7 +12,7 @@
  * ningún umbral del sistema — solo mide.
  *
  * Uso: npm run calibrate -- --samples docs/calibration-samples.jsonl
- *        [--model <id>] [--cache <dir>]
+ *        [--model <id>] [--dim <n>] [--cache <dir>] [--help]
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -36,29 +36,81 @@ const DEFAULT_CACHE = path.join(
 );
 const THRESHOLDS = [0.4, 0.45, 0.5, 0.55];
 const MIN_RECALL_FOR_SUGGESTION = 0.9;
+// F3: con muestras chicas el "mejor umbral" es in-sample y poco
+// confiable; debajo de este n se marca EXPLORATORIO.
+const MIN_SAMPLES_FOR_ACTIONABLE = 100;
+
+const USAGE = `Uso: npm run calibrate -- --samples <archivo.jsonl> [opciones]
+
+Opciones:
+  --samples <file>  JSONL con pares {a, b, label:"same"|"diff"} (campo
+                    opcional "tag" para desglose). Obligatorio.
+  --model <id>      Modelo de embeddings (default ${DEFAULT_MODEL}).
+  --dim <n>         Dimensión del modelo (default ${DEFAULT_DIM}).
+  --cache <dir>     Data dir con el cache del modelo
+                    (default ~/.local/share/agent-memory-hub).
+  -h, --help        Esta ayuda.
+
+No abre la DB ni cambia umbrales: solo mide.`;
 
 function parseArgs(argv: string[]): {
-  samples: string;
+  samples: string | null;
   model: string;
+  dim: number;
   cache: string;
+  help: boolean;
 } {
   let samples: string | null = null;
   let model = DEFAULT_MODEL;
+  let dim = DEFAULT_DIM;
   let cache = DEFAULT_CACHE;
+  let help = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--samples") samples = argv[++i] ?? null;
     else if (arg === "--model") model = argv[++i] ?? model;
+    else if (arg === "--dim") dim = Number(argv[++i]);
     else if (arg === "--cache") cache = argv[++i] ?? cache;
-    else throw new Error(`Argumento desconocido: ${arg}`);
+    else if (arg === "-h" || arg === "--help") help = true;
+    else throw new Error(`Argumento desconocido: ${arg} (usá --help)`);
   }
-  if (!samples) {
+  if (!help && !samples) {
     throw new Error(
       "Falta --samples <archivo.jsonl>. Ej.: " +
-        "npm run calibrate -- --samples docs/calibration-samples.jsonl",
+        "npm run calibrate -- --samples docs/calibration-samples.jsonl " +
+        "(--help para más)",
     );
   }
-  return { samples, model, cache };
+  if (!Number.isInteger(dim) || dim <= 0) {
+    throw new Error(`--dim inválido: ${argv.join(" ")}`);
+  }
+  return { samples, model, dim, cache, help };
+}
+
+/**
+ * F7: aviso si el modelo no está cacheado (la primera corrida descarga
+ * ~125 MB y requiere red). No bloqueante: transformers.js intenta bajar.
+ */
+function warnIfModelNotCached(cacheDir: string, modelId: string): void {
+  const modelsDir = path.join(cacheDir, "models");
+  try {
+    const found = fs.readdirSync(modelsDir, { recursive: true }).some((e) => {
+      const name = String(e);
+      return name.includes(modelId) || name.toLowerCase().includes("minilm");
+    });
+    if (!found) {
+      console.warn(
+        `Aviso: el modelo "${modelId}" no parece estar cacheado en ` +
+          `${modelsDir}. La primera corrida lo descarga (requiere red).`,
+      );
+    }
+  } catch {
+    // Sin directorio de models: misma situación (descarga en la primera).
+    console.warn(
+      `Aviso: sin cache de modelos en ${modelsDir}; la primera corrida ` +
+        "descargará el modelo (requiere red).",
+    );
+  }
 }
 
 function loadSamples(file: string): Sample[] {
@@ -156,11 +208,18 @@ function prf(c: Confusion): { precision: number; recall: number; f1: number } {
 }
 
 async function main(): Promise<void> {
-  const { samples: file, model, cache } = parseArgs(process.argv.slice(2));
+  const { samples: file, model, dim, cache, help } = parseArgs(
+    process.argv.slice(2),
+  );
+  if (help || !file) {
+    console.log(USAGE);
+    return;
+  }
   const samples = loadSamples(file);
 
+  warnIfModelNotCached(cache, model);
   const provider = createEmbeddingProvider(
-    { model_id: model, dim: DEFAULT_DIM },
+    { model_id: model, dim },
     cache,
   );
   const texts = samples.flatMap((s) => [s.a, s.b]);
@@ -175,7 +234,7 @@ async function main(): Promise<void> {
   });
   const labels = samples.map((s) => s.label);
 
-  console.log(`Modelo: ${model}  (dim ${DEFAULT_DIM}, cache ${cache})`);
+  console.log(`Modelo: ${model}  (dim ${dim}, cache ${cache})`);
   console.log(`Archivo: ${file}  (${samples.length} pares)\n`);
 
   // --- Distribución por clase ---
@@ -208,19 +267,35 @@ async function main(): Promise<void> {
   const candidates = [...new Set(sims.map((s) => Math.round(s * 1000) / 1000))].sort(
     (a, b) => a - b,
   );
-  let best: { t: number; f1: number; recall: number } | null = null;
+  let best: { t: number; f1: number; recall: number; precision: number } | null =
+    null;
   for (const t of candidates) {
-    const { recall, f1 } = prf(confusionFor(sims, labels, t));
+    const { precision, recall, f1 } = prf(confusionFor(sims, labels, t));
     if (recall >= MIN_RECALL_FOR_SUGGESTION) {
-      if (!best || f1 > best.f1) best = { t, f1, recall };
+      if (!best || f1 > best.f1) best = { t, f1, recall, precision };
     }
   }
   console.log("== Umbral sugerido ==");
   if (best) {
+    const exploratorio =
+      samples.length < MIN_SAMPLES_FOR_ACTIONABLE ||
+      best.precision < 0.8 ||
+      best.t === Math.min(...sims.filter((_, i) => labels[i] === "same"));
     console.log(
-      `${fmt(best.t)}  (F1=${fmt(best.f1)} con recall=${fmt(best.recall)} ≥ ` +
-        `${MIN_RECALL_FOR_SUGGESTION})`,
+      `${fmt(best.t)}  (F1=${fmt(best.f1)}  recall=${fmt(best.recall)} ≥ ` +
+        `${MIN_RECALL_FOR_SUGGESTION}  precision=${fmt(best.precision)})`,
     );
+    if (exploratorio) {
+      console.warn(
+        `  ⚠ EXPLORATORIO (n=${samples.length}` +
+          (samples.length < MIN_SAMPLES_FOR_ACTIONABLE
+            ? ` < ${MIN_SAMPLES_FOR_ACTIONABLE}`
+            : "") +
+          `): maximiza F1 in-sample y suele caer en el mínimo de la clase` +
+          " 'same' (precision baja). NO usar directo en producción; " +
+          "recalibrar con una muestra más grande (≥ 100 pares).",
+      );
+    }
   } else {
     console.log(
       `ningún umbral alcanza recall ≥ ${MIN_RECALL_FOR_SUGGESTION} en esta muestra`,
