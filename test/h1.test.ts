@@ -90,6 +90,8 @@ describe("H1: store + migraciones", () => {
       "rec_source_raw_idx", // 004: provenance inversa (raw → records)
       "curator_decisions_job_idx", // 005: auditoría por job (P2-8)
       "curator_decisions_kind_idx", // 005: auditoría por kind (P2-8)
+      "rec_tsv_fold_idx", // 006: FTS sin acentos (P2-10); tsv viejo queda
+      "raw_tsv_fold_idx", // 006: FTS sin acentos (P2-10)
     ]) {
       expect(idx, `índice ${expected}`).toContain(expected);
     }
