@@ -159,6 +159,13 @@ export interface HitRelation {
   estado: RecordState;
 }
 
+/**
+ * 5d (C5): de qué rama salió el hit en la fusión RRF.
+ * `vec` = solo similitud vectorial; `fts` = solo match de texto;
+ * `ambas` = las dos ramas.
+ */
+export type SearchOrigin = "vec" | "fts" | "ambas";
+
 /** Hit de `search` (capa records o raw). */
 export interface SearchHit {
   id: string;
@@ -166,6 +173,8 @@ export interface SearchHit {
   tipo: RecordType | null;
   estado: RecordState | null;
   score: number;
+  /** De dónde salió el hit en la fusión RRF (5d, aditivo). */
+  origen: SearchOrigin;
   texto: string;
   keywords: string[];
   provenance: string[];

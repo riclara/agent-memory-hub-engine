@@ -34,6 +34,7 @@ import {
   type TrackDetail,
   type TrackSummary,
 } from "./types.js";
+import { DEFAULT_SEARCH } from "../config.js";
 import { isUuid } from "./uuid.js";
 
 /**
@@ -348,6 +349,29 @@ export class MemoryService {
       if (buildFtsTsquery(input.query) === "") {
         return { hits: [] };
       }
+      // 5d (C3/C5): config de búsqueda leída una vez por request
+      // (DBs viejas sin la clave caen al default; ensureDefaults la
+      // siembra al arrancar). Se re-valida acá a la defensiva: un
+      // valor corrupto en la DB no debe romper el search.
+      const searchCfg = await this.repo.getConfigValue<{
+        min_similarity?: unknown;
+        max_vector_only?: unknown;
+      }>("search");
+      const minSimilarity =
+        searchCfg &&
+        typeof searchCfg.min_similarity === "number" &&
+        Number.isFinite(searchCfg.min_similarity) &&
+        searchCfg.min_similarity > 0 &&
+        searchCfg.min_similarity <= 1
+          ? searchCfg.min_similarity
+          : DEFAULT_SEARCH.min_similarity;
+      const maxVectorOnly =
+        searchCfg &&
+        typeof searchCfg.max_vector_only === "number" &&
+        Number.isInteger(searchCfg.max_vector_only) &&
+        searchCfg.max_vector_only >= 0
+          ? searchCfg.max_vector_only
+          : undefined;
       const [vec] = await this.provider.embed([input.query]);
       const params = {
         query: input.query,
@@ -356,6 +380,8 @@ export class MemoryService {
         // Default: todos menos debunked (el repo lo aplica si no hay filtro).
         estados: estados.length > 0 ? (estados as RecordState[]) : undefined,
         limite,
+        minSimilarity,
+        maxVectorOnly,
       };
 
       const hits: SearchHit[] = [];
@@ -372,6 +398,7 @@ export class MemoryService {
             tipo: r.type,
             estado: r.state,
             score: r.score,
+            origen: r.origen,
             texto: r.text,
             keywords: r.keywords,
             provenance: provenance.get(r.id) ?? [],
@@ -393,6 +420,7 @@ export class MemoryService {
             tipo: null,
             estado: null,
             score: r.score,
+            origen: r.origen,
             texto: r.text,
             keywords: [],
             provenance: [],
@@ -416,6 +444,7 @@ export class MemoryService {
               tipo: null,
               estado: null,
               score: r.score,
+              origen: r.origen,
               texto: r.text,
               keywords: [],
               provenance: [],

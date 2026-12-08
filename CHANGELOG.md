@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.2.0 (dic 2026)
+
+### Nuevo (contrato aditivo)
+
+- **5d — `search` devuelve `origen` por hit** (C5): cada hit trae
+  `origen: "vec" | "fts" | "ambas"` según la rama de la que salió en
+  la fusión RRF (`vec` = solo similitud vectorial; `fts` = solo match
+  de texto; `ambas` = las dos). Aditivo: `score` sigue siendo RRF
+  relativo y no cambia la forma del resto del hit. Aplica a las capas
+  `records`, `raw` y `all`.
+
+- **`config.search.min_similarity`** (C3): el piso de relevancia de la
+  rama vectorial de `search` (antes la constante hardcodeada
+  `SEARCH_MIN_SIMILARITY = 0.3`) pasa a config, validada
+  (`0 < x ≤ 1`). Se cambia sin recompilar con
+  `amh config set search '{"min_similarity":0.28}'`; el servicio lo
+  re-lee por request. Default `0.3` → **mismo comportamiento con la
+  config default** (mismos ids/scores, verificado con tests de
+  scores RRF exactos).
+
+- **`config.search.max_vector_only`** (opcional, C5): limita cuántos
+  hits **solo-vector** entran al resultado (entero ≥ 0; 0 = ninguno;
+  ausente = sin límite, comportamiento histórico). Tras ordenar por
+  score se conservan los N mejores solo-vector y todos los
+  `fts`/`ambas`. Aplica a records y raw.
+
+- `ensureDefaults` siembra la clave `search` al arrancar: las DBs
+  existentes la reciben sin migración (001–006 intactas). La UI de
+  configuración no expone `search` (solo CLI/DB, como `server`).
+
 ## v0.1.2 (dic 2026)
 
 ### Nuevo

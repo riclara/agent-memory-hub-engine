@@ -172,6 +172,8 @@ describe("H4: search híbrido", () => {
     );
     const res = await service.search({ query: "litellm modelos" });
     expect(res.hits.map((h) => h.id)).toContain(id);
+    // 5d (C5): el hit viene SOLO de la rama FTS (el vec está bajo el piso).
+    expect(res.hits.find((h) => h.id === id)!.origen).toBe("fts");
   });
 
   it("DB vacía: search no explota", async () => {
@@ -440,5 +442,229 @@ describe("H4 fix QA dic2026: P2-9 stopword-only y P2-7 desempate", () => {
     for (const o of orders) expect(o).toEqual(orders[0]);
     // Desempate documentado: updated_at DESC (B es más nuevo que A).
     expect(orders[0]).toEqual([idB, idA]);
+  });
+});
+
+// =====================================================================
+// 5d (C3/C5): `config.search` (piso configurable + max_vector_only) y
+// `origen` por hit. Vectores con coseno EXACTO respecto de la query
+// (Gram-Schmidt sobre el fake provider) → mecánica determinista.
+// =====================================================================
+
+/** Vector unitario con coseno `cos` respecto de `base` (otro no paralelo). */
+function vecWithCosine(
+  base: Float32Array,
+  other: Float32Array,
+  cos: number,
+): Float32Array {
+  let dot = 0;
+  for (let i = 0; i < base.length; i++) dot += base[i] * other[i];
+  const orth = new Float32Array(base.length);
+  let norm = 0;
+  for (let i = 0; i < base.length; i++) {
+    orth[i] = other[i] - dot * base[i];
+    norm += orth[i] * orth[i];
+  }
+  norm = Math.sqrt(norm) || 1;
+  const s = Math.sqrt(Math.max(0, 1 - cos * cos));
+  const v = new Float32Array(base.length);
+  for (let i = 0; i < v.length; i++) {
+    v[i] = cos * base[i] + (s / norm) * orth[i];
+  }
+  let n2 = 0;
+  for (let i = 0; i < v.length; i++) n2 += v[i] * v[i];
+  n2 = Math.sqrt(n2) || 1;
+  for (let i = 0; i < v.length; i++) v[i] /= n2;
+  return v;
+}
+
+describe("H4 5d: config.search + origen", () => {
+  const QUERY = "zorse qat";
+
+  /** Query + 3 "otros" no paralelos para Gram-Schmidt. */
+  async function setup(): Promise<{
+    qVec: Float32Array;
+    others: Float32Array[];
+  }> {
+    const [qVec] = await provider.embed([QUERY]);
+    const others: Float32Array[] = [];
+    for (const t of ["alpha", "bravo charlie delta", "epsilon zeta theta kappa"]) {
+      const [v] = await provider.embed([t]);
+      others.push(v);
+    }
+    return { qVec, others };
+  }
+
+  async function insertRecordVec(
+    text: string,
+    embedding: Float32Array,
+  ): Promise<string> {
+    const id = crypto.randomUUID();
+    await store.pg.query(
+      `INSERT INTO records (id, type, state, text, keywords, embedding, created_by)
+       VALUES ($1, 'fact', 'learning', $2, '{}', $3::vector, 'test')`,
+      [id, text, vecToSql(embedding)],
+    );
+    await store.pg.query(
+      `INSERT INTO index_meta (id, model_id, dim) VALUES (1, 'fake-model', 384)
+       ON CONFLICT (id) DO NOTHING`,
+    );
+    return id;
+  }
+
+  async function insertRawVec(
+    text: string,
+    embedding: Float32Array,
+  ): Promise<string> {
+    const id = crypto.randomUUID();
+    await store.pg.query(
+      `INSERT INTO raw_entries (id, text, embedding, source)
+       VALUES ($1, $2, $3::vector, 'test')`,
+      [id, text, vecToSql(embedding)],
+    );
+    await store.pg.query(
+      `INSERT INTO index_meta (id, model_id, dim) VALUES (1, 'fake-model', 384)
+       ON CONFLICT (id) DO NOTHING`,
+    );
+    return id;
+  }
+
+  it("default intacto (piso 0.3, sin max_vector_only): mismos ids/scores + origen", async () => {
+    const { qVec, others } = await setup();
+    // A: match FTS (texto contiene la query) + vec sim 1.0 → r=1 en las
+    // dos ramas → score RRF 2/61, origen "ambas".
+    const idA = await insertRecordVec("alpha bravo zorse qat", qVec);
+    // B: vec-only sim 0.35 (≥ 0.3 entra) sin match textual → "vec", 1/62.
+    const idB = await insertRecordVec(
+      "delta epsilon",
+      vecWithCosine(qVec, others[0], 0.35),
+    );
+    // C: vec-only sim 0.29 (< 0.3): el piso default lo descarta.
+    await insertRecordVec("gamma zeta", vecWithCosine(qVec, others[1], 0.29));
+
+    const res = await service.search({ query: QUERY, limite: 10 });
+    expect(res.hits.map((h) => h.id)).toEqual([idA, idB]);
+    expect(res.hits[0].origen).toBe("ambas");
+    expect(res.hits[1].origen).toBe("vec");
+    // Scores RRF exactos (k=60): el default se comporta igual que el
+    // piso hardcodeado anterior.
+    expect(res.hits[0].score).toBeCloseTo(2 / 61, 10);
+    expect(res.hits[1].score).toBeCloseTo(1 / 62, 10);
+  });
+
+  it("min_similarity configurable: 0.5 esconde al vec ~0.45; 0.1 lo trae de vuelta", async () => {
+    const { qVec, others } = await setup();
+    const idA = await insertRecordVec("alpha bravo zorse qat", qVec);
+    const idD = await insertRecordVec(
+      "delta epsilon",
+      vecWithCosine(qVec, others[0], 0.45),
+    );
+    const idF = await insertRecordVec(
+      "gamma zeta",
+      vecWithCosine(qVec, others[1], 0.25),
+    );
+
+    await setConfig(store.pg, "search", { min_similarity: 0.5 });
+    const alto = await service.search({ query: QUERY, limite: 10 });
+    // D (0.45 < 0.5) y F (0.25 < 0.5) fuera; A queda (vec 1.0 + FTS).
+    expect(alto.hits.map((h) => h.id)).toEqual([idA]);
+
+    await setConfig(store.pg, "search", { min_similarity: 0.1 });
+    const bajo = await service.search({ query: QUERY, limite: 10 });
+    expect(bajo.hits.map((h) => h.id)).toEqual([idA, idD, idF]);
+    expect(bajo.hits.find((h) => h.id === idF)!.origen).toBe("vec");
+    expect(bajo.hits.find((h) => h.id === idA)!.origen).toBe("ambas");
+  });
+
+  it("max_vector_only: limita los hits solo-vector de records", async () => {
+    const { qVec, others } = await setup();
+    const idA = await insertRecordVec("alpha bravo zorse qat", qVec); // ambas
+    const v1 = await insertRecordVec(
+      "delta uno",
+      vecWithCosine(qVec, others[0], 0.9),
+    );
+    const v2 = await insertRecordVec(
+      "epsilon dos",
+      vecWithCosine(qVec, others[1], 0.8),
+    );
+    const v3 = await insertRecordVec(
+      "zeta tres",
+      vecWithCosine(qVec, others[2], 0.7),
+    );
+
+    // Sin la clave: los 3 vec-only entran (comportamiento histórico).
+    await setConfig(store.pg, "search", { min_similarity: 0.3 });
+    const sinLimite = await service.search({ query: QUERY, limite: 10 });
+    expect(sinLimite.hits.map((h) => h.id)).toEqual([idA, v1, v2, v3]);
+    expect(sinLimite.hits.slice(1).map((h) => h.origen)).toEqual([
+      "vec",
+      "vec",
+      "vec",
+    ]);
+
+    // max_vector_only: 1 → el mejor vec-only + todos los no-vec-only.
+    await setConfig(store.pg, "search", {
+      min_similarity: 0.3,
+      max_vector_only: 1,
+    });
+    const uno = await service.search({ query: QUERY, limite: 10 });
+    expect(uno.hits.map((h) => h.id)).toEqual([idA, v1]);
+
+    // max_vector_only: 0 → ninguno vec-only.
+    await setConfig(store.pg, "search", {
+      min_similarity: 0.3,
+      max_vector_only: 0,
+    });
+    const cero = await service.search({ query: QUERY, limite: 10 });
+    expect(cero.hits.map((h) => h.id)).toEqual([idA]);
+  });
+
+  it("capa raw: origen correcto y max_vector_only aplica", async () => {
+    const { qVec, others } = await setup();
+    // capture con texto == query: vec sim 1.0 + match FTS → "ambas".
+    const cap = await service.capture({ texto: QUERY });
+    const idV1 = await insertRawVec(
+      "delta epsilon",
+      vecWithCosine(qVec, others[0], 0.9),
+    );
+    const idV2 = await insertRawVec(
+      "gamma zeta",
+      vecWithCosine(qVec, others[1], 0.8),
+    );
+
+    await setConfig(store.pg, "search", { min_similarity: 0.3 });
+    const sinLimite = await service.search({
+      query: QUERY,
+      capa: "raw",
+      limite: 10,
+    });
+    expect(sinLimite.hits.map((h) => h.id)).toEqual([cap.id, idV1, idV2]);
+    expect(sinLimite.hits[0].origen).toBe("ambas");
+    expect(sinLimite.hits.slice(1).map((h) => h.origen)).toEqual([
+      "vec",
+      "vec",
+    ]);
+
+    await setConfig(store.pg, "search", {
+      min_similarity: 0.3,
+      max_vector_only: 1,
+    });
+    const uno = await service.search({
+      query: QUERY,
+      capa: "raw",
+      limite: 10,
+    });
+    expect(uno.hits.map((h) => h.id)).toEqual([cap.id, idV1]);
+
+    await setConfig(store.pg, "search", {
+      min_similarity: 0.3,
+      max_vector_only: 0,
+    });
+    const cero = await service.search({
+      query: QUERY,
+      capa: "raw",
+      limite: 10,
+    });
+    expect(cero.hits.map((h) => h.id)).toEqual([cap.id]);
   });
 });

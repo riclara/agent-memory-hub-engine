@@ -50,6 +50,15 @@ async function readServer(dataDir: string): Promise<unknown> {
   }
 }
 
+async function readSearch(dataDir: string): Promise<unknown> {
+  const store = await openStore(dataDir);
+  try {
+    return await getConfig(store.pg, "search");
+  } finally {
+    await store.close();
+  }
+}
+
 describe("CLI: amh config set (D2)", () => {
   it("set válido persiste y hace merge con la config existente", async () => {
     const dataDir = await mkdtemp(path.join(os.tmpdir(), "amh-cli-cfg-"));
@@ -167,6 +176,50 @@ describe("CLI: amh config set (D2)", () => {
       );
       expect(badJson.code).toBe(1);
       expect(badJson.out).toMatch(/json|inválid/i);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  // 5d (C3): `amh config set search '{...}'` — el piso del search se
+  // cambia sin recompilar; la sección se valida ANTES de persistir.
+  it("set search válido persiste y mergea (5d)", async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), "amh-cli-cfg-"));
+    try {
+      const r = await runConfig(
+        ["set", "search", '{"min_similarity":0.28}'],
+        dataDir,
+      );
+      expect(r.code).toBe(0);
+      expect(await readSearch(dataDir)).toEqual({ min_similarity: 0.28 });
+
+      // Merge parcial: conserva min_similarity y agrega max_vector_only.
+      const r2 = await runConfig(
+        ["set", "search", '{"max_vector_only":2}'],
+        dataDir,
+      );
+      expect(r2.code).toBe(0);
+      expect(await readSearch(dataDir)).toEqual({
+        min_similarity: 0.28,
+        max_vector_only: 2,
+      });
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("set search inválido → exit 1 y NO persiste (5d)", async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), "amh-cli-cfg-"));
+    try {
+      const r = await runConfig(
+        ["set", "search", '{"min_similarity":1.5}'],
+        dataDir,
+      );
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("min_similarity");
+      // Sigue el default sembrado por ensureDefaults.
+      expect(await readSearch(dataDir)).toEqual({ min_similarity: 0.3 });
+      expect(existsSync(path.join(dataDir, "hub.lock"))).toBe(false);
     } finally {
       await rm(dataDir, { recursive: true, force: true });
     }

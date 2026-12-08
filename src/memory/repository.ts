@@ -17,11 +17,13 @@ import {
   type ReviewKind,
   type ReviewPayload,
   type ReviewStatus,
+  type SearchOrigin,
   type StateChangeItem,
   type TrackDetail,
   type TrackSummary,
   type ProfileView,
 } from "./types.js";
+import { DEFAULT_SEARCH } from "../config.js";
 
 /**
  * Puerto de acceso a datos (P2). El servicio de memoria depende de esta
@@ -187,6 +189,17 @@ export interface SearchParams {
   /** Filtro por estado; default: todos menos debunked. */
   estados?: RecordState[];
   limite: number;
+  /**
+   * 5d (C3): piso de similitud de la rama vectorial (0 < x ≤ 1).
+   * Default: `DEFAULT_SEARCH.min_similarity` (0.3) si se omite.
+   */
+  minSimilarity?: number;
+  /**
+   * 5d (C5): límite de hits SOLO-vector que entran al resultado
+   * (entero ≥ 0; 0 descarta todos). `undefined` = sin límite
+   * (comportamiento histórico).
+   */
+  maxVectorOnly?: number;
 }
 
 /**
@@ -210,13 +223,17 @@ export interface SearchHitRow {
   keywords: string[];
   type: RecordType | null;
   state: RecordState | null;
+  /** 5d (C5): rama de la que salió el hit en la fusión RRF. */
+  origen: SearchOrigin;
 }
 
 const RRF_K = 60;
 const RRF_CANDIDATES = 50;
 
 /**
- * Piso de relevancia de la rama vectorial (dogfood dic 2026): sin él,
+ * Fallback del piso de relevancia de la rama vectorial si el repo se
+ * usa directo sin `params.minSimilarity` (tests; el servicio siempre
+ * lo pasa desde `config.search`). Dogfood dic 2026: sin piso,
  * cualquier consulta devuelve "algo" con score normal (medido:
  * "quantum chromodynamics" top-1 = 0.13, igual que las buenas). Con el
  * modelo real (MiniLM multilingual) las consultas relevantes rankean
@@ -224,8 +241,9 @@ const RRF_CANDIDATES = 50;
  * en el hueco. SOLO afecta a la rama vec: un match exacto de keywords
  * (p. ej. "405") entra igual aunque su similitud vectorial sea baja.
  * Si se cambia el modelo de embeddings, recalibrar (mismo método).
+ * Fuente única de verdad del default: `DEFAULT_SEARCH` (config.ts).
  */
-const SEARCH_MIN_SIMILARITY = 0.3;
+const DEFAULT_SEARCH_MIN_SIMILARITY = DEFAULT_SEARCH.min_similarity;
 
 /**
  * Stopwords mínimas (ES + frases de pregunta) para la rama FTS con OR:
@@ -459,6 +477,23 @@ export class PgMemoryRepository implements MemoryRepository {
         throw new Error(`tipo inválido en SearchParams: ${String(t)}`);
       }
     }
+    // 5d (C3/C5): piso y límite solo-vector. Mismo defensa en
+    // profundidad que los enums: el puerto no confía en el servicio.
+    const minSim = params.minSimilarity ?? DEFAULT_SEARCH_MIN_SIMILARITY;
+    if (!Number.isFinite(minSim) || !(minSim > 0 && minSim <= 1)) {
+      throw new Error(
+        `minSimilarity inválido en SearchParams: ${String(minSim)}`,
+      );
+    }
+    const maxVecOnly = params.maxVectorOnly;
+    if (
+      maxVecOnly !== undefined &&
+      (!Number.isInteger(maxVecOnly) || maxVecOnly < 0)
+    ) {
+      throw new Error(
+        `maxVectorOnly inválido en SearchParams: ${String(maxVecOnly)}`,
+      );
+    }
     // Filtros dinámicos: estado (default excluye debunked) y tipo.
     // Los valores vienen validados contra los enums fijos del dominio
     // (RECORD_STATES/RECORD_TYPES), así que inlinearlos es seguro; el
@@ -475,6 +510,13 @@ export class PgMemoryRepository implements MemoryRepository {
       conds.push(`type IN (${list})`);
     }
     const where = conds.join(" AND ");
+    // 5d (C5): con maxVectorOnly definido se descartan los hits
+    // solo-vector más allá del rank `maxVecOnly` (0 = ninguno).
+    // Sin la clave, no se agrega condición (comportamiento histórico).
+    const vecOnlyCond =
+      maxVecOnly === undefined
+        ? "true"
+        : `(NOT (en_vec AND NOT en_kw) OR rn_vec_only <= ${maxVecOnly})`;
     const res = await this.exec.query<{
       id: string;
       score: string;
@@ -482,33 +524,59 @@ export class PgMemoryRepository implements MemoryRepository {
       keywords: string[];
       type: RecordType;
       state: RecordState;
+      en_vec: boolean;
+      en_kw: boolean;
     }>(
       `WITH vec AS (
-         SELECT id, row_number() OVER (ORDER BY embedding <=> $1::vector) AS r
+         SELECT id, row_number() OVER (ORDER BY embedding <=> $1::vector) AS r,
+                true AS en_vec
          FROM records
          WHERE ${where}
-           AND embedding <=> $1::vector <= ${1 - SEARCH_MIN_SIMILARITY}
+           AND embedding <=> $1::vector <= $4
          LIMIT ${RRF_CANDIDATES}
        ),
        kw AS (
          SELECT id, row_number() OVER (
                   ORDER BY ts_rank(tsv_fold, amh_unaccent($2)::tsquery) DESC
-                ) AS r
+                ) AS r,
+                true AS en_kw
          FROM records
          WHERE tsv_fold @@ amh_unaccent($2)::tsquery AND ${where}
          LIMIT ${RRF_CANDIDATES}
        ),
+       u AS (
+         SELECT id, r, en_vec, false AS en_kw FROM vec
+         UNION ALL
+         SELECT id, r, false AS en_vec, true AS en_kw FROM kw
+       ),
        fused AS (
-         SELECT id, SUM(1.0 / (${RRF_K} + r)) AS score
-         FROM (SELECT id, r FROM vec UNION ALL SELECT id, r FROM kw) u
-         GROUP BY id
+         SELECT id, SUM(1.0 / (${RRF_K} + r)) AS score,
+                bool_or(en_vec) AS en_vec, bool_or(en_kw) AS en_kw
+         FROM u GROUP BY id
+       ),
+       rank AS (
+         SELECT f.id, f.score, f.en_vec, f.en_kw,
+                rec.text, rec.keywords, rec.type, rec.state, rec.updated_at,
+                -- 5d (C5): rank dentro de los solo-vector (para
+                -- max_vector_only); tie-break por id = determinista.
+                row_number() OVER (
+                  PARTITION BY (f.en_vec AND NOT f.en_kw)
+                  ORDER BY f.score DESC, f.id
+                ) AS rn_vec_only
+         FROM fused f JOIN records rec ON rec.id = f.id
        )
-       SELECT f.id, f.score, rec.text, rec.keywords, rec.type, rec.state
-       FROM fused f JOIN records rec ON rec.id = f.id
+       SELECT id, score, text, keywords, type, state, en_vec, en_kw
+       FROM rank
+       WHERE ${vecOnlyCond}
        -- P2-7: desempate determinista en empates RRF (mismo score).
-       ORDER BY f.score DESC, rec.updated_at DESC, rec.id
+       ORDER BY score DESC, updated_at DESC, id
        LIMIT $3`,
-      [vecToSql(params.embedding), buildFtsTsquery(params.query), params.limite],
+      [
+        vecToSql(params.embedding),
+        buildFtsTsquery(params.query),
+        params.limite,
+        1 - minSim,
+      ],
     );
     return res.rows.map((r) => ({
       id: r.id,
@@ -517,40 +585,85 @@ export class PgMemoryRepository implements MemoryRepository {
       keywords: r.keywords,
       type: r.type,
       state: r.state,
+      // 5d (C5): origen en JS a partir de las banderas de fusión.
+      origen: r.en_vec && r.en_kw ? "ambas" : r.en_vec ? "vec" : "fts",
     }));
   }
 
   async searchRaw(params: SearchParams): Promise<SearchHitRow[]> {
+    // 5d (C3/C5): mismos parámetros/piso que searchRecords.
+    const minSim = params.minSimilarity ?? DEFAULT_SEARCH_MIN_SIMILARITY;
+    if (!Number.isFinite(minSim) || !(minSim > 0 && minSim <= 1)) {
+      throw new Error(
+        `minSimilarity inválido en SearchParams: ${String(minSim)}`,
+      );
+    }
+    const maxVecOnly = params.maxVectorOnly;
+    if (
+      maxVecOnly !== undefined &&
+      (!Number.isInteger(maxVecOnly) || maxVecOnly < 0)
+    ) {
+      throw new Error(
+        `maxVectorOnly inválido en SearchParams: ${String(maxVecOnly)}`,
+      );
+    }
+    const vecOnlyCond =
+      maxVecOnly === undefined
+        ? "true"
+        : `(NOT (en_vec AND NOT en_kw) OR rn_vec_only <= ${maxVecOnly})`;
     const res = await this.exec.query<{
       id: string;
       score: string;
       text: string;
+      en_vec: boolean;
+      en_kw: boolean;
     }>(
       `WITH vec AS (
-         SELECT id, row_number() OVER (ORDER BY embedding <=> $1::vector) AS r
+         SELECT id, row_number() OVER (ORDER BY embedding <=> $1::vector) AS r,
+                true AS en_vec
          FROM raw_entries
-         WHERE embedding <=> $1::vector <= ${1 - SEARCH_MIN_SIMILARITY}
+         WHERE embedding <=> $1::vector <= $4
          LIMIT ${RRF_CANDIDATES}
        ),
        kw AS (
          SELECT id, row_number() OVER (
                   ORDER BY ts_rank(tsv_fold, amh_unaccent($2)::tsquery) DESC
-                ) AS r
+                ) AS r,
+                true AS en_kw
          FROM raw_entries
          WHERE tsv_fold @@ amh_unaccent($2)::tsquery
          LIMIT ${RRF_CANDIDATES}
        ),
+       u AS (
+         SELECT id, r, en_vec, false AS en_kw FROM vec
+         UNION ALL
+         SELECT id, r, false AS en_vec, true AS en_kw FROM kw
+       ),
        fused AS (
-         SELECT id, SUM(1.0 / (${RRF_K} + r)) AS score
-         FROM (SELECT id, r FROM vec UNION ALL SELECT id, r FROM kw) u
-         GROUP BY id
+         SELECT id, SUM(1.0 / (${RRF_K} + r)) AS score,
+                bool_or(en_vec) AS en_vec, bool_or(en_kw) AS en_kw
+         FROM u GROUP BY id
+       ),
+       rank AS (
+         SELECT f.id, f.score, f.en_vec, f.en_kw, raw.text, raw.created_at,
+                row_number() OVER (
+                  PARTITION BY (f.en_vec AND NOT f.en_kw)
+                  ORDER BY f.score DESC, f.id
+                ) AS rn_vec_only
+         FROM fused f JOIN raw_entries raw ON raw.id = f.id
        )
-       SELECT f.id, f.score, raw.text
-       FROM fused f JOIN raw_entries raw ON raw.id = f.id
+       SELECT id, score, text, en_vec, en_kw
+       FROM rank
+       WHERE ${vecOnlyCond}
        -- P2-7: desempate determinista en empates RRF (mismo score).
-       ORDER BY f.score DESC, raw.created_at DESC, raw.id
+       ORDER BY score DESC, created_at DESC, id
        LIMIT $3`,
-      [vecToSql(params.embedding), buildFtsTsquery(params.query), params.limite],
+      [
+        vecToSql(params.embedding),
+        buildFtsTsquery(params.query),
+        params.limite,
+        1 - minSim,
+      ],
     );
     return res.rows.map((r) => ({
       id: r.id,
@@ -559,6 +672,7 @@ export class PgMemoryRepository implements MemoryRepository {
       keywords: [],
       type: null,
       state: null,
+      origen: r.en_vec && r.en_kw ? "ambas" : r.en_vec ? "vec" : "fts",
     }));
   }
 

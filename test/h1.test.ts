@@ -8,8 +8,10 @@ import { openStore, StoreLockedError, type Store } from "../src/db/store.js";
 import {
   ensureDefaults,
   validateConfig,
+  validateSearchValue,
   setConfig,
   getConfig,
+  DEFAULT_SEARCH,
 } from "../src/config.js";
 import { CURATOR_MAX_TIMEOUT_MS } from "../src/curator/index.js";
 
@@ -137,7 +139,7 @@ describe("H1: store + migraciones", () => {
 });
 
 describe("H1: config (D4)", () => {
-  it("ensureDefaults siembra las 6 claves sin pisar existentes", async () => {
+  it("ensureDefaults siembra las 7 claves sin pisar existentes", async () => {
     store = await openStore(dataDir);
     await setConfig(store.pg, "server", { host: "0.0.0.0", port: 9999, token: "t" });
     await ensureDefaults(store.pg);
@@ -146,6 +148,10 @@ describe("H1: config (D4)", () => {
     expect(server).toEqual({ host: "0.0.0.0", port: 9999, token: "t" });
     const embedding = await getConfig(store.pg, "embedding");
     expect(embedding).toMatchObject({ dim: 384 });
+    // 5d (C3): las DBs existentes reciben `search` al arrancar sin migración.
+    const search = await getConfig(store.pg, "search");
+    expect(search).toEqual({ min_similarity: 0.3 });
+    expect(DEFAULT_SEARCH.min_similarity).toBe(0.3);
   });
 
   it("validateConfig pasa con defaults", async () => {
@@ -245,5 +251,55 @@ describe("H1: config (D4)", () => {
     const result = await validateConfig(store.pg);
     expect(result.ok).toBe(false);
     expect(result.errors.some((e) => e.includes("(D4)"))).toBe(true);
+  });
+});
+// 5d (C3/C5): `config.search` — piso configurable de la rama vectorial
+// y límite opcional de hits solo-vector.
+describe("H1: config.search (5d)", () => {
+  it("validateSearchValue acepta formas válidas", () => {
+    expect(validateSearchValue({ min_similarity: 0.28 })).toEqual([]);
+    expect(validateSearchValue({ min_similarity: 0.3, max_vector_only: 0 })).toEqual([]);
+    expect(validateSearchValue({ min_similarity: 0.3, max_vector_only: 5 })).toEqual([]);
+    // max_vector_only ausente/null = sin límite.
+    expect(validateSearchValue({ min_similarity: 1, max_vector_only: null })).toEqual([]);
+  });
+
+  it("validateSearchValue rechaza inválidos", () => {
+    // min_similarity fuera de (0,1] o no numérico.
+    for (const bad of [
+      { min_similarity: 0 },
+      { min_similarity: 1.1 },
+      { min_similarity: "0.3" },
+      { min_similarity: NaN },
+      {},
+    ]) {
+      expect(validateSearchValue(bad).length, JSON.stringify(bad)).toBeGreaterThan(0);
+    }
+    // max_vector_only: entero >= 0 o se omite.
+    for (const bad of [
+      { min_similarity: 0.3, max_vector_only: -1 },
+      { min_similarity: 0.3, max_vector_only: 1.5 },
+      { min_similarity: 0.3, max_vector_only: "5" },
+    ]) {
+      expect(validateSearchValue(bad).length, JSON.stringify(bad)).toBeGreaterThan(0);
+    }
+    // No-objeto / array.
+    expect(validateSearchValue(null).length).toBeGreaterThan(0);
+    expect(validateSearchValue([0.3]).length).toBeGreaterThan(0);
+    expect(validateSearchValue("search").length).toBeGreaterThan(0);
+    // Claves desconocidas (typos).
+    expect(validateSearchValue({ min_similary: 0.3 }).length).toBeGreaterThan(0);
+  });
+
+  it("validateConfig: la clave search inválida falla; con default pasa", async () => {
+    store = await openStore(dataDir);
+    await ensureDefaults(store.pg);
+    const ok = await validateConfig(store.pg);
+    expect(ok.ok, ok.errors.join("; ")).toBe(true);
+
+    await setConfig(store.pg, "search", { min_similarity: 1.5 });
+    const bad = await validateConfig(store.pg);
+    expect(bad.ok).toBe(false);
+    expect(bad.errors.some((e) => e.includes("config.search.min_similarity"))).toBe(true);
   });
 });

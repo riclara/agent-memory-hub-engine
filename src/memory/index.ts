@@ -19,6 +19,7 @@ export {
   type RecordRow,
   type RawEntryRow,
   type SearchHit,
+  type SearchOrigin,
   type HitRelation,
   type RecordDetail,
   type EvidenceItem,

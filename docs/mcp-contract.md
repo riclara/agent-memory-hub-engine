@@ -230,6 +230,7 @@ Búsqueda híbrida (pgvector + FTS, RRF k=60, D5).
       "tipo": "decision",
       "estado": "disputed",
       "score": 0.0328,
+      "origen": "ambas",            // 5d: "vec" | "fts" | "ambas"
       "texto": "...",                 // completo; el agente decide
       "keywords": ["..."],
       "provenance": ["uuid-raw", ...],
@@ -243,7 +244,11 @@ Búsqueda híbrida (pgvector + FTS, RRF k=60, D5).
 
 - `debunked` excluido salvo que se pida explícitamente en `estados`.
 - **Piso de relevancia** (dogfood dic 2026): la rama vectorial exige
-  similitud ≥ `SEARCH_MIN_SIMILARITY` (0.3). Medición real:
+  similitud ≥ `config.search.min_similarity` (default 0.3; 5d: antes era
+  la constante hardcodeada `SEARCH_MIN_SIMILARITY`). Se cambia sin
+  recompilar con `amh config set search '{"min_similarity":0.28}'`
+  (el servicio lo re-lee por request; no requiere reiniciar el hub).
+  Medición real:
   fuera de dominio 0.05–0.26 y relevantes 0.24–0.65, así que el margen es
   ~0.04: el piso filtra la mayoría del ruido, pero puede ocultar
   respuestas correctas (p. ej. una consulta relevante con coseno 0.24) y
@@ -272,7 +277,17 @@ Búsqueda híbrida (pgvector + FTS, RRF k=60, D5).
   eso no se mezclan por score). Raw viene sin `tipo`/`estado`.
 - `score` es RRF (k=60): **relativo, no una probabilidad 0–1**. Dos
   hits en ambas ramas al tope dan ~0.033; un hit en una rama al tope,
-  ~0.016. Sirve para ordenar, no para umbrales absolutos.
+  ~0.016. Sirve para ordenar, no para umbrales absolutos. `score` es
+  RRF relativo; `origen` (5d, aditivo) dice de qué rama salió el hit:
+  `vec` (solo similitud vectorial), `fts` (solo match de texto) o
+  `ambas` — permite al consumidor filtrar vecinos semánticos.
+- **`config.search`** (5d): `{"min_similarity": 0.3, "max_vector_only": N}`.
+  `min_similarity` es el piso de la rama vectorial (0 < x ≤ 1);
+  `max_vector_only` (opcional) limita cuántos hits **solo-vector**
+  entran al resultado — tras ordenar por score, se conservan los N
+  mejores solo-vector y todos los `fts`/`ambas` (0 = ninguno
+  solo-vector; ausente = sin límite, comportamiento histórico). Se
+  setea con `amh config set search '...'` (valida antes de persistir).
 
 ### `get`
 Record completo + provenance descendente (NapMem: exact-fetch).

@@ -11,6 +11,7 @@ export const CONFIG_KEYS = [
   "schedule",
   "server",
   "dedupe",
+  "search",
 ] as const;
 export type ConfigKey = (typeof CONFIG_KEYS)[number];
 
@@ -22,6 +23,19 @@ export type ConfigKey = (typeof CONFIG_KEYS)[number];
 export const DEFAULT_DEDUPE = {
   remember_threshold: 0.5,
   candidate_threshold: 0.45,
+} as const;
+
+/**
+ * 5d (C3): piso de relevancia de la rama vectorial de `search`.
+ * Antes era la constante hardcodeada `SEARCH_MIN_SIMILARITY = 0.3`
+ * (dogfood dic 2026, recalibrable con `npm run calibrate`). Ahora es
+ * `config.search.min_similarity`, leída por request.
+ * `max_vector_only` (opcional) limita cuántos hits SOLO-vector entran
+ * (C5); ausente = sin límite (comportamiento histórico).
+ */
+export const DEFAULT_SEARCH = {
+  min_similarity: 0.3,
+  // max_vector_only ausente = sin límite
 } as const;
 
 export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
@@ -63,6 +77,8 @@ export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
   // más bajo a propósito: las candidatas del curador las dictamina el
   // DecisionProvider (P0-4).
   dedupe: { ...DEFAULT_DEDUPE },
+  // 5d (C3/C5): piso del search configurable + límite de hits solo-vector.
+  search: { ...DEFAULT_SEARCH },
 };
 
 export async function getConfig(pg: PGlite, key: ConfigKey): Promise<unknown> {
@@ -270,6 +286,58 @@ export function validateDedupeValue(value: unknown): string[] {
     ];
   }
   return [];
+}
+
+/**
+ * 5d (C3/C5): `search = { min_similarity, max_vector_only? }`.
+ * `min_similarity` es el piso de la rama vectorial (0 < x ≤ 1);
+ * `max_vector_only` (opcional) limita cuántos hits solo-vector entran
+ * (entero ≥ 0; 0 descarta todos). Claves extra o valores no numéricos
+ * se rechazan.
+ */
+export function validateSearchValue(value: unknown): string[] {
+  const errors: string[] = [];
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value)
+  ) {
+    return [
+      "config.search inválido (objeto con min_similarity número 0 < x ≤ 1)",
+    ];
+  }
+  const search = value as { min_similarity?: unknown; max_vector_only?: unknown };
+  if (
+    !isFiniteNumber(search.min_similarity) ||
+    !(search.min_similarity > 0 && search.min_similarity <= 1)
+  ) {
+    errors.push(
+      "config.search.min_similarity inválido (debe ser número finito 0 < x ≤ 1)",
+    );
+  }
+  // Opcional: absent/undefined/null = sin límite.
+  if (
+    search.max_vector_only !== undefined &&
+    search.max_vector_only !== null
+  ) {
+    if (
+      !isFiniteNumber(search.max_vector_only) ||
+      !Number.isInteger(search.max_vector_only) ||
+      search.max_vector_only < 0
+    ) {
+      errors.push(
+        `config.search.max_vector_only inválido (${String(search.max_vector_only)}): debe ser entero ≥ 0 o omitirse`,
+      );
+    }
+  }
+  // Rechazar claves desconocidas (typos como `min_similary` pasarían
+  // desapercibidos y el piso quedaría en el default en silencio).
+  for (const k of Object.keys(search)) {
+    if (k !== "min_similarity" && k !== "max_vector_only") {
+      errors.push(`config.search: clave desconocida "${k}"`);
+    }
+  }
+  return errors;
 }
 
 export function validateServerValue(value: unknown): string[] {
@@ -541,8 +609,8 @@ export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
         `El índice fue construido con (${m.model_id}, ${m.dim}d) pero la ` +
           `config declara (${String(embedding.model_id)}, ` +
           `${String(embedding.dim)}). Reindexación explícita requerida (D4) ` +
-          "y recalibrar el piso de search (SEARCH_MIN_SIMILARITY, " +
-          "hardcodeado) y dedupe (ver npm run calibrate).",
+          "y recalibrar el piso de search (config.search.min_similarity) " +
+          "y dedupe (ver npm run calibrate).",
       );
     }
   } else {
@@ -619,6 +687,10 @@ export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
     candidate_threshold?: unknown;
   } | null;
   errors.push(...validateDedupeValue(dedupe));
+
+  // --- search (5d C3/C5: piso + límite solo-vector) ---
+  const search = await getConfig(pg, "search");
+  errors.push(...validateSearchValue(search));
 
   // --- claves completas ---
   for (const key of CONFIG_KEYS) {

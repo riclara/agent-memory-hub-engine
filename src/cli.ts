@@ -23,6 +23,7 @@ import {
   validateDecisionValue,
   validateScheduleValue,
   validateDedupeValue,
+  validateSearchValue,
   validateServerValue,
 } from "./config.js";
 import { createEmbeddingProvider } from "./embeddings/index.js";
@@ -128,6 +129,11 @@ program
   .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
   .action(async (opts) => {
     const store = await openStore(opts.dataDir);
+    // 5d: las DBs creadas antes de una clave nueva (p. ej. `search`) la
+    // reciben al arrancar sin migración (ON CONFLICT DO NOTHING: no pisa
+    // lo existente). Antes solo `init`/`config set` sembraban; sin esto un
+    // data dir viejo no valida con claves nuevas.
+    await ensureDefaults(store.pg);
     const result = await runValidateJob(store);
     if (!result.ok) {
       console.error("Validación fallida, el hub no arranca:");
@@ -626,7 +632,9 @@ configCmd
                 ? validateScheduleValue(merged)
                 : configKey === "dedupe"
                   ? validateDedupeValue(merged)
-                  : validateServerValue(merged);
+                  : configKey === "search"
+                    ? validateSearchValue(merged)
+                    : validateServerValue(merged);
       if (sectionErrors.length > 0) {
         console.error(`✗ Config inválida, no se guardó:`);
         for (const e of sectionErrors) console.error(`  - ${e}`);
