@@ -6,11 +6,12 @@ import { describe, it, expect } from "vitest";
 import path from "node:path";
 import os from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { openStore } from "../src/db/store.js";
-import { getConfig } from "../src/config.js";
+import { getConfig, ensureDefaults } from "../src/config.js";
 
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(
@@ -80,7 +81,7 @@ describe("CLI: amh config set (D2)", () => {
     }
   });
 
-  it("set inválido (rango bloqueado) → exit 1 y NO persiste", async () => {
+  it("set inválido (rango bloqueado) → exit 1, NO persiste y deja el lock limpio (D2-1)", async () => {
     const dataDir = await mkdtemp(path.join(os.tmpdir(), "amh-cli-cfg-"));
     try {
       const r = await runConfig(
@@ -89,8 +90,65 @@ describe("CLI: amh config set (D2)", () => {
       );
       expect(r.code).toBe(1);
       expect(r.out).toContain("probe_allowed_hosts");
+      // D2-1: el exit dentro del try debe cerrar el store (finally):
+      // hub.lock NO queda atrás con un pid muerto.
+      expect(existsSync(path.join(dataDir, "hub.lock"))).toBe(false);
       const s = (await readServer(dataDir)) as Record<string, unknown>;
       expect(s.probe_allowed_hosts ?? []).not.toContain("169.254.169.254");
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("revert del camino validateConfig cruzado: embedding mismatch con index_meta (D2-2)", async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), "amh-cli-cfg-"));
+    try {
+      // Sellar index_meta con la config default (id=1) para que el
+      // mismatch de identidad lo dispare `validateConfig`, no la sección.
+      const seed = await openStore(dataDir);
+      await ensureDefaults(seed.pg);
+      const before = await getConfig(seed.pg, "embedding");
+      await seed.pg.query(
+        `INSERT INTO index_meta (id, model_id, dim)
+         VALUES (1, $1, $2) ON CONFLICT (id) DO NOTHING`,
+        [(before as { model_id: string }).model_id, (before as { dim: number }).dim],
+      );
+      await seed.close();
+
+      const r = await runConfig(
+        ["set", "embedding", '{"model_id":"otro-modelo","dim":768}'],
+        dataDir,
+      );
+      expect(r.code).toBe(1);
+      expect(r.out).toMatch(/revirtió|inválida/i);
+      // La config previa queda intacta (revert del red de seguridad).
+      const store = await openStore(dataDir);
+      try {
+        const emb = await getConfig(store.pg, "embedding");
+        expect(emb).toEqual(before);
+      } finally {
+        await store.close();
+      }
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("data dir lockeado por un hub vivo → exit 1 y mensaje claro (D2-2)", async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), "amh-cli-cfg-"));
+    try {
+      // Simular el hub vivo: abrir el store desde este proceso (lock).
+      const holder = await openStore(dataDir);
+      try {
+        const r = await runConfig(
+          ["set", "server", '{"maxSessions":5}'],
+          dataDir,
+        );
+        expect(r.code).toBe(1);
+        expect(r.out).toMatch(/detené|lock/i);
+      } finally {
+        await holder.close();
+      }
     } finally {
       await rm(dataDir, { recursive: true, force: true });
     }
