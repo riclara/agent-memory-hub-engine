@@ -15,7 +15,37 @@ despliegue.
 
 ---
 
-## 0. Estado actual y decisión pendiente
+### 0.1 Distribución: el paquete npm **no** es este proyecto
+
+Verificado contra el registry (dic 2026):
+
+| Hecho | Comando / resultado |
+|---|---|
+| `agent-memory-hub` es de otro autor | `npm owner ls agent-memory-hub` → `lizhiwu`; su repo es `zhiwuli0228/agent-memory-hub`, `latest` = **1.0.5** |
+| Nuestro usuario no es owner | `npm whoami` → `riclara`; `npm publish` daría **E403** |
+| Las releases de este repo nunca se publicaron | `npm view agent-memory-hub@0.2.0` → **E404** |
+| `npm install -g agent-memory-hub` instala **otro producto** | `npm view agent-memory-hub description` ≠ este hub |
+
+Consecuencias:
+
+- **Mientras no haya nombre propio, no usar npm para instalar.** Se
+  instala desde el repo (tarball o tag), que es lo que documenta §1.
+- Si se decide publicar, elegir **nombre/scope antes** de la primera
+  publicación: una versión publicada es inmutable y publicar `0.x` movería
+  el tag `latest` desde `1.0.5` (downgrade para los consumidores de ese
+  `agent-memory-hub`, que es ajeno).
+- Opciones: **(a)** scope propio `@riclara/agent-memory-hub`
+  (`npm publish --access public`); **(b)** nombre nuevo sin scope
+  (p. ej. `agent-memory-hub-engine`, igual que el repo); **(c)** no
+  publicar y distribuir por tarball/tag. Para un despliegue de un solo
+  host, **(c)** alcanza y es lo verificado hoy.
+- Falta también el pipeline de publicación (no hay step de
+  `npm publish` ni `NPM_TOKEN` en CI) y el tag del release actual: el
+  último es `v0.2.0` mientras `package.json` dice `0.2.1`.
+
+---
+
+## 0.2 Estado actual y decisión pendiente
 
 Verificado en el código (`src/cli.ts`, `src/systemd.ts`):
 
@@ -50,9 +80,14 @@ El resto del documento cubre **A** completo y **B** con sus diferencias.
 ### 1.A Servicio de usuario (recomendado en esta máquina)
 
 ```sh
-# 1. Versión fijada (no "latest": producción se reproduce)
-npm install -g agent-memory-hub@0.2.1
-amh --version            # debe imprimir 0.2.1
+# 1. Versión fijada, desde el repo (ver §0.1: npm con ese nombre es ajeno).
+#    "npm ci" instala DEPS DE DESARROLLO + compila; para el paquete final
+#    alcanza con el tarball resultante.
+git clone git@github.com:riclara/agent-memory-hub-engine.git ~/amh-src
+cd ~/amh-src && git checkout <tag de release>   # p. ej. v0.2.1 (ver §0.1)
+npm ci && npm run build && npm pack
+npm install -g ./agent-memory-hub-*.tgz
+amh --version            # debe imprimir la versión del tag
 
 # 2. Data dir + migraciones + config por defecto + modelo cacheado
 amh init                 # default: ~/.local/share/agent-memory-hub
@@ -66,6 +101,17 @@ amh config set schedule  '{"cron":"0 3 * * *","enabled":true}'
 # 4. Verificación previa al servicio
 amh doctor
 ```
+
+Nota de instalación: npm ≥ 11.19 bloquea install scripts por defecto y
+avisa por `onnxruntime-node` / `protobufjs`. **No es fatal**: los
+binarios CPU de `onnxruntime-node` vienen dentro del paquete (verificado
+con `require('onnxruntime-node')` después de una instalación con scripts
+bloqueados); el script solo descarga providers opcionales (CUDA/TensorRT).
+Si querés silenciar el aviso: `npm i -g … --allow-scripts=onnxruntime-node,protobufjs`.
+
+Sin salida a internet, el modelo se pre-siembra copiando `<dataDir>/models`
+(~130 MB) antes de `init`; verificado que `init` completa offline con el
+modelo presente.
 
 Reglas de bind que impone `resolveUiBind` (`src/config.ts`):
 
@@ -88,8 +134,8 @@ Reglas de bind que impone `resolveUiBind` (`src/config.ts`):
 sudo useradd --system --home-dir /var/lib/agent-memory-hub \
      --shell /usr/sbin/nologin amh
 
-# 2. Paquete global con el npm del sistema
-sudo /usr/local/bin/npm install -g agent-memory-hub@0.2.1
+# 2. Paquete global con el npm del sistema, desde el MISMO tarball
+sudo /usr/local/bin/npm install -g ./agent-memory-hub-*.tgz
 sudo -u amh /usr/local/bin/amh --version
 
 # 3. Init con el data dir de sistema (requiere egress para el modelo)
@@ -248,15 +294,15 @@ Semántica que ya está resuelta en el código (no hay que hacer nada):
 ### Upgrade / rollback
 
 ```sh
-# upgrade (versión fijada)
+# upgrade (versión fijada, desde el tarball correspondiente)
 systemctl [--user] stop agent-memory-hub
-npm install -g agent-memory-hub@0.2.2
+npm install -g ./agent-memory-hub-<nueva>.tgz
 systemctl [--user] start agent-memory-hub
 journalctl [--user] -u agent-memory-hub -n 50     # ver "Hub listo", bind, schedule
 
 # rollback
 systemctl [--user] stop agent-memory-hub
-npm install -g agent-memory-hub@0.2.1
+npm install -g ./agent-memory-hub-<anterior>.tgz
 systemctl [--user] start agent-memory-hub
 ```
 
