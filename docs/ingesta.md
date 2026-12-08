@@ -266,12 +266,15 @@ El hub **no adivina**. Hace dos cosas:
    ```json
    {
      "skip_patterns": ["^You are working inside Orca", "<system-reminder>"],
-     "exclude_origins": ["/home/me/.orca/bots"]
+     "exclude_origins": ["/home/me/.orca/bots"],
+     "include_origins": ["/home/me/proyectos"]
    }
    ```
 
    `skip_patterns` son **regex** (contra el texto del turno; se validan al
-   guardar la config), `exclude_origins` son **substrings** del `origin`.
+   guardar la config); `exclude_origins` e `include_origins` son **substrings**
+   del `origin` (si `include_origins` no está vacío, solo se ingesta lo que
+   matchea).
    Los turnos filtrados no avanzan el offset (cambiar los patrones reprocesa) y
    se cuentan como `filtered` en el resumen de la ingesta.
 

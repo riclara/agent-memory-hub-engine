@@ -393,3 +393,21 @@ describe("config del curador: timeouts y lote por tamaño", () => {
     }
   });
 });
+
+describe("include_origins: puesta en marcha acotada a un proyecto", () => {
+  it("solo ingesta los orígenes que matchean; el resto se cuenta como filtrado", async () => {
+    await seedPiSession("/proj/quiero", "q", "2026-12-01T10:00:00Z");
+    await seedPiSession("/proj/otro", "o", "2026-12-01T10:00:00Z");
+    await setConfig(store.pg, "ingest", { include_origins: ["/proj/quiero"] });
+    const r = await runAutoIngest({
+      pg: store.pg,
+      embeddings,
+      dataDir: path.join(home, "data"),
+      home,
+    });
+    expect(r.ingest?.ingested).toBe(1);
+    expect(r.ingest?.filtered).toBe(1);
+    const rows = await store.pg.query<{ origin: string }>("SELECT origin FROM raw_entries");
+    expect(rows.rows[0].origin).toBe("pi:/proj/quiero");
+  });
+});

@@ -28,6 +28,8 @@ export interface IngestPolicy {
   skipPatterns: string[];
   /** Substrings de `origin` a descartar. */
   excludeOrigins: string[];
+  /** Si no está vacío, solo se ingestan estos orígenes. */
+  includeOrigins: string[];
 }
 
 /** Lee `config.ingest` y lo completa con los defaults. Falla si es inválido. */
@@ -57,6 +59,9 @@ export async function readIngestPolicy(pg: PGlite): Promise<IngestPolicy> {
       : [],
     excludeOrigins: Array.isArray(c.exclude_origins)
       ? (c.exclude_origins as string[])
+      : [],
+    includeOrigins: Array.isArray(c.include_origins)
+      ? (c.include_origins as string[])
       : [],
   };
 }
@@ -126,6 +131,7 @@ export async function runAutoIngest(
         since,
         skipPatterns: policy.skipPatterns,
         excludeOrigins: policy.excludeOrigins,
+        includeOrigins: policy.includeOrigins,
         ...(opts.signal === undefined ? {} : { signal: opts.signal }),
       },
     );

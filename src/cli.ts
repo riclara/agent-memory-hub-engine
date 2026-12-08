@@ -903,6 +903,7 @@ program
               limit: Number.isInteger(limit) && limit > 0 ? limit : 0,
               skipPatterns: policy.skipPatterns,
               excludeOrigins: policy.excludeOrigins,
+              includeOrigins: policy.includeOrigins,
             },
           );
           if (opts.json) {

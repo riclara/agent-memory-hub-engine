@@ -162,6 +162,8 @@ export interface BackfillOptions {
   skipPatterns?: readonly string[];
   /** Substrings: si el `origin` contiene alguno, no se ingesta. */
   excludeOrigins?: readonly string[];
+  /** Si no está vacío, SOLO se ingestan orígenes que matcheen alguno. */
+  includeOrigins?: readonly string[];
   since?: number;
   /** Máximo de turnos a ingerir en esta corrida (0/undefined = sin tope). */
   limit?: number;
@@ -242,6 +244,9 @@ export async function runBackfill(
   const exclusions = (opts.excludeOrigins ?? [])
     .filter((o) => o.trim() !== "")
     .map((o) => o.toLowerCase());
+  const inclusions = (opts.includeOrigins ?? [])
+    .filter((o) => o.trim() !== "")
+    .map((o) => o.toLowerCase());
   const parseOpts = (fromOffset: number): ParseOptions => ({
     capChars: opts.capChars,
     since: opts.since,
@@ -287,8 +292,11 @@ export async function runBackfill(
             continue; // no avanza el offset: ampliar la ventana sigue vivo
           }
           const origin = `${src.adapter.id}:${turn.cwd || "(sin cwd)"}`;
+          const originLc = origin.toLowerCase();
           if (
-            exclusions.some((x) => origin.toLowerCase().includes(x)) ||
+            (inclusions.length > 0 &&
+              !inclusions.some((x) => originLc.includes(x))) ||
+            exclusions.some((x) => originLc.includes(x)) ||
             skip.some((rx) => rx.test(turn.text))
           ) {
             summary.filtered += 1;

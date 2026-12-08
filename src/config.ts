@@ -46,6 +46,12 @@ export const DEFAULT_INGEST = {
    */
   skip_patterns: [] as string[],
   exclude_origins: [] as string[],
+  /**
+   * Si NO está vacío, solo se ingestan los orígenes que contengan alguno de
+   * estos substrings. Útil para una primera puesta en marcha acotada
+   * ("solo mis proyectos") o para experimentar con un corpus chico.
+   */
+  include_origins: [] as string[],
 };
 
 export const DEFAULT_DEDUPE = {
@@ -371,7 +377,11 @@ export function validateIngestValue(value: unknown): string[] {
   }
   // `skip_patterns` son regex: se compilan para fallar loud en config, no a
   // mitad de una ingesta.
-  const cAny = value as { skip_patterns?: unknown; exclude_origins?: unknown };
+  const cAny = value as {
+    skip_patterns?: unknown;
+    exclude_origins?: unknown;
+    include_origins?: unknown;
+  };
   if (cAny.skip_patterns !== undefined) {
     if (!Array.isArray(cAny.skip_patterns)) {
       errors.push("config.ingest.skip_patterns inválido (lista de expresiones)");
@@ -387,6 +397,14 @@ export function validateIngestValue(value: unknown): string[] {
           errors.push(`config.ingest.skip_patterns: expresión inválida: ${p}`);
         }
       }
+    }
+  }
+  if (cAny.include_origins !== undefined) {
+    if (
+      !Array.isArray(cAny.include_origins) ||
+      cAny.include_origins.some((o) => typeof o !== "string" || o.trim() === "")
+    ) {
+      errors.push("config.ingest.include_origins inválido (lista de substrings)");
     }
   }
   if (cAny.exclude_origins !== undefined) {
