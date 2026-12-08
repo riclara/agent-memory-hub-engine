@@ -1,4 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
+import { unaccent } from "@electric-sql/pglite/contrib/unaccent";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { createHash } from "node:crypto";
 import { open, readdir, readFile, unlink } from "node:fs/promises";
@@ -100,8 +101,13 @@ export interface Store {
 }
 
 /**
- * Abre (o crea) el data dir de PGlite con pgvector, adquiere el lock de
- * dueño único y aplica migraciones pendientes.
+ * Abre (o crea) el data dir de PGlite con pgvector + unaccent, adquiere
+ * el lock de dueño único y aplica migraciones pendientes.
+ *
+ * `unaccent` es una contrib de PGlite que DEBE registrarse al crear la
+ * instancia: sin ella, `CREATE EXTENSION unaccent` (migración 006)
+ * falla. Es el único constructor de PGlite del proyecto, así que CLI,
+ * tests y MCP lo heredan.
  */
 export async function openStore(
   dataDir: string,
@@ -110,7 +116,7 @@ export async function openStore(
   await acquireLockSafe(dataDir);
   let pg: PGlite | undefined;
   try {
-    pg = await PGlite.create({ dataDir, extensions: { vector } });
+    pg = await PGlite.create({ dataDir, extensions: { vector, unaccent } });
     if (options.migrate !== false) {
       await migrate(pg);
     }
