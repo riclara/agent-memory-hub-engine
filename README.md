@@ -137,6 +137,9 @@ npm run typecheck                      # tsc src + test
 npm run lint                           # eslint
 ```
 
+Cómo escribir tests nuevos (openTestStore, fake embeddings, modelo real
+compartido): ver [docs/tests.md](docs/tests.md).
+
 ## Estado
 
 Fase inicial **cerrada (H1–H8)** más **H9** (configuración de modelos y
