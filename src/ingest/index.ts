@@ -1,19 +1,43 @@
 // Ingesta de transcripts de agentes (captura involuntaria, sin hooks).
 //
-// Hoy expone SOLO la fase de medición (`scanTranscripts`), que es de solo
-// lectura. La fase de escritura (`--backfill` / `--watch`) agrega
-// `ingest_state`, `origin_event_id` y la redacción de secretos.
+// Hoy: detección + medición + plan (todo de solo lectura). La escritura
+// (`--backfill`), la redacción efectiva y la retención vienen después; el
+// diseño y las decisiones están en docs/ingesta.md.
 export {
   DEFAULT_CAP_CHARS,
-  SECRET_PATTERNS,
-  defaultSources,
+  DEFAULT_WINDOW_DAYS,
   formatScan,
   listJsonl,
   scanTranscripts,
-  type FileStats,
-  type IngestAgent,
+  type ExcludedTemp,
   type OriginStats,
   type ScanOptions,
   type ScanResult,
-  type ScanSource,
+  type ScanSourceResult,
 } from "./scan.js";
+export {
+  SECRET_PATTERNS,
+  type FileStats,
+  type IngestAdapter,
+  type ParseOptions,
+} from "./format.js";
+export {
+  ADAPTERS,
+  FALLBACK_ADAPTER,
+  detectSources,
+  dirExists,
+  isTempPath,
+  type SourceSpec,
+} from "./registry.js";
+// Los adapters se exportan para que un tercero pueda escribir el suyo (y
+// para testear cada formato sin pasar por el registry).
+export { piAdapter } from "./adapters/pi.js";
+export { claudeAdapter } from "./adapters/claude.js";
+export { genericAdapter } from "./adapters/generic.js";
+export {
+  buildPlan,
+  formatPlan,
+  type IngestPlan,
+  type PlanInput,
+  type PlanOptions,
+} from "./plan.js";

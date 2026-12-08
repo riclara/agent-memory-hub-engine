@@ -315,9 +315,9 @@ convertirlo en un archivo generado.
 
 1. **`amh remember "texto"`** — probar la memoria sin ningún agente.
 2. **`amh ingest`** — captura automática de `~/.pi/agent/sessions` y
-   `~/.claude/projects` (diseño y mediciones en [`bench.md`](bench.md) y
-   [`diseno.md`](diseno.md); volumen real medido: ~9.000 raws, ~15 MB,
-   −98% del disco).
+   `~/.claude/projects`. **Hoy hace detección + medición + plan, de solo
+   lectura** (no escribe); el diseño completo y la política para harness
+   nuevos está en [`ingesta.md`](ingesta.md).
 3. **`amh up`** — `init` + `start` + servicio en un paso.
 4. **Paquete publicado** (o `npx` desde el repo) para que el paso 2 sea una línea.
 5. **`amh memory-file`** — que escriba el bloque de §9 + la sección de memoria

@@ -1,51 +1,86 @@
-// Ingesta de transcripts de agentes — FASE SCAN (solo lectura).
+// Ingesta de transcripts — FASE SCAN (solo lectura) + ventana temporal.
 //
-// Objetivo: medir qué hay en los .jsonl que los agentes ya escriben, sin
-// tocar la base. Es el paso previo a `amh ingest --backfill` y el que
-// decide si la ingesta tiene sentido.
+// Recorre los `.jsonl` de los adapters detectados y devuelve estadísticas
+// por fuente y por `origin` (`"<adapter>:<cwd>"`). NO escribe nada: es
+// seguro correrlo con el hub arriba.
 //
-// Diseño (medido sobre el corpus real, ver docs/bench.md):
-// - **1 raw por turno** = texto del usuario + texto del asistente.
-// - NO se ingiere: `thinking`, salidas de tools (`read`/`grep`/`bash`), ni
-//   las tools del propio hub. Motivo: el 93% de los bytes son salidas de
-//   tools y ahí viven las 18 claves privadas detectadas; excluirlas baja
-//   el volumen ~98% y elimina el grueso del riesgo.
-// - El texto del usuario va primero porque el embedder trunca a ~512
-//   tokens (~2 KB): si el tool output va adelante, el vector no ve la
-//   intención.
-import { createReadStream } from "node:fs";
+// Decisiones de producto (docs/ingesta.md):
+// - La ventana es TEMPORAL (`--since`), no por paths: cualquier filtro por
+//   ruta pierde historia real (un proyecto renombrado tiene un cwd que ya
+//   no existe, y eso es justo la memoria valiosa).
+// - El único filtro automático es el de directorios temporales del SO, que
+//   es inequívoco; se reporta aparte para que no sea silencioso.
+// - Los archivos que no producen turnos se cuentan: es la señal de que un
+//   harness cambió de formato (nunca falla en silencio).
 import { readdir } from "node:fs/promises";
 import path from "node:path";
-import { createInterface } from "node:readline";
+import type { FileStats, ParseOptions } from "./format.js";
+import { detectSources, isTempPath, type SourceSpec } from "./registry.js";
 
-export type IngestAgent = "pi" | "claude";
+export const DEFAULT_CAP_CHARS = 6000;
+export const DEFAULT_WINDOW_DAYS = 90;
 
-/** Directorio a escanear + formato de sus `.jsonl`. */
-export interface ScanSource {
-  agent: IngestAgent;
+export interface ScanSourceResult {
+  adapterId: string;
+  label: string;
   dir: string;
-}
-
-export interface ScanOptions {
-  sources?: ScanSource[];
-  /** Cap por turno, en caracteres (default 6000). */
-  capChars?: number;
+  /** true si vino de `--dir` (fuente declarada por el usuario). */
+  explicit: boolean;
+  files: number;
+  /** Archivos que aportaron al menos un turno dentro de la ventana. */
+  filesWithTurns: number;
+  turns: number;
+  chars: number;
+  cappedChars: number;
+  /** Rango de fechas visto en el historial completo (epoch ms). */
+  firstTs: number | null;
+  lastTs: number | null;
+  /** Turnos descartados por la ventana temporal. */
+  skippedByWindow: number;
+  secrets: Record<string, number>;
+  origins: OriginStats[];
 }
 
 export interface OriginStats {
-  /** `"<agente>:<cwd>"` — el scope con el que se persistiría el raw. */
+  /** `"<adapter>:<cwd>"` — el scope con el que se persistiría el raw. */
   origin: string;
-  agent: IngestAgent;
+  adapterId: string;
   cwd: string;
   files: number;
   turns: number;
   chars: number;
   cappedChars: number;
+  firstTs: number | null;
+  lastTs: number | null;
   secrets: Record<string, number>;
 }
 
+export interface ExcludedTemp {
+  origins: number;
+  turns: number;
+  cappedChars: number;
+}
+
+export interface ScanOptions {
+  /** Home del usuario (inyectable en tests). */
+  home?: string;
+  /** Directorios extra (`--dir`). */
+  dirs?: readonly string[];
+  capChars?: number;
+  /** Solo turnos desde `since` (epoch ms). */
+  since?: number;
+  until?: number;
+  /** Incluir directorios temporales del SO (default false). */
+  includeTemp?: boolean;
+  /** Inyectable en tests para no depender de los adapters reales. */
+  sources?: readonly SourceSpec[];
+}
+
 export interface ScanResult {
+  sources: ScanSourceResult[];
+  /** Orígenes que se ingestarían (sin temporales). */
   origins: OriginStats[];
+  excludedTemp: ExcludedTemp;
   totals: {
     files: number;
     turns: number;
@@ -53,208 +88,11 @@ export interface ScanResult {
     cappedChars: number;
     secrets: Record<string, number>;
   };
-  /** Líneas que no parsean (JSON inválido): no es error, se cuentan. */
-  skippedLines: number;
-  /** Archivos `.jsonl` recorridos (incluye los que no aportaron turnos). */
+  /** Archivos recorridos que no aportaron ningún turno. */
+  filesWithoutTurns: number;
   filesScanned: number;
   capChars: number;
-}
-
-export const DEFAULT_CAP_CHARS = 6000;
-
-/**
- * Heurísticas de secretos para el SCAN: solo cuentan, no redactan. La
- * redacción real (que sí transforma el texto) usa el mismo set más el
- * contenido de bloques `<private>`.
- */
-export const SECRET_PATTERNS: Record<string, RegExp> = {
-  "private-key": /BEGIN [A-Z ]*PRIVATE KEY/,
-  "sk-": /\bsk-[A-Za-z0-9_-]{16,}/,
-  ghp_: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/,
-  AKIA: /\bAKIA[0-9A-Z]{16}\b/,
-  bearer: /Bearer\s+[A-Za-z0-9._-]{20,}/,
-  "env-assign": /(^|\n)\s*[A-Z][A-Z0-9_]{2,}\s*=\s*\S{8,}/,
-  "private-tag": /<private>/,
-};
-
-/** Directorios por defecto de cada agente (los que existen en disco hoy). */
-export function defaultSources(home = process.env.HOME ?? ""): ScanSource[] {
-  return [
-    { agent: "pi", dir: path.join(home, ".pi", "agent", "sessions") },
-    { agent: "claude", dir: path.join(home, ".claude", "projects") },
-  ];
-}
-
-/** Estadísticas de UN archivo (luego se agregan por `origin`). */
-export interface FileStats {
-  cwd: string;
-  turns: number;
-  chars: number;
-  cappedChars: number;
-  secrets: Record<string, number>;
-}
-
-function emptyStats(): FileStats {
-  return { cwd: "", turns: 0, chars: 0, cappedChars: 0, secrets: {} };
-}
-
-type Block = { type?: unknown; text?: unknown };
-
-/** Texto visible de un mensaje: SOLO bloques `text`. Ignora thinking y tools. */
-function visibleText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const parts: string[] = [];
-  for (const b of content as Block[]) {
-    if (b && typeof b === "object" && b.type === "text") {
-      if (typeof b.text === "string") parts.push(b.text);
-    }
-  }
-  return parts.join("\n");
-}
-
-/**
- * `true` si los bloques son resultados de tools. Claude Code marca los
- * `tool_result` como `type:"user"`, así que hay que distinguirlos para no
- * contar 2-3 turnos falsos por turno real.
- */
-function isToolResultOnly(content: unknown): boolean {
-  if (!Array.isArray(content) || content.length === 0) return false;
-  let hasTool = false;
-  for (const b of content as Block[]) {
-    const t = (b as { type?: unknown })?.type;
-    if (t === "tool_result" || t === "toolResult") hasTool = true;
-    if (t === "text") {
-      const s = (b as { text?: unknown }).text;
-      if (typeof s === "string" && s.trim() !== "") return false;
-    }
-  }
-  return hasTool;
-}
-
-function bumpSecrets(target: Record<string, number>, text: string): void {
-  for (const [name, rx] of Object.entries(SECRET_PATTERNS)) {
-    if (rx.test(text)) target[name] = (target[name] ?? 0) + 1;
-  }
-}
-
-async function* linesOf(file: string): AsyncGenerator<string> {
-  const rl = createInterface({
-    input: createReadStream(file, { encoding: "utf8" }),
-    crlfDelay: Infinity,
-  });
-  try {
-    for await (const line of rl) yield line;
-  } finally {
-    rl.close();
-  }
-}
-
-/** Cierra el turno en curso: cuenta y escanea secretos. */
-function flushTurn(
-  stats: FileStats,
-  turnChars: number,
-  turnText: string,
-  capChars: number,
-): void {
-  if (turnChars <= 0) return;
-  stats.turns += 1;
-  stats.chars += turnChars;
-  stats.cappedChars += Math.min(turnChars, capChars);
-  bumpSecrets(stats.secrets, turnText);
-}
-
-async function scanPiFile(
-  file: string,
-  capChars: number,
-  counter: { skipped: number },
-): Promise<FileStats> {
-  const stats = emptyStats();
-  let cwd = "";
-  let turnChars = 0;
-  let turnText = "";
-
-  for await (const line of linesOf(file)) {
-    if (!line.includes('"type"')) continue;
-    let o: Record<string, unknown>;
-    try {
-      o = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      counter.skipped += 1;
-      continue;
-    }
-    if (o.type === "session") {
-      if (typeof o.cwd === "string" && o.cwd) cwd = o.cwd;
-      continue;
-    }
-    if (o.type !== "message") continue;
-    const msg = (o.message ?? {}) as { role?: unknown; content?: unknown };
-    const role = msg.role;
-    if (role === "user") {
-      if (turnChars > 0) {
-        flushTurn(stats, turnChars, turnText, capChars);
-      }
-      const t = visibleText(msg.content);
-      turnChars = t.length;
-      turnText = t;
-      continue;
-    }
-    if (role === "assistant") {
-      const t = visibleText(msg.content);
-      turnChars += t.length;
-      turnText += t;
-    }
-    // toolResult / system: fuera del turno (son el 93% de los bytes).
-  }
-  if (turnChars > 0) flushTurn(stats, turnChars, turnText, capChars);
-  stats.cwd = cwd;
-  return stats;
-}
-
-async function scanClaudeFile(
-  file: string,
-  capChars: number,
-  counter: { skipped: number },
-): Promise<FileStats> {
-  const stats = emptyStats();
-  let cwd = "";
-  let turnChars = 0;
-  let turnText = "";
-
-  for await (const line of linesOf(file)) {
-    if (!line.includes('"type"')) continue;
-    let o: Record<string, unknown>;
-    try {
-      o = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      counter.skipped += 1;
-      continue;
-    }
-    const type = o.type;
-    // api-request, file-history-snapshot, cost-state, …: no son mensajes.
-    if (type !== "user" && type !== "assistant") continue;
-    // Subagentes: se excluyen para no duplicar el trabajo del principal.
-    if (o.isSidechain === true) continue;
-    if (typeof o.cwd === "string" && o.cwd) cwd = o.cwd;
-
-    const content = (o.message as { content?: unknown } | undefined)?.content;
-    if (type === "user" && !isToolResultOnly(content)) {
-      const t = visibleText(content);
-      if (t.trim() === "") continue; // sin texto: no abre turno
-      if (turnChars > 0) flushTurn(stats, turnChars, turnText, capChars);
-      turnChars = t.length;
-      turnText = t;
-      continue;
-    }
-    if (type === "assistant") {
-      const t = visibleText(content);
-      turnChars += t.length;
-      turnText += t;
-    }
-  }
-  if (turnChars > 0) flushTurn(stats, turnChars, turnText, capChars);
-  stats.cwd = cwd;
-  return stats;
+  window: { since: number | null; until: number | null };
 }
 
 /** Lista los `.jsonl` de un directorio (recursivo); tolera que no exista. */
@@ -273,10 +111,27 @@ export async function listJsonl(dir: string): Promise<string[]> {
   return out.sort();
 }
 
+function bump(target: Record<string, number>, from: Record<string, number>): void {
+  for (const [k, v] of Object.entries(from)) target[k] = (target[k] ?? 0) + v;
+}
+
+function minMax(
+  a: number | null,
+  b: number | null,
+): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return Math.min(a, b);
+}
+
+function maxMax(a: number | null, b: number | null): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return Math.max(a, b);
+}
+
 /**
- * Recorre los transcripts y devuelve estadísticas por `origin`
- * (`"<agente>:<cwd>"`). NO escribe nada: es seguro correrlo con el hub
- * arriba.
+ * Recorre las fuentes y agrega. No escribe en la base ni en disco.
  */
 export async function scanTranscripts(
   opts: ScanOptions = {},
@@ -285,43 +140,113 @@ export async function scanTranscripts(
   if (!Number.isInteger(capChars) || capChars < 1) {
     throw new Error(`capChars inválido: ${String(opts.capChars)}`);
   }
-  const sources = opts.sources ?? defaultSources();
-  const byOrigin = new Map<string, OriginStats>();
-  const counter = { skipped: 0 };
-  let files = 0;
+  const parseOpts: ParseOptions = {
+    capChars,
+    since: opts.since,
+    until: opts.until,
+  };
+  const sources =
+    opts.sources ??
+    detectSources(opts.home ?? process.env.HOME ?? "", opts.dirs ?? []);
+
+  const sourceResults: ScanSourceResult[] = [];
+  const allOrigins = new Map<string, OriginStats>();
+  const temp: ExcludedTemp = { origins: 0, turns: 0, cappedChars: 0 };
+  let filesScanned = 0;
+  let filesWithoutTurns = 0;
 
   for (const src of sources) {
-    const scan = src.agent === "pi" ? scanPiFile : scanClaudeFile;
+    const res: ScanSourceResult = {
+      adapterId: src.adapter.id,
+      label: src.adapter.label,
+      dir: src.dir,
+      explicit: src.explicit,
+      files: 0,
+      filesWithTurns: 0,
+      turns: 0,
+      chars: 0,
+      cappedChars: 0,
+      firstTs: null,
+      lastTs: null,
+      skippedByWindow: 0,
+      secrets: {},
+      origins: [],
+    };
+    const perOrigin = new Map<string, OriginStats>();
+
     for (const file of await listJsonl(src.dir)) {
-      files += 1;
-      const st = await scan(file, capChars, counter);
-      if (st.turns === 0) continue; // archivo sin turnos: no aporta origin
-      const origin = `${src.agent}:${st.cwd || "(sin cwd)"}`;
-      let o = byOrigin.get(origin);
+      res.files += 1;
+      filesScanned += 1;
+      const st: FileStats = await src.adapter.parse(file, parseOpts);
+      res.firstTs = minMax(res.firstTs, st.firstTs);
+      res.lastTs = maxMax(res.lastTs, st.lastTs);
+      res.skippedByWindow += st.skippedByWindow;
+      if (st.turns === 0 && st.chars === 0) {
+        filesWithoutTurns += 1;
+        continue;
+      }
+      if (st.turns === 0) continue; // todo fuera de la ventana
+      res.filesWithTurns += 1;
+
+      const isTemp = isTempPath(st.cwd);
+      if (isTemp && !opts.includeTemp) {
+        temp.origins += 1;
+        temp.turns += st.turns;
+        temp.cappedChars += st.cappedChars;
+        continue;
+      }
+
+      const origin = `${src.adapter.id}:${st.cwd || "(sin cwd)"}`;
+      let o = perOrigin.get(origin);
       if (!o) {
         o = {
           origin,
-          agent: src.agent,
+          adapterId: src.adapter.id,
           cwd: st.cwd,
           files: 0,
           turns: 0,
           chars: 0,
           cappedChars: 0,
+          firstTs: null,
+          lastTs: null,
           secrets: {},
         };
-        byOrigin.set(origin, o);
+        perOrigin.set(origin, o);
       }
       o.files += 1;
       o.turns += st.turns;
       o.chars += st.chars;
       o.cappedChars += st.cappedChars;
-      for (const [k, v] of Object.entries(st.secrets)) {
-        o.secrets[k] = (o.secrets[k] ?? 0) + v;
+      o.firstTs = minMax(o.firstTs, st.firstTs);
+      o.lastTs = maxMax(o.lastTs, st.lastTs);
+      bump(o.secrets, st.secrets);
+    }
+
+    res.origins = [...perOrigin.values()].sort(
+      (a, b) => b.cappedChars - a.cappedChars,
+    );
+    for (const o of res.origins) {
+      res.turns += o.turns;
+      res.chars += o.chars;
+      res.cappedChars += o.cappedChars;
+      bump(res.secrets, o.secrets);
+      const prev = allOrigins.get(o.origin);
+      if (!prev) {
+        allOrigins.set(o.origin, { ...o, secrets: { ...o.secrets } });
+      } else {
+        prev.files += o.files;
+        prev.turns += o.turns;
+        prev.chars += o.chars;
+        prev.cappedChars += o.cappedChars;
+        prev.firstTs = minMax(prev.firstTs, o.firstTs);
+        prev.lastTs = maxMax(prev.lastTs, o.lastTs);
+        bump(prev.secrets, o.secrets);
       }
     }
+    sourceResults.push(res);
   }
 
-  const origins = [...byOrigin.values()].sort(
+  const origins = [...allOrigins.values()].sort(
     (a, b) => b.cappedChars - a.cappedChars,
   );
   const totals = {
@@ -336,15 +261,22 @@ export async function scanTranscripts(
     totals.turns += o.turns;
     totals.chars += o.chars;
     totals.cappedChars += o.cappedChars;
-    for (const [k, v] of Object.entries(o.secrets)) {
-      totals.secrets[k] = (totals.secrets[k] ?? 0) + v;
-    }
+    bump(totals.secrets, o.secrets);
   }
 
-  return { origins, totals, skippedLines: counter.skipped, filesScanned: files, capChars };
+  return {
+    sources: sourceResults,
+    origins,
+    excludedTemp: temp,
+    totals,
+    filesWithoutTurns,
+    filesScanned,
+    capChars,
+    window: { since: opts.since ?? null, until: opts.until ?? null },
+  };
 }
 
-/** Tabla legible del scan (la que imprime `amh ingest --scan`). */
+/** Tabla detallada (la que imprime `amh ingest --scan`). */
 export function formatScan(result: ScanResult, top = 0): string {
   const pad = (s: string, n: number) => s.padEnd(n);
   const padl = (s: string, n: number) => s.padStart(n);
@@ -356,33 +288,47 @@ export function formatScan(result: ScanResult, top = 0): string {
 
   const shown = top > 0 ? result.origins.slice(0, top) : result.origins;
   const lines: string[] = [];
+  for (const s of result.sources) {
+    lines.push(
+      `[${s.adapterId}] ${s.dir} — ${s.files} archivos (${s.filesWithTurns} con turnos)`,
+    );
+  }
+  lines.push("");
   lines.push(
-    `${pad("origen", 60)} ${padl("turnos", 7)} ${padl("KB", 7)} ${padl("KB cap", 7)}  secretos`,
+    `${pad("origen", 58)} ${padl("turnos", 7)} ${padl("KB", 7)} ${padl("KB cap", 7)}  secretos`,
   );
-  lines.push("-".repeat(60 + 1 + 7 + 1 + 7 + 1 + 7 + 2 + 8));
+  lines.push("-".repeat(58 + 1 + 7 + 1 + 7 + 1 + 7 + 2 + 8));
   for (const o of shown) {
     lines.push(
-      `${pad(o.origin.slice(0, 60), 60)} ${padl(String(o.turns), 7)} ${padl(kb(o.chars), 7)} ${padl(kb(o.cappedChars), 7)}  ${secOf(o.secrets)}`,
+      `${pad(o.origin.slice(0, 58), 58)} ${padl(String(o.turns), 7)} ${padl(kb(o.chars), 7)} ${padl(kb(o.cappedChars), 7)}  ${secOf(o.secrets)}`,
     );
   }
   if (top > 0 && result.origins.length > shown.length) {
     lines.push(`… ${result.origins.length - shown.length} orígenes más`);
   }
   lines.push("");
+  if (result.window.since || result.window.until) {
+    lines.push(
+      `ventana: ${result.window.since ? new Date(result.window.since).toISOString().slice(0, 10) : "—"} → ${result.window.until ? new Date(result.window.until).toISOString().slice(0, 10) : "hoy"}`,
+    );
+  }
   lines.push(
     `total: ${result.origins.length} orígenes · ${result.totals.files} archivos · ` +
       `${result.totals.turns} turnos · ${kb(result.totals.chars)} KB → ` +
       `${kb(result.totals.cappedChars)} KB con cap ${result.capChars} chars`,
   );
-  const sinTurnos = result.filesScanned - result.totals.files;
-  if (sinTurnos > 0) {
-    lines.push(`(${sinTurnos} archivos sin turnos, ignorados)`);
-  }
   lines.push(
     `secretos (heurística, solo sobre texto que SÍ se ingestaría): ${secOf(result.totals.secrets)}`,
   );
-  if (result.skippedLines > 0) {
-    lines.push(`(${result.skippedLines} líneas ilegibles ignoradas)`);
+  if (result.excludedTemp.turns > 0) {
+    lines.push(
+      `excluido (directorios temporales del SO): ${result.excludedTemp.origins} orígenes, ${result.excludedTemp.turns} turnos, ${kb(result.excludedTemp.cappedChars)} KB`,
+    );
+  }
+  if (result.filesWithoutTurns > 0) {
+    lines.push(
+      `(${result.filesWithoutTurns} de ${result.filesScanned} archivos sin turnos: vacíos o formato desconocido)`,
+    );
   }
   return lines.join("\n");
 }

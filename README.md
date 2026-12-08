@@ -53,6 +53,9 @@ amh doctor    # diagnostica todo
 
 Requiere Node >= 22 (probado en la LTS vigente).
 
+La captura automática de transcripts (sin hooks, leyendo los `.jsonl` que
+el agente ya escribe) está diseñada en [`docs/ingesta.md`](docs/ingesta.md).
+
 Para dejarlo **como servicio** (instalación de producción, systemd,
 upgrade/rollback, backup): ver [`docs/produccion.md`](docs/produccion.md).
 

@@ -42,10 +42,12 @@ import { createMcpHandler } from "./mcp/index.js";
 import { buildServiceUnit } from "./systemd.js";
 import {
   DEFAULT_CAP_CHARS,
-  defaultSources,
+  DEFAULT_WINDOW_DAYS,
+  buildPlan,
+  dirExists,
+  formatPlan,
   formatScan,
   scanTranscripts,
-  type IngestAgent,
 } from "./ingest/index.js";
 import { VERSION } from "./version.js";
 
@@ -59,6 +61,30 @@ const DEFAULT_DATA_DIR = path.join(
 interface EmbeddingConfig {
   model_id: string;
   dim: number;
+}
+
+/**
+ * Parsea `--since`: `"90"` = hace N días (`0` = todo el historial) o una
+ * fecha ISO. Devuelve el epoch ms y los días, para mostrarlo en el plan.
+ */
+function parseSince(
+  value: string | undefined,
+): { since: number | null; days: number | null } | { error: string } {
+  const DAY = 86_400_000;
+  if (value === undefined) {
+    return { since: Date.now() - DEFAULT_WINDOW_DAYS * DAY, days: DEFAULT_WINDOW_DAYS };
+  }
+  if (/^\d+$/.test(value)) {
+    const days = Number(value);
+    if (days === 0) return { since: null, days: null };
+    if (days > 3650) return { error: `--since inválido: ${value} (máximo 3650 días)` };
+    return { since: Date.now() - days * DAY, days };
+  }
+  const t = Date.parse(value);
+  if (Number.isNaN(t)) {
+    return { error: `--since inválido: ${value} (usá días, p. ej. 90, o una fecha ISO)` };
+  }
+  return { since: t, days: null };
 }
 
 /** M7: corre la validación como job real (fila en `jobs`). */
@@ -582,35 +608,28 @@ program
   .description(
     "Ingesta de transcripts de agentes (hoy: solo --scan, que no escribe nada)",
   )
-  .option("--scan", "mide qué hay en los transcripts sin escribir nada")
+  .option(
+    "--scan",
+    "tabla detallada de qué hay en los transcripts (sin plan ni prompt)",
+  )
   .option(
     "--dir <dirs...>",
-    "directorios a escanear (default: ~/.pi/agent/sessions y ~/.claude/projects)",
+    "directorios extra a ingestar (adapter genérico si no es de un harness conocido)",
+  )
+  .option(
+    "--since <dias|fecha>",
+    `ventana temporal: "90" (días) o fecha ISO (default ${DEFAULT_WINDOW_DAYS} días)`,
   )
   .option(
     "--cap <chars>",
     `cap por turno en caracteres (default ${DEFAULT_CAP_CHARS})`,
   )
-  .option("--top <n>", "mostrar solo los N orígenes más grandes (0 = todos)", "0")
+  .option("--include-temp", "incluir directorios temporales del SO (default: no)")
+  .option("--top <n>", "con --scan: mostrar solo los N orígenes más grandes", "0")
   .option("--json", "salida JSON (para scripting)")
+  .option("--yes", "no pedir confirmación (headless/CI)")
   .action(async (opts) => {
-    if (!opts.scan) {
-      console.error(
-        "Por ahora solo está implementado `amh ingest --scan` (sin escrituras).\n" +
-          "El backfill y el watch agregan ingest_state, origin_event_id y redacción.",
-      );
-      process.exitCode = 1;
-      return;
-    }
     const dirs = (opts.dir as string[] | undefined) ?? [];
-    const sources =
-      dirs.length > 0
-        ? /** `--dir` infiere el formato por el path (`.claude` → Claude Code). */
-          dirs.map((dir) => ({
-            agent: (dir.includes(".claude") ? "claude" : "pi") as IngestAgent,
-            dir,
-          }))
-        : defaultSources();
     const capChars = Number(opts.cap ?? DEFAULT_CAP_CHARS);
     const top = Number(opts.top ?? 0);
     if (!Number.isInteger(top) || top < 0) {
@@ -618,13 +637,52 @@ program
       process.exitCode = 1;
       return;
     }
+
+    // Ventana temporal: el ÚNICO filtro por defecto (los filtros por path
+    // pierden historia real: un proyecto renombrado tiene un cwd que ya no
+    // existe, y esa es justo la memoria que sirve).
+    const parsed = parseSince(opts.since);
+    if ("error" in parsed) {
+      console.error(`✗ ${parsed.error}`);
+      process.exitCode = 1;
+      return;
+    }
+    const since = parsed.since;
+    const windowDays = parsed.days;
+
     try {
-      const result = await scanTranscripts({ sources, capChars });
-      if (opts.json) {
-        console.log(JSON.stringify(result, null, 2));
-      } else {
-        console.log(formatScan(result, top));
+      const scan = await scanTranscripts({
+        dirs,
+        capChars,
+        since: since ?? undefined,
+        includeTemp: Boolean(opts.includeTemp),
+      });
+
+      if (opts.scan) {
+        if (opts.json) console.log(JSON.stringify(scan, null, 2));
+        else console.log(formatScan(scan, top));
+        return;
       }
+
+      const missingCwd = scan.origins.filter(
+        (o) => o.cwd !== "" && !dirExists(o.cwd),
+      ).length;
+      const plan = buildPlan(
+        { scan, missingCwd },
+        { windowDays, model: null, writable: false },
+      );
+
+      if (opts.json) {
+        console.log(JSON.stringify(plan, null, 2));
+        return;
+      }
+      console.log(formatPlan(plan, { windowDays }));
+
+      if (!plan.hasSomething) {
+        console.log("\nNo hay nada para ingestar.");
+        return;
+      }
+      // La escritura se habilita con `--backfill` (próximo paso).
     } catch (err) {
       console.error(`✗ ${String(err)}`);
       process.exitCode = 1;
