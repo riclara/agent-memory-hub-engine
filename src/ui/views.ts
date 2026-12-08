@@ -21,6 +21,7 @@ import type {
   SettingsSnapshot,
 } from "../settings/service.js";
 import { nextRuns, parseCron } from "../curator/schedule.js";
+import { RECORD_TYPES, STATE_TRANSITIONS } from "../memory/types.js";
 import { CURATOR_MAX_TIMEOUT_MS } from "../curator/types.js";
 import {
   estadoBadge,
@@ -200,10 +201,79 @@ export function recordsListView(records: RecordRow[], f: RecordsFilters): string
 
 // --- Record completo ---------------------------------------------------
 
+/**
+ * Acciones de escritura sobre un record (D11 ya no es solo lectura):
+ * editar contenido/metadatos y cambiar el estado con justificación.
+ *
+ * El cambio de estado incluye la REACTIVACIÓN de un `debunked`, que el
+ * contrato exige con justificación explícita (`set_state`).
+ */
+function accionesRecord(
+  d: RecordDetail,
+  opts: { csrf?: string; flash?: { ok?: string; errors?: string[] } },
+): string {
+  if (opts.csrf === undefined) return "";
+  const csrfField = `<input type="hidden" name="csrf" value="${esc(opts.csrf)}">`;
+  const flash =
+    opts.flash?.ok !== undefined
+      ? `<p class="banner ok">${esc(opts.flash.ok)}</p>`
+      : (opts.flash?.errors ?? [])
+          .map((e) => `<p class="banner">${esc(e)}</p>`)
+          .join("");
+  // Transiciones válidas desde el estado actual (matriz D9), sin el propio.
+  const destinos = STATE_TRANSITIONS[d.estado].filter((e) => e !== d.estado);
+  return `<h2>Acciones</h2>
+    ${flash}
+    <section class="block">
+      <h3>Editar contenido</h3>
+      <form class="stack" method="post" action="/ui/records/${esc(d.id)}/edit">
+        ${csrfField}
+        <label>Texto
+          <textarea name="texto" rows="5" required>${esc(d.texto)}</textarea>
+        </label>
+        <label>Tipo
+          <select name="tipo">
+            ${RECORD_TYPES.map(
+              (t) =>
+                `<option value="${t}"${t === d.tipo ? " selected" : ""}>${t}</option>`,
+            ).join("")}
+          </select>
+        </label>
+        <label>Keywords (separadas por coma)
+          <input name="keywords" value="${esc(d.keywords.join(", "))}">
+        </label>
+        <p class="muted small">Si el texto cambia, se re-vectoriza (la búsqueda semántica queda al día).</p>
+        <button type="submit">Guardar cambios</button>
+      </form>
+    </section>
+    <section class="block">
+      <h3>Cambiar estado</h3>
+      ${d.estado === "debunked" ? `<p class="muted small">Este record está <code>debunked</code>. Reactivarlo exige justificación: queda auditado en el historial.</p>` : ""}
+      <form class="stack" method="post" action="/ui/records/${esc(d.id)}/state">
+        ${csrfField}
+        <label>Estado destino
+          <select name="estado">
+            ${destinos
+              .map((e) => `<option value="${e}">${e}</option>`)
+              .join("")}
+          </select>
+        </label>
+        <label>Justificación (obligatoria, queda auditada)
+          <input name="justificacion" required placeholder="por qué cambia de estado">
+        </label>
+        <p class="muted small">Transiciones válidas desde <code>${esc(d.estado)}</code>: ${destinos
+          .map((e) => `<code>${e}</code>`)
+          .join(", ")} (matriz D9).</p>
+        <button type="submit">Aplicar transición</button>
+      </form>
+    </section>`;
+}
+
 export function recordDetailView(
   d: RecordDetail,
   tracks: TrackSummary[],
   feedback: FeedbackNote[] = [],
+  opts: { csrf?: string; flash?: { ok?: string; errors?: string[] } } = {},
 ): string {
   const disputedBanner =
     d.estado === "disputed"
@@ -309,6 +379,7 @@ export function recordDetailView(
     <h2>Relaciones</h2>
     ${relaciones}
     ${tracksSection}
+    ${accionesRecord(d, opts)}
     <h2>Historial de estados</h2>
     ${historial}
     <p><a href="/ui/records">← volver al listado</a></p>`,

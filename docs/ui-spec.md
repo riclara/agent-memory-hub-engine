@@ -111,6 +111,14 @@ de revisión vacía.
     `merged_into` → cada una linquea al record destino con su estado.
   - Si el estado es `disputed`: banner destacando las dos caras
     (D9) con enlace a la otra versión.
+- **Acciones** (escritura desde la UI, todas con CSRF y auditadas):
+  - *Editar contenido* (`POST /ui/records/:id/edit`): texto, tipo y keywords.
+    Si el texto cambia se **re-vectoriza** (la búsqueda semántica queda al
+    día). Errores del contrato → 400/404/409 con el motivo y sin cambios.
+  - *Cambiar estado* (`POST /ui/records/:id/state`): selector con las
+    transiciones válidas desde el estado actual (matriz D9) + justificación
+    **obligatoria**. Es la vía para **reactivar un `debunked`**, que el
+    contrato exige justificar; queda en el historial con actor `ui`.
 - **Historial de estados**: tabla de `record_state_changes`
   (de → a, actor, fecha, justificación).
 - **Feedback**: conteo useful/contradicts + últimas notas.
@@ -267,12 +275,16 @@ Los DTO de `review_queue` son aditivos: suman `accion_sugerida` y
 - Sin token (o `token: ""`, que se normaliza a `null`): **el bind se
   fuerza a `127.0.0.1`** aunque `server.host` sea `0.0.0.0` (`resolveUiBind`,
   D2). La UI nunca queda expuesta en la red sin autenticación.
+- **Host/Origin** (DNS rebinding): el `Host` debe estar en la allowlist
+  derivada del bind. Un `Origin` presente y distinto del permitido → 403. Un
+  **`Origin: null`** (origen opaco: webview, iframe `sandbox`, `file://`) se
+  trata como "sin Origin": no se puede validar, el Host ya se validó y toda
+  escritura exige el token CSRF del HTML.
 
 ## Fuera de alcance (fase 2+)
 
-- Edición/creación de records desde la UI (la excepción es
-  `/ui/config`, H9).
-- Resolver revisión con botones.
+- Creación de records desde la UI (se crean vía MCP/ingesta).
+- Borrado de records o de raws (el archivado es tiering, no borrado).
 - Grafos de relaciones visuales (typeahead de backlinks).
 - Export a vault MD.
 - Cambiar el modelo de embeddings desde la UI (requiere reindexar, D4).

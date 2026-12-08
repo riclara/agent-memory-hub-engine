@@ -39,6 +39,16 @@
   y reanudable por offset (`ingest_state`, migración 008); una transacción
   por turno con el embedding afuera. Admite `--dry-run`, `--limit` y ventana
   temporal; pedir una ventana más amplia reprocesa sin duplicar.
+- **Editar un record y cambiar su estado desde `/ui/records/:id`**: texto,
+  tipo y keywords (re-vectoriza si cambia el texto) y selector de estado con
+  las transiciones válidas de la matriz D9 + justificación obligatoria — lo
+  que permite **reactivar un `debunked`** con auditoría (`POST
+  /ui/records/:id/edit` y `/state`, CSRF).
+- **`Origin: null` ya no bloquea la UI**: un webview, un iframe `sandbox` o
+  `file://` mandan un origen opaco que no se puede validar; se trata como
+  "sin Origin" (el Host se sigue validando y toda escritura exige CSRF), así
+  que entrar por ahí ya no devuelve «Origin no permitido (null)». Un Origin
+  real ajeno sigue rechazándose.
 - **Contradicciones: la decisión de fondo, desde la UI**. El curador no
   sugiere acción para una contradicción (no elige bando), así que aceptar el
   item no cambiaba nada. Ahora, en el item con dos caras:

@@ -300,6 +300,29 @@ describe("P1-1: /ui rechaza Host/Origin ajenos (DNS rebinding)", () => {
     expect(res.text).toContain("Origin no permitido");
   });
 
+  it("Origin: null (origen opaco) + Host válido → pasa (webview/iframe sandbox)", async () => {
+    // Un webview o un iframe sandbox manda `Origin: null`. No se puede
+    // validar contra la allowlist, así que se trata como "sin Origin": el
+    // Host ya se validó y las escrituras exigen CSRF.
+    const port = await makeServer(CFG);
+    const res = await rawRequest(port, "GET", "/ui", {
+      host: "127.0.0.1:9999",
+      origin: "null",
+    });
+    expect(res.status).not.toBe(403);
+    expect(res.text).not.toContain("Origin no permitido");
+  });
+
+  it("Origin: null con Host AJENO → 403 (el Host sigue siendo la defensa)", async () => {
+    const port = await makeServer(CFG);
+    const res = await rawRequest(port, "GET", "/ui", {
+      host: "evil.example",
+      origin: "null",
+    });
+    expect(res.status).toBe(403);
+    expect(res.text).toContain("Host no permitido");
+  });
+
   it("sin Origin y Host válido → no lo frena el middleware de seguridad", async () => {
     const port = await makeServer(CFG);
     const res = await rawRequest(port, "GET", "/ui", { host: "127.0.0.1:9999" });

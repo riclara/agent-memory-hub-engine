@@ -292,17 +292,21 @@ export function createUiApp(
         );
       }
       const origin = c.req.header("Origin");
-      // Un `Origin: null` (contexto de origen opaco: iframe sandbox,
-      // webview, file://) no se puede validar por allowlist. Para los POST
-      // de /ui/config se deja pasar SOLO si el handler valida el token
-      // CSRF del formulario (ver abajo): un sitio ajeno también manda
-      // `null`, pero no puede leer el token del HTML. El Host ya se validó.
-      const opaqueSettingsPost =
-        origin === "null" &&
-        c.req.method === "POST" &&
-        c.req.path.startsWith("/ui/config/");
+      // `Origin: null` es un ORIGEN OPACO (iframe sandbox, webview, `file://`,
+      // algunas extensiones): no se puede validar contra la allowlist, así que
+      // se trata igual que "sin Origin" —caso que ya se permite para clientes
+      // no-browser—. Por qué es seguro:
+      //   1. el Host ya se validó arriba: la protección contra DNS rebinding
+      //      (lo que este middleware existe para frenar) sigue en pie;
+      //   2. leer el HTML de otro origen está bloqueado por SOP;
+      //   3. TODAS las escrituras de la UI exigen el token CSRF embebido en
+      //      ese HTML, que un sitio ajeno no puede leer.
+      // Ojo: un Origin REAL distinto del permitido sigue rechazándose; los
+      // navegadores mandan un Origin concreto en requests cross-origin
+      // normales (solo los contextos opacos mandan `null`).
+      const opaqueOrigin = origin === "null";
       if (
-        !opaqueSettingsPost &&
+        !opaqueOrigin &&
         allowedOrigins.size > 0 &&
         origin !== undefined &&
         !originAllowed(origin, host)
@@ -387,15 +391,102 @@ export function createUiApp(
   );
 
   // 3. Record completo (MD + provenance + relaciones + historial).
+  /** Render del detalle (lo comparten GET y los POST de acciones). */
+  const renderRecord = async (
+    id: string,
+    flash?: { ok?: string; errors?: string[] },
+    status: 200 | 400 | 404 | 409 = 200,
+  ): Promise<{ html: string; status: 200 | 400 | 404 | 409 }> => {
+    const detail = await service.get(id);
+    const tracks = await service.getTracksForRecord(id);
+    const feedback = await service.getRecentFeedback(id, 5);
+    return {
+      status,
+      html: recordDetailView(detail, tracks, feedback, {
+        csrf: csrfToken,
+        ...(flash === undefined ? {} : { flash }),
+      }),
+    };
+  };
+
   app.get("/ui/records/:id", auth, (c) =>
     renderPage(c, async () => {
-      const id = reqParam(c, "id");
-      const detail = await service.get(id);
-      const tracks = await service.getTracksForRecord(id);
-      const feedback = await service.getRecentFeedback(id, 5);
-      return recordDetailView(detail, tracks, feedback);
+      const { html } = await renderRecord(reqParam(c, "id"));
+      return html;
     }),
   );
+
+  /** Error de escritura → status del contrato + flash en la misma página. */
+  const recordWriteError = async (
+    id: string,
+    err: unknown,
+  ): Promise<Response> => {
+    const message = err instanceof ToolError ? err.message : String(err);
+    const code = err instanceof ToolError ? err.code : "internal";
+    const status =
+      code === "not_found" ? 404 : code === "validation" ? 400 : 409;
+    const out = await renderRecord(
+      id,
+      { errors: [message] },
+      status as 400 | 404 | 409,
+    );
+    return new Response(out.html, {
+      status: out.status,
+      headers: { "content-type": "text/html; charset=UTF-8" },
+    });
+  };
+
+  // Editar contenido/metadatos (`update_record`). Re-vectoriza si cambia el
+  // texto: la búsqueda semántica queda al día.
+  app.post("/ui/records/:id/edit", auth, async (c) => {
+    const body = await c.req.parseBody();
+    if (!validCsrf(typeof body.csrf === "string" ? body.csrf : undefined)) {
+      return c.text("Forbidden: token CSRF inválido o ausente.", 403);
+    }
+    const id = reqParam(c, "id");
+    const keywords =
+      typeof body.keywords === "string"
+        ? body.keywords
+            .split(",")
+            .map((k) => k.trim())
+            .filter((k) => k.length > 0)
+        : undefined;
+    try {
+      await service.updateRecord({
+        id,
+        texto: typeof body.texto === "string" ? body.texto : undefined,
+        tipo: typeof body.tipo === "string" ? body.tipo : undefined,
+        keywords,
+      });
+      const out = await renderRecord(id, { ok: "Record actualizado." });
+      return c.html(out.html, out.status);
+    } catch (err) {
+      return recordWriteError(id, err);
+    }
+  });
+
+  // Cambiar el estado con justificación (matriz D9). Cubre la REACTIVACIÓN
+  // de un `debunked`, que el contrato exige justificar.
+  app.post("/ui/records/:id/state", auth, async (c) => {
+    const body = await c.req.parseBody();
+    if (!validCsrf(typeof body.csrf === "string" ? body.csrf : undefined)) {
+      return c.text("Forbidden: token CSRF inválido o ausente.", 403);
+    }
+    const id = reqParam(c, "id");
+    try {
+      const r = await service.setState({
+        id,
+        estado: String(body.estado ?? ""),
+        justificacion: String(body.justificacion ?? ""),
+      });
+      const out = await renderRecord(id, {
+        ok: `Estado actualizado a ${r.estado} (transición auditada).`,
+      });
+      return c.html(out.html, out.status);
+    } catch (err) {
+      return recordWriteError(id, err);
+    }
+  });
 
   // 4. Raw entry (evidencia cruda + records que la citan).
   const archDir =

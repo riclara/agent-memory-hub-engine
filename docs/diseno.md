@@ -236,7 +236,9 @@ el resto.
 
 ## Fuera de alcance v1
 - Sincronización multi-máquina (data dir local).
-- Edición desde la interfaz web (la interfaz es solo lectura, D11).
+- Creación de records desde la interfaz web (la UI **sí** edita: config,
+  revisión, estado de un record y recuperación de texto archivado; D11
+  revisada).
 - Export del vault MD / a disco (fase posterior, D11).
 - Señales de confianza automáticas por frecuencia de uso (fase 2; el
   feedback explícito sí está en v1, ver D10).
