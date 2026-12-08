@@ -1,12 +1,12 @@
 # Review — Paso 5a (auditoría de dictámenes, P2‑8)
 
-- **Rama**: `feat/curator-decisions-audit` @ `543b694` (4 commits sobre `main` @ `8483cbd`), árbol limpio.
-- **Gates**: `typecheck` OK · `lint` OK · `build` OK · `npm test` **335/335**.
+- **Rama**: `feat/curator-decisions-audit` @ `243bf34` (5 commits + review, rebaseada sobre `main` @ `8483cbd`), árbol limpio.
+- **Gates**: `typecheck` OK · `lint` OK · `build` OK · `npm test` **337/337**.
 - **Migración**: aplicada sobre una copia del data dir real: `schema_migrations` = 001–005, `curator_decisions` = 0 filas, datos intactos (42 records / 9 raw / 27 jobs), 001–004 sin tocar.
 
 ---
 
-## Veredicto: **APROBADO**, con 1 P2 (completitud de la auditoría) y 4 nits
+## Veredicto: **APROBADO**. A1/A3/A2/A4/A5 resueltos (ver Addendum); queda **T1** (higiene de tests).
 
 El objetivo de P2‑8 se cumple: cada dictamen (incluido `skip`) deja fila, dentro de la tx, sin cambiar comportamiento. Los tests son genuinos y la migración es aditiva.
 
@@ -98,11 +98,61 @@ Una fila por dictamen con `a`/`b` (texto completo). Con curador periódico la ta
 3. A2/A4/A5: deuda menor / documentación.
 4. Después del merge: reiniciar el hub para que aplique 005; verificar `doctor` y que un `skip` real deje fila. Tag `v0.1.2` junto con 5b/5c cuando estén.
 
-## Commits revisados
+---
+
+## Addendum — resolución post-review
+
+**Estado: A1/A3/A2/A4/A5 resueltos; queda T1 (higiene de tests).**
+
+### A1 — RESUELTO
+
+- `005` ampliada in-place (nunca aplicada al data dir real): `provider text` y
+  `thresholds jsonb NOT NULL DEFAULT '{}'`.
+- `CuratorDecisionRow` + `insertDecision` bindean ambos; `auditDecision` recibe
+  `decision.id` y `deps.thresholds`.
+- Test del `skip` afirma `provider="mock-decision"` y `thresholds={high:0.9,low:0.5}`.
+- Re-verificado por el revisor sobre copia fresca del data dir: `doctor` aplica 005,
+  `information_schema` muestra las 12 columnas, 0 filas, datos intactos.
+
+### A3 — RESUELTO
+
+- Corroboración auditada (4.º kind, con `a`=record y `record_ids`).
+- Rollback: embed del 2.º destilado falla dentro de la tx → 0 filas en
+  `curator_decisions` + job `failed`.
+
+### A2/A4/A5 — RESUELTO
+
+- `docs/schema.md §3c` documenta que el record nuevo queda trazable por `raw_ids`
+  (auditoría pre-acción, por diseño para cubrir `skip`) y la retención sin purga
+  como deuda operativa.
+- Newline final en 005; sin `?? null` redundante.
+
+### T1 (P2, higiene de tests) — `pack-install` usa un data dir persistente
+
+`test/pack-install.test.ts` L35:
+
+```ts
+const PERSISTENT_DATA_DIR = path.join(os.tmpdir(), "amh-pack-install-data");
+```
+
+Se reutiliza entre corridas para cachear el modelo (~125 MB), pero también
+persiste **PGlite y `schema_migrations`**. Cualquier cambio en una migración ya
+aplicada (exactamente lo que pasó al ampliar 005 en A1) hace fallar
+`npm test` con `MigrationChecksumError` hasta borrar el dir a mano — el
+incidente reportado. Es determinista, no flake, y va a repetirse en cada
+iteración de review que toque una migración (5b/006-007 incluidas).
+
+**Fix sugerido**: data dir por corrida (`<tmp>/hub-data`) + cache de modelos
+compartido, p. ej. symlink `<tmp>/hub-data/models` → `<tmp>/amh-pack-install-models`
+(o `fs.cp` una vez). Alternativa: incluir un hash de `src/db/migrations` en el
+nombre del dir. No borrar el cache de modelos (evita la descarga).
+
+## Commits revisados (post-rebase)
 
 ```
-be08f5d feat(db): migración 005 curator_decisions (auditoría de dictámenes, P2-8)
-b8484cd feat(curator): registra cada dictamen (incluido skip) dentro de la tx
-969ea16 test(curator): skip/type/contradiction auditados + schema h1
-543b694 docs: curator_decisions en schema/curator/CHANGELOG y P2-8 cerrado
+7f2c726 feat(db): migración 005 curator_decisions (auditoría de dictámenes, P2-8)
+79a1208 feat(curator): registra cada dictamen (incluido skip) dentro de la tx
+63c2817 test(curator): skip/type/contradiction auditados + schema h1
+2cace54 docs: curator_decisions en schema/curator/CHANGELOG y P2-8 cerrado
+243bf34 docs(qa): review del paso 5a (auditoría de dictámenes)
 ```
