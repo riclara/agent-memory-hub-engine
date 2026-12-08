@@ -40,6 +40,13 @@ import {
 import { SettingsService } from "./settings/index.js";
 import { createMcpHandler } from "./mcp/index.js";
 import { buildServiceUnit } from "./systemd.js";
+import {
+  DEFAULT_CAP_CHARS,
+  defaultSources,
+  formatScan,
+  scanTranscripts,
+  type IngestAgent,
+} from "./ingest/index.js";
 import { VERSION } from "./version.js";
 
 const DEFAULT_DATA_DIR = path.join(
@@ -563,6 +570,64 @@ program
       );
     } finally {
       await store.close();
+    }
+  });
+
+// Ingesta de transcripts de agentes (captura involuntaria sin hooks: el
+// hub lee los .jsonl que el agente ya escribe). Hoy SOLO la fase de
+// medición, que es de solo lectura: no abre el store ni escribe nada, así
+// que se puede correr con el hub arriba.
+program
+  .command("ingest")
+  .description(
+    "Ingesta de transcripts de agentes (hoy: solo --scan, que no escribe nada)",
+  )
+  .option("--scan", "mide qué hay en los transcripts sin escribir nada")
+  .option(
+    "--dir <dirs...>",
+    "directorios a escanear (default: ~/.pi/agent/sessions y ~/.claude/projects)",
+  )
+  .option(
+    "--cap <chars>",
+    `cap por turno en caracteres (default ${DEFAULT_CAP_CHARS})`,
+  )
+  .option("--top <n>", "mostrar solo los N orígenes más grandes (0 = todos)", "0")
+  .option("--json", "salida JSON (para scripting)")
+  .action(async (opts) => {
+    if (!opts.scan) {
+      console.error(
+        "Por ahora solo está implementado `amh ingest --scan` (sin escrituras).\n" +
+          "El backfill y el watch agregan ingest_state, origin_event_id y redacción.",
+      );
+      process.exitCode = 1;
+      return;
+    }
+    const dirs = (opts.dir as string[] | undefined) ?? [];
+    const sources =
+      dirs.length > 0
+        ? /** `--dir` infiere el formato por el path (`.claude` → Claude Code). */
+          dirs.map((dir) => ({
+            agent: (dir.includes(".claude") ? "claude" : "pi") as IngestAgent,
+            dir,
+          }))
+        : defaultSources();
+    const capChars = Number(opts.cap ?? DEFAULT_CAP_CHARS);
+    const top = Number(opts.top ?? 0);
+    if (!Number.isInteger(top) || top < 0) {
+      console.error(`✗ --top inválido: ${String(opts.top)}`);
+      process.exitCode = 1;
+      return;
+    }
+    try {
+      const result = await scanTranscripts({ sources, capChars });
+      if (opts.json) {
+        console.log(JSON.stringify(result, null, 2));
+      } else {
+        console.log(formatScan(result, top));
+      }
+    } catch (err) {
+      console.error(`✗ ${String(err)}`);
+      process.exitCode = 1;
     }
   });
 

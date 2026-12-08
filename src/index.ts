@@ -23,5 +23,8 @@ export * as curator from "./curator/index.js";
 // editable (modelos del curador + schedule).
 export * as ui from "./ui/index.js";
 export * as settings from "./settings/index.js";
+// Ingesta de transcripts (captura involuntaria). Hoy solo la fase de
+// medición, que es de solo lectura.
+export * as ingest from "./ingest/index.js";
 // H8: el transporte MCP Streamable HTTP + las 12 tools del contrato.
 export * as mcp from "./mcp/index.js";
