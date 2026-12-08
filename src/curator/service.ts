@@ -75,6 +75,7 @@ export async function buildCuratorDeps(
       curator.url,
       curator.model,
       curator.api_key,
+      (curator as { http_timeout_ms?: number }).http_timeout_ms,
     );
   }
 
@@ -116,7 +117,7 @@ export async function buildCuratorDeps(
     opts.dataDir === undefined
       ? {}
       : {
-          beforeRun: async (): Promise<void> => {
+          beforeRun: async (signal?: AbortSignal): Promise<void> => {
             await runAutoIngest(
               {
                 pg,
@@ -125,7 +126,10 @@ export async function buildCuratorDeps(
                 agentId: "ingest",
                 ...(opts.home === undefined ? {} : { home: opts.home }),
               },
-              { phases: "ingest" },
+              {
+                phases: "ingest",
+                ...(signal === undefined ? {} : { signal }),
+              },
             );
           },
           afterRun: async (): Promise<void> => {
@@ -142,9 +146,11 @@ export async function buildCuratorDeps(
           },
         };
 
+  const batchChars = (curator as { batch_chars?: number } | null)?.batch_chars;
   return {
     pg,
     embeddings,
+    ...(batchChars === undefined ? {} : { batchChars }),
     decision: decisionProvider,
     ...auto,
     llm,

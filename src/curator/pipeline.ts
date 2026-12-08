@@ -90,7 +90,15 @@ export interface CuratorDeps {
    * falla, la corrida sigue — la memoria es valiosa pero no puede tumbar
    * la curación.
    */
-  beforeRun?: () => Promise<void>;
+  /**
+   * Presupuesto de caracteres por lote de destilado. La latencia del LLM
+   * crece superlineal con el prompt (medido: 19 KB → 120 s), así que el lote
+   * se corta por TAMAÑO; `batch_size` queda como tope de cantidad.
+   */
+  batchChars?: number;
+  /** Timeout HTTP por request al LLM (`config.curator.http_timeout_ms`). */
+  httpTimeoutMs?: number;
+  beforeRun?: (signal?: AbortSignal) => Promise<void>;
   /** Gancho DESPUÉS de aplicar (retención: archivar lo vencido). */
   afterRun?: () => Promise<void>;
 }
@@ -252,7 +260,7 @@ async function runCuratorInner(
   // watermark, así el mismo run los destila. Corre fuera de cualquier tx.
   if (deps.beforeRun !== undefined) {
     try {
-      await deps.beforeRun();
+      await deps.beforeRun(signal);
     } catch (err) {
       console.warn(`[amh] ingesta previa a la curación: ${String(err)}`);
     }
@@ -390,6 +398,35 @@ interface ApplyCtx {
   resumen: CuratorSummary;
 }
 
+/**
+ * Parte una lista de raws en grupos cuyo total de caracteres no supere
+ * `maxChars` (un raw que ya lo supera va solo: no se puede partir).
+ * Mantiene el orden, que es lo que exige el watermark.
+ */
+export function splitByChars<T extends { text: string }>(
+  raws: readonly T[],
+  maxChars: number,
+): T[][] {
+  if (maxChars <= 0) return [raws.slice()];
+  const out: T[][] = [];
+  let cur: T[] = [];
+  let used = 0;
+  for (const r of raws) {
+    const n = r.text.length;
+    if (cur.length > 0 && used + n > maxChars) {
+      out.push(cur);
+      cur = [];
+      used = 0;
+    }
+    cur.push(r);
+    used += n;
+  }
+  if (cur.length > 0) out.push(cur);
+  return out;
+}
+
+const DEFAULT_BATCH_CHARS = 24_000;
+
 async function runBatchLoop(
   deps: CuratorDeps,
   batchSize: number,
@@ -408,17 +445,26 @@ async function runBatchLoop(
     const raws = await probe.listRawAfter(cursor, batchSize);
     if (raws.length === 0) break;
 
+    // Sub-lotes por PRESUPUESTO DE CARACTERES: un lote de 20 raws reales puede
+    // ser 120 KB de prompt (latencia >2 min y timeout del provider). Cada
+    // sub-lote se destila y commitea por separado (el watermark avanza con
+    // cada uno), así un fallo no pierde lo anterior.
+    const grupos = splitByChars(
+      raws,
+      deps.batchChars ?? DEFAULT_BATCH_CHARS,
+    );
+    for (const grupo of grupos) {
     // Embeddings del destilado fuera de la tx (provider externo/pesado);
     // el signal le viaja al provider (timeout HTTP propio + abort externo).
     const destilados = await llm.distill(
-      raws.map((r) => ({ id: r.id, text: r.text })),
+      grupo.map((r) => ({ id: r.id, text: r.text })),
       { signal },
     );
     throwIfAborted(signal);
 
-    const idsLote = new Set(raws.map((r) => r.id));
-    // El watermark avanza al último raw del lote (orden created_at,id).
-    const last = raws[raws.length - 1];
+    const idsLote = new Set(grupo.map((r) => r.id));
+    // El watermark avanza al último raw del grupo (orden created_at,id).
+    const last = grupo[grupo.length - 1];
     const cursorLote: Watermark = {
       at: last.createdAt.toISOString(),
       id: last.id,
@@ -456,8 +502,11 @@ async function runBatchLoop(
 
     // El watermark es exactamente lo que la tx commiteó (misma instancia
     // de proceso + lock de corrida): no hace falta re-leerlo.
-    cursor = cursorLote;
-    resumen.raw_procesados += raws.length;
+      // Avanza por GRUPO: lo ya destilado no se reprocesa si el siguiente
+      // falla (misma garantía que antes, con granularidad más fina).
+      cursor = cursorLote;
+      resumen.raw_procesados += grupo.length;
+    }
   }
 }
 

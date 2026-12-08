@@ -369,3 +369,27 @@ describe("filtros declarativos: prompts inyectados y orígenes ruidosos", () => 
     expect(scan.topPrefixes[0].prefix).toContain("You are working inside Orca");
   });
 });
+
+describe("config del curador: timeouts y lote por tamaño", () => {
+  it("acepta http_timeout_ms y batch_chars válidos y rechaza fuera de rango", async () => {
+    await setConfig(store.pg, "curator", {
+      url: "http://127.0.0.1:4000",
+      model: "m",
+      timeout_ms: 0,
+      http_timeout_ms: 300000,
+      batch_chars: 12000,
+    });
+    expect((await validateConfig(store.pg)).ok).toBe(true);
+
+    for (const bad of [
+      { http_timeout_ms: 10 },
+      { http_timeout_ms: 9_000_000 },
+      { batch_chars: 10 },
+      { batch_chars: "muchos" },
+    ]) {
+      await setConfig(store.pg, "curator", { url: "http://x", model: "m", ...bad });
+      const v = await validateConfig(store.pg);
+      expect(v.ok, JSON.stringify(bad)).toBe(false);
+    }
+  });
+});

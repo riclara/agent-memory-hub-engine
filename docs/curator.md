@@ -218,6 +218,15 @@ de insertarse (misma ronda o la siguiente).
   un cambio desde `/ui/config` se aplica en el próximo tick (≤30 s). Un
   cron inválido guardado por fuera de la UI desactiva el schedule y se
   loguea (nunca se corre con una expresión que no parsea).
+- **Lote por tamaño, no por cantidad (medido en E2E):** la latencia del LLM
+  crece superlineal con el prompt (2 raws/1 KB → 12 s; 5/3 KB → 20 s;
+  10/6 KB → 30 s; **20/19 KB → 120 s**). El lote de destilado se corta por
+  **presupuesto de caracteres** (`config.curator.batch_chars`, default 24 KB);
+  `batch_size` queda como tope de cantidad. Cada sub-lote se destila y
+  commitea por separado (el watermark avanza por sub-lote).
+- **Timeout HTTP del provider** (`config.curator.http_timeout_ms`, default
+  180 s): con los 60 s fijos, un `distill` de 20 raws reales fallaba siempre.
+  Es distinto del timeout de la corrida (`timeout_ms`).
 - **Timeout cooperativo (deuda H8 cerrada):** `config.curator.timeout_ms`
   (default de todas las corridas; **default 30 min**, `0` = sin timeout)
   y `run_curator.timeout_ms` / `amh curate --timeout-ms` (sobreescriben

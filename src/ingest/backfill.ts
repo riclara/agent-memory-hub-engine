@@ -167,6 +167,12 @@ export interface BackfillOptions {
   limit?: number;
   /** Conteo sin escribir (no usa embeddings). */
   dryRun?: boolean;
+  /**
+   * Aborta la ingesta (timeout de la corrida del curador). Se chequea antes de
+   * cada turno y antes de embeber: sin esto, un `beforeRun` colgado seguía
+   * ingiriendo todo el corpus y el timeout de la corrida no lo detenía.
+   */
+  signal?: AbortSignal;
   /** Se llama por cada turno procesado (progreso / tests). */
   onTurn?: (info: { origin: string; ingested: boolean }) => void;
 }
@@ -227,6 +233,8 @@ export async function runBackfill(
   }
 
   const store = new IngestStore(deps.pg as unknown as SqlExecutor);
+  /** Chequeo del abort en función aparte: evita el narrowing de TS. */
+  const aborted = (): boolean => opts.signal?.aborted === true;
   // Filtros declarativos (compilados una vez). Ver docs/ingesta.md §11.
   const skip = (opts.skipPatterns ?? [])
     .filter((p) => p.trim() !== "")
@@ -272,6 +280,7 @@ export async function runBackfill(
       let fileTurns = 0;
       try {
         for await (const turn of src.adapter.turns(file, parseOpts(offset))) {
+          if (aborted()) return summary;
           summary.turns += 1;
           if (!inWindow(turn.ts, { capChars: opts.capChars, since: opts.since })) {
             summary.outOfWindow += 1;
@@ -301,6 +310,7 @@ export async function runBackfill(
           } else {
             // Fuera de la tx: el embed es compute pesado y PGlite serializa
             // todas las queries con un mutex (lección del curador).
+            if (aborted()) return summary;
             const [vec] = await deps.embeddings.embed([red.text]);
             const inserted = await deps.pg.transaction(async (tx) => {
               const exec = tx as unknown as SqlExecutor;

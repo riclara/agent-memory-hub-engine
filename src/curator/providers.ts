@@ -17,7 +17,13 @@ import type {
 } from "./types.js";
 import type { RecordType } from "../memory/types.js";
 
-const FETCH_TIMEOUT_MS = 60_000;
+/**
+ * Timeout HTTP por request a un provider. 60 s era poco: un `distill` de 20
+ * raws reales (~19 KB de prompt) midió 120 s con un modelo con razonamiento, y
+ * el lote SIEMPRE fallaba. Default 180 s y configurable por
+ * `config.curator.http_timeout_ms`.
+ */
+const FETCH_TIMEOUT_MS = 180_000;
 
 /**
  * POST JSON con DOS timeouts combinados:
@@ -44,9 +50,10 @@ async function postJson(
   what: string,
   opts?: ProviderCallOptions,
   apiKey?: string,
+  timeoutMs: number = FETCH_TIMEOUT_MS,
 ): Promise<unknown> {
   const outerSignal = opts?.signal;
-  const httpTimeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const httpTimeout = AbortSignal.timeout(timeoutMs);
   const signal = outerSignal
     ? AbortSignal.any([outerSignal, httpTimeout])
     : httpTimeout;
@@ -190,6 +197,11 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
     private readonly model: string,
     /** API key opcional (config.curator.api_key) → Authorization: Bearer. */
     private readonly apiKey?: string,
+    /**
+     * Timeout HTTP por request (`config.curator.http_timeout_ms`). Un
+     * `distill` de 20 raws reales mide ~120 s: con 60 s fallaba siempre.
+     */
+    private readonly httpTimeoutMs: number = FETCH_TIMEOUT_MS,
   ) {
     this.url = chatCompletionsUrl(url);
     this.id = `openai-compatible:${model}`;
@@ -213,6 +225,7 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
       "curador LLM",
       opts,
       this.apiKey,
+      this.httpTimeoutMs,
     );
     return chatContent(res);
   }

@@ -69,6 +69,8 @@ export interface AutoIngestDeps {
   agentId?: string;
   /** Home del usuario (inyectable en tests). */
   home?: string;
+  /** Aborta la pasada (lo usa el curador con el signal de la corrida). */
+  signal?: AbortSignal;
   log?: (msg: string) => void;
 }
 
@@ -96,6 +98,8 @@ export async function runAutoIngest(
      * DESPUÉS (los raws archivan su texto recién cuando ya se usaron).
      */
     phases?: "both" | "ingest" | "retention";
+    /** Aborta la pasada (timeout de la corrida del curador). */
+    signal?: AbortSignal;
   } = {},
 ): Promise<AutoIngestResult> {
   const phases = opts.phases ?? "both";
@@ -122,6 +126,7 @@ export async function runAutoIngest(
         since,
         skipPatterns: policy.skipPatterns,
         excludeOrigins: policy.excludeOrigins,
+        ...(opts.signal === undefined ? {} : { signal: opts.signal }),
       },
     );
   }

@@ -83,6 +83,12 @@ export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
     url: "",
     model: "",
     timeout_ms: DEFAULT_CURATOR_TIMEOUT_MS,
+    // Timeout HTTP por request al LLM (distinto del timeout de la corrida).
+    http_timeout_ms: 180_000,
+    // Presupuesto de caracteres por lote de destilado: la latencia crece
+    // superlineal con el prompt (19 KB → 120 s medido), así que el lote se
+    // corta por tamaño y no solo por cantidad de raws.
+    batch_chars: 24_000,
     api_key: "",
   },
   // D12: decisiones tipadas (Jev u otro System One).
@@ -189,8 +195,29 @@ export function validateCuratorValue(value: unknown): string[] {
     url?: unknown;
     model?: unknown;
     timeout_ms?: unknown;
+    http_timeout_ms?: unknown;
+    batch_chars?: unknown;
     api_key?: unknown;
   } | null;
+
+  // Opcional: timeout HTTP por request (1 s .. 30 min).
+  if (curator && curator.http_timeout_ms !== undefined) {
+    const v = curator.http_timeout_ms;
+    if (!isFiniteNumber(v) || !Number.isInteger(v) || v < 1000 || v > 1_800_000) {
+      errors.push(
+        `config.curator.http_timeout_ms inválido (${String(v)}): entero entre 1000 y 1800000`,
+      );
+    }
+  }
+  // Opcional: presupuesto de caracteres por lote de destilado.
+  if (curator && curator.batch_chars !== undefined) {
+    const v = curator.batch_chars;
+    if (!isFiniteNumber(v) || !Number.isInteger(v) || v < 500 || v > 400_000) {
+      errors.push(
+        `config.curator.batch_chars inválido (${String(v)}): entero entre 500 y 400000`,
+      );
+    }
+  }
 
   // Opcional: absent/undefined = 0 (sin timeout, comportamiento
   // histórico). Entero en 0..CURATOR_MAX_TIMEOUT_MS; 0 desactiva.
