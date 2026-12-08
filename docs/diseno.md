@@ -255,8 +255,15 @@ el resto.
   (`#review-main`, `#records-main`, `#search-main`): la cola de revisión
   se resuelve sin recargar la página y los filtros actualizan en vivo.
   Sin JS / sin htmx todo sigue operando igual (forms POST/GET clásicos).
-  Pendiente: SSE para el estado del curador; `Alpine.js` solo si aparece
-  una necesidad de estado cliente real.
+  Pendiente: SSE para el estado del curador.
+- **Fase 3 (NO planificada — solo bajo demanda): `Alpine.js`.** El
+  dashboard es CRUD server-rendered: htmx cubre lo que depende del
+  servidor y el CSS puro (`<details>`, `:target`, `:has()`) lo local.
+  Alpine solo se agrega cuando aparezca un caso concreto de estado
+  cliente (p. ej. feedback «copiado» en code-blocks, panels que
+  recuerdan su estado entre navegadas). Si alguna vez se necesita
+  estado cliente complejo, la señal es islands con Preact, no más
+  sprinkles.
 
 ## Fuera de alcance v1
 - Sincronización multi-máquina (data dir local).
