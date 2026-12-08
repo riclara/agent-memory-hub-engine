@@ -14,7 +14,7 @@ import type { SettingsService } from "../settings/service.js";
 import type { IngestPlan } from "../ingest/index.js";
 import type { McpStats } from "../mcp/server.js";
 import { archiveDir as resolveArchiveDir } from "../memory/archive.js";
-import { REVIEW_STATUSES } from "../memory/types.js";
+import { REVIEW_STATUSES, type ReviewActionType } from "../memory/types.js";
 import { errorPage, loginPage, parseCookie } from "./render.js";
 import {
   estadoView,
@@ -647,6 +647,45 @@ export function createUiApp(
         errors: [`No se pudo resolver: ${message}`],
       }, status as 400 | 500);
       return c.html(html, status as 400 | 500);
+    }
+  });
+
+  // Aplicar una acción ELEGIDA por el humano en vez de la sugerida (p.ej.
+  // "quedarme con el texto nuevo" en un duplicado). Cierra el item como
+  // accepted; si la acción falla, la transacción revierte y sigue pendiente.
+  app.post("/ui/review/:id/action", auth, async (c) => {
+    const body = await c.req.parseBody();
+    if (!validCsrf(typeof body.csrf === "string" ? body.csrf : undefined)) {
+      return c.text(
+        "Forbidden: token CSRF inválido o ausente. Recargá /ui/review.",
+        403,
+      );
+    }
+    const id = reqParam(c, "id");
+    const tipo = String(body.accion ?? "");
+    try {
+      const { resumen } = await service.applyReviewAction({
+        itemId: id,
+        accion: {
+          tipo: tipo as ReviewActionType,
+          ...(typeof body.record_id === "string" && body.record_id !== ""
+            ? { record_id: body.record_id }
+            : {}),
+        },
+        nota: typeof body.nota === "string" ? body.nota : undefined,
+      });
+      const { html } = await renderReview("pending", { ok: resumen });
+      return c.html(html);
+    } catch (err) {
+      const message = err instanceof ToolError ? err.message : String(err);
+      const code = err instanceof ToolError ? err.code : "internal";
+      const status = code === "not_found" ? 404 : code === "validation" ? 400 : 409;
+      const { html } = await renderReview(
+        "pending",
+        { errors: [`No se pudo aplicar la acción: ${message}`] },
+        status as 400 | 500,
+      );
+      return c.html(html, status as 400 | 409 | 500);
     }
   });
 

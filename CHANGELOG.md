@@ -39,6 +39,14 @@
   y reanudable por offset (`ingest_state`, migración 008); una transacción
   por turno con el embedding afuera. Admite `--dry-run`, `--limit` y ventana
   temporal; pedir una ventana más amplia reprocesa sin duplicar.
+- **Acción `update` en la cola de revisión**: en un duplicado con dos
+  records, además de aceptar el `merge` sugerido podés elegir **«Quedarme con
+  el texto nuevo»**: el texto/keywords del record nuevo pisan al existente, se
+  re-vectoriza, se une la proveniencia y el nuevo queda `merged_into`
+  (`POST /ui/review/:id/action`). `REVIEW_ACTION_TYPES` es ahora la fuente
+  única de los tipos de acción: el ejecutor valida contra esa lista y la UI
+  explica cada uno con un mapa exhaustivo (agregar un tipo sin implementarlo
+  no compila).
 - **Editar un record y cambiar su estado desde `/ui/records/:id`**: texto,
   tipo y keywords (re-vectoriza si cambia el texto) y selector de estado con
   las transiciones válidas de la matriz D9 + justificación obligatoria — lo

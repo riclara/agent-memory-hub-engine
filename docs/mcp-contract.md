@@ -403,8 +403,8 @@ duplicados, baja confianza).
   "resumen": "string obligatorio — texto corto para UI/agente",
   "evidencia": { "...": "opcional — datos crudos del dictamen" },
   "accion_sugerida": {
-    "tipo": "promotion|link|merge|retype",
-    "record_id": "uuid opcional (objetivo para link/merge)",
+    "tipo": "promotion|link|merge|update|retype",
+    "record_id": "uuid opcional (objetivo para link/merge/update)",
     "estado": "record_state opcional (para promotion)",
     "tipo_destino": "record_type opcional (para retype)"
   }
@@ -413,6 +413,13 @@ duplicados, baja confianza).
 `resumen` es obligatorio para todo item que cree el sistema (H5/H6);
 no es una convención implícita. `tipo_destino` lo agrega H6 para la
 acción `retype` (cambio de tipo del record del item).
+
+`tipo` tiene una **fuente única** en el código (`REVIEW_ACTION_TYPES` en
+`memory/types.ts`): el ejecutor valida contra esa lista y la UI arma su
+explicación con un mapa exhaustivo sobre ese tipo, así que agregar un tipo sin
+implementarlo no compila. `update` (0.2.2) reemplaza el texto y las keywords
+del record objetivo con los del record del item, re-vectoriza y une la
+proveniencia; el record del item queda relacionado `merged_into`.
 
 ### `resolve_review` (D13)
 Cierra un item de revisión (decisión del humano, canalizada por el agente).
@@ -438,7 +445,8 @@ Cierra un item de revisión (decisión del humano, canalizada por el agente).
   `payload.accion_sugerida`, la acción se ejecuta **en la misma
   transacción** que la resolución (`promotion` valida la matriz D9 y
   audita con actor=`review:<actor>`; `link` crea relación `supports`;
-  `merge` crea `merged_into`; `retype` exige `tipo_destino`). Si la
+  `merge` crea `merged_into`; `update` pisa texto/keywords del objetivo y
+  re-vectoriza; `retype` exige `tipo_destino`). Si la
   acción falla, la resolución se revierte completa (el item sigue
   `pending`).
 - Resolver un item ya resuelto → `validation` (no se sobrescribe una

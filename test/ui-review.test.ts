@@ -355,3 +355,102 @@ describe("/ui/review: contradicciones (la decisión de fondo)", () => {
     expect(await res.text()).toContain("no admite resolución de contradicción");
   });
 });
+
+// --- La acción `update` como decisión del humano (duplicados) -------------
+
+describe("/ui/review: 'quedarme con el texto nuevo' (update)", () => {
+  async function seedDuplicado(): Promise<{
+    itemId: string;
+    nuevo: string;
+    existente: string;
+  }> {
+    // El curador inserta el destilado como `learning` y encola con
+    // record_ids [nuevo, top] + accion_sugerida merge.
+    const { id: existente } = await service.remember({
+      texto: "el refresh se rota en el cliente",
+      tipo: "fact",
+    });
+    const { id: nuevo } = await service.remember({
+      texto: "el refresh se rota en el cliente, y se revoca en el gateway",
+      tipo: "decision",
+      keywords: ["auth"],
+    });
+    const itemId = randomUUID();
+    await repo.insertReviewItem({
+      id: itemId,
+      kind: "duplicate",
+      recordIds: [nuevo, existente],
+      confidence: 0.7,
+      payload: {
+        resumen: "Posible duplicado (0.70)",
+        evidencia: { candidato: { id: existente, text: "se rota en el cliente" } },
+        accion_sugerida: { tipo: "merge", record_id: existente },
+      },
+    });
+    return { itemId, nuevo, existente };
+  }
+
+  it("ofrece el botón solo en duplicados con dos records", async () => {
+    const { itemId, existente } = await seedDuplicado();
+    const html = await (await get("/ui/review")).text();
+    expect(html).toContain(`/ui/review/${itemId}/action`);
+    expect(html).toContain("Quedarme con el texto nuevo");
+    expect(html).toContain(`name="record_id" value="${existente}"`);
+    // Y la explicación de la sugerida (merge) sigue estando.
+    expect(html).toContain("fusiona");
+  });
+
+  it("la acción update pisa el texto del existente, une proveniencia y cierra el item", async () => {
+    const { itemId, nuevo, existente } = await seedDuplicado();
+    const antes = await service.get(existente);
+    const res = await post(`/ui/review/${itemId}/action`, {
+      csrf: await csrf(),
+      accion: "update",
+      record_id: existente,
+    });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("update aplicada");
+
+    const despues = await service.get(existente);
+    expect(despues.texto).toContain("se revoca en el gateway"); // el texto NUEVO
+    expect(despues.keywords).toEqual(["auth"]);
+    // El TIPO no se toca: igual que el `update` autónomo del pipeline, la
+    // acción reemplaza texto/keywords, no la clasificación.
+    expect(despues.tipo).toBe("fact");
+    // Re-vectorizado: el embedding cambió (lo verifica el fake provider por texto).
+    expect(despues.texto).not.toBe(antes.texto);
+
+    // El record del item queda fusionado en el objetivo (linaje visible).
+    const itemRec = await service.get(nuevo);
+    expect(
+      itemRec.relaciones.some((r) => r.kind === "merged_into" && r.id === existente),
+    ).toBe(true);
+
+    const item = await repo.getReviewItem(itemId);
+    expect(item?.status).toBe("accepted");
+  });
+
+  it("un tipo de acción desconocido → 400 con la lista de válidos", async () => {
+    const { itemId } = await seedDuplicado();
+    const res = await post(`/ui/review/${itemId}/action`, {
+      csrf: await csrf(),
+      accion: "inventada",
+    });
+    expect(res.status).toBe(400);
+    const html = await res.text();
+    expect(html).toContain("tipo de acción desconocido");
+    expect(html).toContain("promotion");
+    expect((await repo.getReviewItem(itemId))?.status).toBe("pending");
+  });
+
+  it("exige CSRF", async () => {
+    const { itemId, existente } = await seedDuplicado();
+    const res = await post(`/ui/review/${itemId}/action`, {
+      csrf: "malo",
+      accion: "update",
+      record_id: existente,
+    });
+    expect(res.status).toBe(403);
+    expect((await repo.getReviewItem(itemId))?.status).toBe("pending");
+  });
+});

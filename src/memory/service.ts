@@ -31,6 +31,7 @@ import {
   type RecordRow,
   type RecordState,
   type RecordType,
+  type ReviewAction,
   type SearchHit,
   type TrackDetail,
   type TrackSummary,
@@ -744,7 +745,38 @@ export class MemoryService {
   async resolveReview(
     input: ResolveReviewInput,
   ): Promise<ResolveReviewResult> {
-    return resolveReview(this.repo, this.actor, input);
+    // `embed` habilita la acción `update` (re-vectoriza el texto que aplica).
+    return resolveReview(this.repo, this.actor, input, {
+      embed: (texts) => this.provider.embed(texts),
+    });
+  }
+
+  /**
+   * Aplica una acción ELEGIDA por el humano (p.ej. "quedarme con el texto
+   * nuevo" en un duplicado) en vez de la sugerida por el curador, y cierra
+   * el item como `accepted`. Misma transacción: si la acción falla, el item
+   * sigue pendiente.
+   */
+  async applyReviewAction(input: {
+    itemId: string;
+    accion: ReviewAction;
+    nota?: string;
+  }): Promise<{ resumen: string }> {
+    return this.guard(async () => {
+      const r = await resolveReview(
+        this.repo,
+        this.actor,
+        { id: input.itemId, resolucion: "accepted", nota: input.nota },
+        {
+          embed: (texts) => this.provider.embed(texts),
+          accion: input.accion,
+        },
+      );
+      void r;
+      return {
+        resumen: `Acción ${input.accion.tipo} aplicada y el item quedó resuelto.`,
+      };
+    });
   }
 
   /**

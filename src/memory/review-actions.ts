@@ -7,12 +7,17 @@ import type { MemoryRepository } from "./repository.js";
 import {
   isValidTransition,
   RECORD_TYPES,
+  REVIEW_ACTION_TYPES,
+  type ReviewAction,
   type ReviewItemRow,
 } from "./types.js";
 import { isUuid } from "./uuid.js";
 
+/** Vectoriza textos (la provee MemoryService; el dominio no la conoce). */
+export type EmbedFn = (texts: string[]) => Promise<Float32Array[]>;
+
 /**
- * P1-10: valida el objetivo de una acción (link/merge). Un target
+ * P1-10: valida el objetivo de una acción (link/merge/update). Un target
  * malformado o inexistente debe dar `validation`/`not_found`, no un
  * `internal` por romper la FK/columna uuid (aunque la resolución haga
  * rollback, el error debe ser del contrato).
@@ -56,9 +61,18 @@ export async function applyAccionSugerida(
   repo: MemoryRepository,
   item: ReviewItemRow,
   actor: string,
+  opts: { embed?: EmbedFn; accion?: ReviewAction } = {},
 ): Promise<void> {
-  const accion = item.payload?.accion_sugerida;
+  const accion = opts.accion ?? item.payload?.accion_sugerida;
   if (!accion) return;
+  // Defensa: la lista de tipos es única (memory/types) y el switch de abajo
+  // la implementa. Un tipo nuevo sin `case` se reporta, no se ignora.
+  if (!REVIEW_ACTION_TYPES.includes(accion.tipo)) {
+    throw new ToolError(
+      "validation",
+      `tipo de acción desconocido: ${String((accion as { tipo?: unknown }).tipo)}. Válidos: ${REVIEW_ACTION_TYPES.join(", ")}`,
+    );
+  }
 
   const recordId = item.recordIds[0];
   if (!recordId) {
@@ -129,6 +143,49 @@ export async function applyAccionSugerida(
       const fuentes = await repo.getProvenance(target);
       for (const rawId of fuentes) {
         await repo.insertRecordSource(recordId, rawId);
+      }
+      return;
+    }
+    case "update": {
+      // El texto del record del ITEM pisa al del objetivo (`record_id`), que
+      // es el caso autónomo del pipeline cuando el dictamen dice update.
+      const targetId = await requireTarget(repo, accion.record_id, "update");
+      const target = await repo.getRecord(targetId);
+      if (!target) {
+        throw new ToolError("not_found", `update: record objetivo ${targetId} inexistente`);
+      }
+      if (targetId === recordId) {
+        throw new ToolError(
+          "validation",
+          "update: el objetivo no puede ser el mismo record del item",
+        );
+      }
+      if (opts.embed === undefined) {
+        throw new ToolError(
+          "validation",
+          "update requiere el provider de embeddings (re-vectoriza el texto)",
+        );
+      }
+      // 1. Re-vectoriza el texto del item y lo aplica al objetivo.
+      const [vec] = await opts.embed([record.text]);
+      await repo.updateRecordFields(targetId, {
+        text: record.text,
+        keywords: record.keywords,
+        embedding: vec,
+      });
+      // 2. Une la provenance del item al objetivo (nada se pierde).
+      for (const rawId of await repo.getProvenance(recordId)) {
+        await repo.insertRecordSource(targetId, rawId);
+      }
+      // 3. El record del item queda fusionado en el objetivo (linaje visible).
+      if (!(await repo.hasRelation(recordId, targetId, "merged_into"))) {
+        await repo.insertRelation({
+          id: crypto.randomUUID(),
+          fromId: recordId,
+          toId: targetId,
+          kind: "merged_into",
+          note: `update aceptado en review item ${item.id}`,
+        });
       }
       return;
     }

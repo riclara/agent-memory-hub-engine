@@ -4,10 +4,14 @@
 import { ToolError } from "./errors.js";
 import { guard } from "./guard.js";
 import type { MemoryRepository } from "./repository.js";
-import { applyAccionSugerida } from "./review-actions.js";
+import {
+  applyAccionSugerida,
+  type EmbedFn,
+} from "./review-actions.js";
 import {
   REVIEW_QUEUE_MAX_LIMITE,
   REVIEW_STATUSES,
+  type ReviewAction,
   type ReviewItemRow,
   type ReviewStatus,
 } from "./types.js";
@@ -29,12 +33,7 @@ export interface ReviewQueueItemDTO {
    * Acción que se ejecuta al ACEPTAR (aditivo al contrato). Es lo que la UI
    * necesita para explicar la consecuencia antes de que el humano decida.
    */
-  accion_sugerida?: {
-    tipo: "promotion" | "link" | "merge" | "retype";
-    record_id?: string;
-    estado?: string;
-    tipo_destino?: string;
-  };
+  accion_sugerida?: ReviewAction;
   /** Texto del record candidato (contradicciones/duplicados), si vino. */
   candidato_texto?: string;
 }
@@ -121,6 +120,7 @@ export async function resolveReview(
   repo: MemoryRepository,
   actor: string,
   input: ResolveReviewInput,
+  opts: { embed?: EmbedFn; accion?: ReviewAction } = {},
 ): Promise<ResolveReviewResult> {
   return guard(async () => {
     if (!isUuid(input.id)) {
@@ -164,7 +164,10 @@ export async function resolveReview(
       if (input.resolucion === "accepted") {
         const item = await tx.getReviewItem(input.id);
         if (item) {
-          await applyAccionSugerida(tx, item, `review:${actor}`);
+          await applyAccionSugerida(tx, item, `review:${actor}`, {
+            ...(opts.embed === undefined ? {} : { embed: opts.embed }),
+            ...(opts.accion === undefined ? {} : { accion: opts.accion }),
+          });
         }
       }
     });

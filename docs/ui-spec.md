@@ -25,6 +25,7 @@
 | `GET /ui/review` | Cola de revisión (D13): explica cada item y lo resuelve |
 | `POST /ui/review/:id/resolve` | Acepta/descarta un item (CSRF): `accepted` ejecuta la acción sugerida |
 | `POST /ui/review/:id/contradiction` | Resuelve una contradicción: `keep` / `retire` / `both` (CSRF) |
+| `POST /ui/review/:id/action` | Aplica una acción elegida por el humano (p.ej. `update`) y cierra el item |
 | `GET /ui/estado` | **Puesta en marcha** (onboarding): checklist, snippets MCP, contadores |
 | `GET /ui/estado?scan=1` | Igual + medición de transcripts (lee disco, no escribe) |
 | `POST /ui/estado/ingest` | **Ingesta** de los turnos nuevos (CSRF; escribe en `raw_entries`) |
@@ -172,6 +173,12 @@ MCP, lo que dejaba al operador sin salida). Filtro por estado
   rechaza una transición o un record no es del item → rollback y el item sigue
   pendiente.
 
+- **Duplicados** con dos records: además de aceptar la sugerencia (`merge`),
+  **«Quedarme con el texto nuevo»** (`POST /ui/review/:id/action`,
+  `accion=update`): el texto y las keywords del record nuevo reemplazan a los
+  del existente, se re-vectoriza, se une la proveniencia y el record nuevo
+  queda `merged_into`. Es la misma decisión que el pipeline toma solo cuando
+  el dictamen de duplicado viene con confianza alta y `action: "update"`.
 - **Aceptar / Descartar** (`POST /ui/review/:id/resolve`, CSRF). `accepted`
   ejecuta la acción sugerida en la MISMA transacción —si la matriz D9 o un
   target inválido la rechazan, la resolución se revierte— y atribuye la

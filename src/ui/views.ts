@@ -5,6 +5,7 @@
 import type { ReviewQueueItemDTO } from "../memory/reviews.js";
 import type { McpStats } from "../mcp/server.js";
 import type { IngestPlan } from "../ingest/index.js";
+import type { ReviewAction, ReviewActionType } from "../memory/types.js";
 import type {
   FeedbackNote,
   MemoryStats,
@@ -579,27 +580,40 @@ export function searchView(
 
 // --- Revisión ----------------------------------------------------------
 
-/** Explica en castellano qué haría aceptar un item. */
+/**
+ * Explica en castellano qué haría aceptar un item.
+ *
+ * Es un `Record<ReviewActionType, …>`: si se agrega un tipo de acción en
+ * `memory/types.ts` y no se documenta acá, ESTO NO COMPILA. Es la garantía de
+ * que la UI y el ejecutor no se desincronicen.
+ */
+const ACCION_LEGIBLE: Record<ReviewActionType, (a: ReviewAction) => string> = {
+  promotion: (a) =>
+    `Aceptar <strong>promueve</strong> ${recDe(a)} a <code>${esc(a.estado ?? "?")}</code>.`,
+  link: (a) => `Aceptar crea una <strong>relación</strong> con ${recDe(a)}.`,
+  merge: (a) =>
+    `Aceptar <strong>fusiona</strong> ${recDe(a)} con este: el contenido queda en un record nuevo enlazado y se une la proveniencia.`,
+  update: (a) =>
+    `Aceptar <strong>reemplaza el texto</strong> de ${recDe(a)} con el de este record (re-vectoriza) y une la proveniencia.`,
+  retype: (a) =>
+    `Aceptar <strong>cambia el tipo</strong> de ${recDe(a)} a <code>${esc(a.tipo_destino ?? "?")}</code>.`,
+};
+
+function recDe(a: ReviewAction): string {
+  return a.record_id ? `«${a.record_id.slice(0, 8)}…»` : "el record del item";
+}
+
 function accionLegible(it: ReviewQueueItemDTO): string {
   const a = it.accion_sugerida;
   if (a === undefined) {
     return "No trae acción automática: aceptar solo lo marca como resuelto.";
   }
-  const rec = a.record_id
-    ? `«${a.record_id.slice(0, 8)}…»`
-    : "el record del item";
-  switch (a.tipo) {
-    case "promotion":
-      return `Aceptar <strong>promueve</strong> ${rec} a <code>${esc(a.estado ?? "?")}</code>.`;
-    case "merge":
-      return `Aceptar <strong>fusiona</strong> ${rec} con este: el contenido queda en un record nuevo enlazado y se une la proveniencia.`;
-    case "link":
-      return `Aceptar crea una <strong>relación</strong> con ${rec}.`;
-    case "retype":
-      return `Aceptar <strong>cambia el tipo</strong> de ${rec} a <code>${esc(a.tipo_destino ?? "?")}</code>.`;
-    default:
-      return "Acción desconocida: aceptar solo lo marca como resuelto.";
+  const fn = ACCION_LEGIBLE[a.tipo];
+  if (fn === undefined) {
+    // No puede pasar en compilación; defensa por datos viejos en la DB.
+    return "Acción desconocida en este item: aceptar solo lo marca como resuelto.";
   }
+  return fn(a);
 }
 
 /** ¿El item es una contradicción decidible (dos caras)? */
@@ -635,11 +649,25 @@ function itemActions(
       </form>`;
 
   if (!esContradiccion(it)) {
+    // En un duplicado con dos records, además de aceptar la sugerencia
+    // (merge) el humano puede preferir que el texto NUEVO reemplace al
+    // existente: es la misma decisión que el pipeline toma solo con
+    // confianza alta (`action: "update"`).
+    const target = it.record_ids[1];
+    const update =
+      it.kind === "duplicate" && it.record_ids.length >= 2 && target !== undefined
+        ? ` <form method="post" action="/ui/review/${esc(it.id)}/action" class="inline-form">
+              ${csrfField}
+              <input type="hidden" name="accion" value="update">
+              <input type="hidden" name="record_id" value="${esc(target)}">
+              <button type="submit" class="secundario">Quedarme con el texto nuevo</button>
+            </form>`
+        : "";
     return `<form class="acciones" method="post" action="/ui/review/${esc(it.id)}/resolve">
         ${csrfField}
         <button type="submit" name="resolucion" value="accepted">Aceptar</button>
         <button type="submit" name="resolucion" value="dismissed" class="secundario">Descartar</button>
-      </form>`;
+      </form>${update ? `<div class="acciones">${update}</div>` : ""}`;
   }
 
   const filas = it.record_ids

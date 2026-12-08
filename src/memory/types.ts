@@ -98,16 +98,41 @@ export const REVIEW_QUEUE_MAX_LIMITE = 100;
  * Contrato de `review_items.payload` (docs/mcp-contract.md): `resumen`
  * es obligatorio para todo item que cree el sistema.
  */
+/**
+ * Tipos de acción que un review item puede traer en `accion_sugerida`.
+ *
+ * FUENTE ÚNICA: el ejecutor (`applyAccionSugerida`) valida contra esta lista
+ * y la UI arma su explicación con un mapa exhaustivo sobre `ReviewActionType`
+ * — agregar un tipo acá rompe la compilación donde falte implementarlo.
+ *
+ * - `promotion` → transición de estado del record del item.
+ * - `link`      → relación `supports` hacia `record_id`.
+ * - `merge`     → relación `merged_into` + unión de proveniencia.
+ * - `update`    → el texto del record del item PISA al de `record_id`
+ *                 (re-vectoriza) y el del item queda `merged_into`.
+ * - `retype`    → cambia el tipo a `tipo_destino`.
+ */
+export const REVIEW_ACTION_TYPES = [
+  "promotion",
+  "link",
+  "merge",
+  "update",
+  "retype",
+] as const;
+export type ReviewActionType = (typeof REVIEW_ACTION_TYPES)[number];
+
+export interface ReviewAction {
+  tipo: ReviewActionType;
+  record_id?: string;
+  estado?: RecordState;
+  /** Destino de una acción `retype` (H6). */
+  tipo_destino?: RecordType;
+}
+
 export interface ReviewPayload {
   resumen: string;
   evidencia?: Record<string, unknown>;
-  accion_sugerida?: {
-    tipo: "promotion" | "link" | "merge" | "retype";
-    record_id?: string;
-    estado?: RecordState;
-    /** Destino de una acción `retype` (H6). */
-    tipo_destino?: RecordType;
-  };
+  accion_sugerida?: ReviewAction;
 }
 
 export interface ReviewItemRow {

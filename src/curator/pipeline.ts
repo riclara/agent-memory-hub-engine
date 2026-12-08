@@ -37,6 +37,7 @@ import {
   RECORD_TYPES,
   type RelationKind,
   type RecordState,
+  type ReviewAction,
   type RecordType,
   type ReviewPayload,
 } from "../memory/types.js";
@@ -1210,12 +1211,7 @@ interface QueueReviewArgs {
   recordIds: string[];
   resumen: string;
   evidencia?: Record<string, unknown>;
-  accionSugerida?: {
-    tipo: "promotion" | "link" | "merge" | "retype";
-    record_id?: string;
-    estado?: RecordState;
-    tipo_destino?: RecordType;
-  };
+  accionSugerida?: ReviewAction;
   confidence: number | null;
 }
 
