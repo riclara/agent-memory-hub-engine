@@ -6,7 +6,7 @@
 
 ---
 
-## Veredicto: **APROBADO**. P2‑10 cerrado. Queda **1 P2 de rollback** (documentación) y 3 nits.
+## Veredicto: **APROBADO**. P2‑10 cerrado; B1/B2/B3 resueltos en `ead72e5`; B4/B5 sin acción.
 
 El comportamiento pedido funciona end-to-end: `search("pagina")` en el hub real devuelve el record con "página" (FTS-only, score 0.01639); `amh_unaccent('página')='pagina'`; `PÁGINA` también; capa raw también; `csrf`/`405` y `que→[]` siguen igual.
 
@@ -74,22 +74,7 @@ Las migraciones corren una vez; no es un problema. Si alguien re-ejecuta 006 a m
 
 ---
 
-## Resolución (post-review)
-
-- **B1/B2/B3: corregidos** en `ead72e5` — texto de rollback en
-  `docs/schema.md` (nota 006 + inline en ambos bloques de tablas),
-  `CHANGELOG.md` y `docs/qa/ejecucion-fixes.md` (nota 5b): "`tsv` queda
-  para **lectura** con binarios pre‑5b; un binario viejo no puede
-  escribir en una DB con 006; rollback completo = backup pre‑006 o
-  parche que registre `unaccent`". Más dos bullets en `schema.md`:
-  herramientas externas necesitan `{ extensions: { vector, unaccent } }`
-  (B2) y el procedimiento de reindexado tras upgrade del diccionario
-  `UPDATE … SET text = text` (B3).
-- **B4/B5**: sin acción (deuda aceptada / nit), según recomendación.
-- Solo docs: sin cambios de código ni migraciones (checksums 006
-  intactos).
-
-## Recomendación
+## Recomendación original (pre-fix; ver Resolución al final)
 
 1. **Antes del release**: corregir B1 (texto de rollback en los 3 docs) — es lo único que puede inducir a error operativo.
 2. B2/B3: una línea en `docs/schema.md`.
@@ -104,3 +89,18 @@ Las migraciones corren una vez; no es un problema. Si alguien re-ejecuta 006 a m
 8a35bd7 test(search): acentos plegados (pagina/página, ñ→n) + índices h1
 ac33045 docs: tsv_fold/unaccent en schema/contrato/CHANGELOG y P2-10 cerrado
 ```
+
+## Resolución (post-review)
+
+- **B1/B2/B3: corregidos** en `ead72e5` — texto de rollback en
+  `docs/schema.md` (nota 006 + inline en ambos bloques de tablas),
+  `CHANGELOG.md` y `docs/qa/ejecucion-fixes.md` (nota 5b): "`tsv` queda
+  para **lectura** con binarios pre‑5b; un binario viejo no puede
+  escribir en una DB con 006; rollback completo = backup pre‑006 o
+  parche que registre `unaccent`". Más dos bullets en `schema.md`:
+  herramientas externas necesitan `{ extensions: { vector, unaccent } }`
+  (B2) y el procedimiento de reindexado tras upgrade del diccionario
+  `UPDATE … SET text = text` (B3).
+- **B4/B5**: sin acción (deuda aceptada / nit), según recomendación.
+- Solo docs: sin cambios de código ni migraciones (checksums 006
+  intactos).
