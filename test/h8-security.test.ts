@@ -24,7 +24,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { openStore, type Store } from "../src/db/store.js";
+import { type Store } from "../src/db/store.js";
+import { openTestStore } from "./helpers/store-template.js";
 import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
 import type { SqlExecutor } from "../src/memory/repository.js";
 import { createUiApp } from "../src/ui/index.js";
@@ -44,7 +45,7 @@ let service!: MemoryService;
 
 beforeAll(async () => {
   const dataDir = await mkdtemp(path.join(tmpdir(), "amh-h8sec-"));
-  store = await openStore(dataDir);
+  store = await openTestStore(dataDir);
   await ensureDefaults(store.pg);
   await setConfig(store.pg, "embedding", { model_id: "fake-model", dim: 384 });
   provider = new FakeEmbeddingProvider("fake-model", 384);

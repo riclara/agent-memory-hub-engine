@@ -5,7 +5,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { openStore, type Store } from "../src/db/store.js";
+import { type Store } from "../src/db/store.js";
+import { openTestStore } from "./helpers/store-template.js";
 import { ensureDefaults, setConfig } from "../src/config.js";
 import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
 import { createUiApp } from "../src/ui/index.js";
@@ -22,7 +23,7 @@ const CSRF = /name="csrf" value="([^"]+)"/;
 
 beforeEach(async () => {
   dataDir = await mkdtemp(path.join(tmpdir(), "amh-review-"));
-  store = await openStore(dataDir);
+  store = await openTestStore(dataDir);
   await ensureDefaults(store.pg);
   await setConfig(store.pg, "embedding", { model_id: "fake-model", dim: 384 });
   repo = PgMemoryRepository.fromStore(store.pg);

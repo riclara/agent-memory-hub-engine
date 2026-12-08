@@ -4,7 +4,8 @@ import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { openStore, StoreLockedError, type Store } from "../src/db/store.js";
+import { StoreLockedError, type Store } from "../src/db/store.js";
+import { openTestStore } from "./helpers/store-template.js";
 import {
   ensureDefaults,
   validateConfig,
@@ -33,7 +34,7 @@ afterEach(async () => {
 
 describe("H1: store + migraciones", () => {
   it("crea el data dir, aplica la migración y deja el schema completo", async () => {
-    store = await openStore(dataDir);
+    store = await openTestStore(dataDir);
 
     const tables = await store.pg.query<{ tablename: string }>(
       `SELECT tablename FROM pg_tables WHERE schemaname = 'public'`,
@@ -130,20 +131,20 @@ describe("H1: store + migraciones", () => {
   it("detecta un data dir ocupado por otro proceso vivo (lock, D2)", async () => {
     // Simular lock con el pid actual (vivo).
     await writeFile(path.join(dataDir, "hub.lock"), String(process.pid));
-    await expect(openStore(dataDir)).rejects.toThrow(StoreLockedError);
+    await expect(openTestStore(dataDir)).rejects.toThrow(StoreLockedError);
   });
 
   it("reclama un lock huérfano (pid muerto)", async () => {
     // Un pid muy alto casi seguro muerto.
     await writeFile(path.join(dataDir, "hub.lock"), "4294967");
-    store = await openStore(dataDir);
+    store = await openTestStore(dataDir);
     expect(store).toBeDefined();
   });
 });
 
 describe("H1: config (D4)", () => {
   it("ensureDefaults siembra las 7 claves sin pisar existentes", async () => {
-    store = await openStore(dataDir);
+    store = await openTestStore(dataDir);
     await setConfig(store.pg, "server", { host: "0.0.0.0", port: 9999, token: "t" });
     await ensureDefaults(store.pg);
 
@@ -158,7 +159,7 @@ describe("H1: config (D4)", () => {
   });
 
   it("validateConfig pasa con defaults", async () => {
-    store = await openStore(dataDir);
+    store = await openTestStore(dataDir);
     await ensureDefaults(store.pg);
     const result = await validateConfig(store.pg);
     expect(result.ok, result.errors.join("; ")).toBe(true);
@@ -167,7 +168,7 @@ describe("H1: config (D4)", () => {
   // P2 post-fix H8: `server.maxSessions` es configurable (opcional) sin
   // recompilar; ausente usa el default del handler. Se valida el rango.
   it("server.maxSessions: opcional, entero 1-1000; fuera de rango falla", async () => {
-    store = await openStore(dataDir);
+    store = await openTestStore(dataDir);
     await ensureDefaults(store.pg);
 
     await setConfig(store.pg, "server", {
@@ -196,7 +197,7 @@ describe("H1: config (D4)", () => {
   // Default 30 min: antes era 0 y un provider lento dejaba la corrida sin
   // techo. Opcional: ausente = DEFAULT_CURATOR_TIMEOUT_MS.
   it("curator.timeout_ms: opcional, entero 0..CURATOR_MAX_TIMEOUT_MS; fuera de rango falla", async () => {
-    store = await openStore(dataDir);
+    store = await openTestStore(dataDir);
     await ensureDefaults(store.pg);
 
     // Default: 30 min (finito) y válido.
@@ -229,7 +230,7 @@ describe("H1: config (D4)", () => {
   });
 
   it("validateConfig falla ruidoso si falta config.embedding", async () => {
-    store = await openStore(dataDir);
+    store = await openTestStore(dataDir);
     await ensureDefaults(store.pg);
     await store.pg.query("DELETE FROM config WHERE key = 'embedding'");
     const result = await validateConfig(store.pg);
@@ -238,7 +239,7 @@ describe("H1: config (D4)", () => {
   });
 
   it("validateConfig falla si la data vectorizada no matchea la dim de config (D4)", async () => {
-    store = await openStore(dataDir);
+    store = await openTestStore(dataDir);
     await ensureDefaults(store.pg);
 
     // Insertar un record con vector válido de 384 dims.
@@ -298,7 +299,7 @@ describe("H1: config.search (5d)", () => {
   });
 
   it("validateConfig: la clave search inválida falla; con default pasa", async () => {
-    store = await openStore(dataDir);
+    store = await openTestStore(dataDir);
     await ensureDefaults(store.pg);
     const ok = await validateConfig(store.pg);
     expect(ok.ok, ok.errors.join("; ")).toBe(true);

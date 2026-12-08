@@ -4,7 +4,8 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { openStore, type Store } from "../src/db/store.js";
+import { type Store } from "../src/db/store.js";
+import { openTestStore } from "./helpers/store-template.js";
 import { ensureDefaults, getConfig, setConfig, validateConfig } from "../src/config.js";
 import {
   readIngestPolicy,
@@ -20,7 +21,7 @@ let embeddings: FakeEmbeddingProvider;
 
 beforeEach(async () => {
   home = await mkdtemp(path.join(tmpdir(), "amh-auto-"));
-  store = await openStore(path.join(home, "data"));
+  store = await openTestStore(path.join(home, "data"));
   await ensureDefaults(store.pg);
   await setConfig(store.pg, "embedding", { model_id: "fake-model", dim: 384 });
   embeddings = new FakeEmbeddingProvider("fake-model", 384);

@@ -17,7 +17,8 @@ import { serve } from "@hono/node-server";
 import type { Server } from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { openStore, type Store } from "../src/db/store.js";
+import { type Store } from "../src/db/store.js";
+import { openTestStore } from "./helpers/store-template.js";
 import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
 import { createUiApp } from "../src/ui/index.js";
 import { createMcpHandler, type McpHttpHandler } from "../src/mcp/index.js";
@@ -67,7 +68,7 @@ async function listen(server: Server): Promise<number> {
 /** Monta el mismo servidor que `amh start` (UI /ui + MCP /mcp). */
 async function setup(token: string | null = null): Promise<Ctx> {
   const dataDir = await mkdtemp(path.join(tmpdir(), "amh-h8-"));
-  const store = await openStore(dataDir);
+  const store = await openTestStore(dataDir);
   await ensureDefaults(store.pg);
   await setConfig(store.pg, "embedding", { model_id: "fake-model", dim: 384 });
   const provider = new FakeEmbeddingProvider("fake-model", 384);

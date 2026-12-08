@@ -10,7 +10,7 @@ import { existsSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { openStore } from "../src/db/store.js";
+import { openTestStore } from "./helpers/store-template.js";
 import { getConfig, ensureDefaults } from "../src/config.js";
 
 const execFileAsync = promisify(execFile);
@@ -42,7 +42,7 @@ async function runConfig(
 }
 
 async function readServer(dataDir: string): Promise<unknown> {
-  const store = await openStore(dataDir);
+  const store = await openTestStore(dataDir);
   try {
     return await getConfig(store.pg, "server");
   } finally {
@@ -51,7 +51,7 @@ async function readServer(dataDir: string): Promise<unknown> {
 }
 
 async function readSearch(dataDir: string): Promise<unknown> {
-  const store = await openStore(dataDir);
+  const store = await openTestStore(dataDir);
   try {
     return await getConfig(store.pg, "search");
   } finally {
@@ -114,7 +114,7 @@ describe("CLI: amh config set (D2)", () => {
     try {
       // Sellar index_meta con la config default (id=1) para que el
       // mismatch de identidad lo dispare `validateConfig`, no la sección.
-      const seed = await openStore(dataDir);
+      const seed = await openTestStore(dataDir);
       await ensureDefaults(seed.pg);
       const before = await getConfig(seed.pg, "embedding");
       await seed.pg.query(
@@ -131,7 +131,7 @@ describe("CLI: amh config set (D2)", () => {
       expect(r.code).toBe(1);
       expect(r.out).toMatch(/revirtió|inválida/i);
       // La config previa queda intacta (revert del red de seguridad).
-      const store = await openStore(dataDir);
+      const store = await openTestStore(dataDir);
       try {
         const emb = await getConfig(store.pg, "embedding");
         expect(emb).toEqual(before);
@@ -147,7 +147,7 @@ describe("CLI: amh config set (D2)", () => {
     const dataDir = await mkdtemp(path.join(os.tmpdir(), "amh-cli-cfg-"));
     try {
       // Simular el hub vivo: abrir el store desde este proceso (lock).
-      const holder = await openStore(dataDir);
+      const holder = await openTestStore(dataDir);
       try {
         const r = await runConfig(
           ["set", "server", '{"maxSessions":5}'],

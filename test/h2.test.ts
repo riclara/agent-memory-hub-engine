@@ -3,22 +3,22 @@
 // los herméticos: `npm run test:hermetic`.
 import { describe, it, expect, beforeAll } from "vitest";
 import { readdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   createEmbeddingProvider,
   type EmbeddingProvider,
 } from "../src/embeddings/index.js";
+import { MODEL_CACHE_DIR, REAL_MODEL_ID, REAL_MODEL_DIM } from "./helpers/real-model.js";
 
 // Cache compartido entre corridas del test (el modelo se descarga una
-// sola vez por máquina; D3).
-const CACHE_DIR = path.join(tmpdir(), "amh-h2-model-cache");
+// sola vez por máquina; D3). Mismo dir que el helper de modelo real.
+const CACHE_DIR = MODEL_CACHE_DIR;
 
 let provider: EmbeddingProvider;
 
 beforeAll(() => {
   provider = createEmbeddingProvider(
-    { model_id: "paraphrase-multilingual-MiniLM-L12-v2", dim: 384 },
+    { model_id: REAL_MODEL_ID, dim: REAL_MODEL_DIM },
     CACHE_DIR,
   );
 });

@@ -22,7 +22,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { mkdtemp, rm, writeFile, mkdir, readdir, symlink, cp } from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { openStore } from "../src/db/store.js";
+import { openTestStore } from "./helpers/store-template.js";
 import { setConfig } from "../src/config.js";
 
 const execFileAsync = promisify(execFile);
@@ -155,7 +155,7 @@ describe("P2 re-review: el tarball instalado corre en ambiente limpio", () => {
       // test pasaría sin haber probado HTTP).
       const port = await freePort();
       {
-        const store = await openStore(dataDir, { migrate: false });
+        const store = await openTestStore(dataDir, { migrate: false });
         try {
           await setConfig(store.pg, "server", {
             host: "127.0.0.1",

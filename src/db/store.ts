@@ -92,6 +92,14 @@ async function releaseLock(dataDir: string): Promise<void> {
 export interface StoreOptions {
   /** Si false, no aplica migraciones al abrir (modo diagnóstico). */
   migrate?: boolean;
+  /**
+   * Snapshot pre-migrado del data dir (tar de PGlite.dumpDataDir). Si se
+   * pasa, PGlite arranca cargándolo en vez de correr initdb: los tests lo
+   * usan para no pagar initdb + migraciones por test. El template NO lleva
+   * hub.lock (se construye sin openStore), así que el lock del dataDir
+   * destino queda intacto. En producción no se usa (queda undefined).
+   */
+  template?: Blob | File;
 }
 
 export interface Store {
@@ -116,7 +124,11 @@ export async function openStore(
   await acquireLockSafe(dataDir);
   let pg: PGlite | undefined;
   try {
-    pg = await PGlite.create({ dataDir, extensions: { vector, unaccent } });
+    pg = await PGlite.create({
+      dataDir,
+      extensions: { vector, unaccent },
+      ...(options.template ? { loadDataDir: options.template } : {}),
+    });
     if (options.migrate !== false) {
       await migrate(pg);
     }

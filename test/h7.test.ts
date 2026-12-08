@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { serve } from "@hono/node-server";
 import type { Server } from "node:http";
-import { openStore, type Store } from "../src/db/store.js";
+import { type Store } from "../src/db/store.js";
+import { openTestStore } from "./helpers/store-template.js";
 import { ensureDefaults, setConfig, resolveUiBind } from "../src/config.js";
 import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
 import { createUiApp, estadoBadge } from "../src/ui/index.js";
@@ -98,7 +99,7 @@ async function seed(): Promise<Seed> {
 
 beforeEach(async () => {
   dataDir = await mkdtemp(path.join(tmpdir(), "amh-h7-"));
-  store = await openStore(dataDir);
+  store = await openTestStore(dataDir);
   await ensureDefaults(store.pg);
   await setConfig(store.pg, "embedding", { model_id: "fake-model", dim: 384 });
   embeddings = new FakeEmbeddingProvider("fake-model", 384);

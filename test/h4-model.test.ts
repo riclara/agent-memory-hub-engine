@@ -4,15 +4,12 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { openStore, type Store } from "../src/db/store.js";
+import { type Store } from "../src/db/store.js";
+import { openTestStore } from "./helpers/store-template.js";
 import { ensureDefaults } from "../src/config.js";
-import {
-  createEmbeddingProvider,
-  type EmbeddingProvider,
-} from "../src/embeddings/index.js";
+import type { EmbeddingProvider } from "../src/embeddings/index.js";
 import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
-
-const CACHE_DIR = path.join(tmpdir(), "amh-h2-model-cache");
+import { sharedRealProvider } from "./helpers/real-model.js";
 
 let dataDir: string;
 let store: Store;
@@ -21,12 +18,10 @@ let service: MemoryService;
 
 beforeEach(async () => {
   dataDir = await mkdtemp(path.join(tmpdir(), "amh-h4-model-"));
-  store = await openStore(dataDir);
+  store = await openTestStore(dataDir);
   await ensureDefaults(store.pg);
-  provider = createEmbeddingProvider(
-    { model_id: "paraphrase-multilingual-MiniLM-L12-v2", dim: 384 },
-    CACHE_DIR,
-  );
+  // Singleton: el pipeline ONNX se carga una vez por proceso, no por test.
+  provider = sharedRealProvider();
   service = new MemoryService(PgMemoryRepository.fromStore(store.pg), provider);
 });
 
