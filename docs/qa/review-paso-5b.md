@@ -74,6 +74,21 @@ Las migraciones corren una vez; no es un problema. Si alguien re-ejecuta 006 a m
 
 ---
 
+## Resolución (post-review)
+
+- **B1/B2/B3: corregidos** en `ead72e5` — texto de rollback en
+  `docs/schema.md` (nota 006 + inline en ambos bloques de tablas),
+  `CHANGELOG.md` y `docs/qa/ejecucion-fixes.md` (nota 5b): "`tsv` queda
+  para **lectura** con binarios pre‑5b; un binario viejo no puede
+  escribir en una DB con 006; rollback completo = backup pre‑006 o
+  parche que registre `unaccent`". Más dos bullets en `schema.md`:
+  herramientas externas necesitan `{ extensions: { vector, unaccent } }`
+  (B2) y el procedimiento de reindexado tras upgrade del diccionario
+  `UPDATE … SET text = text` (B3).
+- **B4/B5**: sin acción (deuda aceptada / nit), según recomendación.
+- Solo docs: sin cambios de código ni migraciones (checksums 006
+  intactos).
+
 ## Recomendación
 
 1. **Antes del release**: corregir B1 (texto de rollback en los 3 docs) — es lo único que puede inducir a error operativo.
