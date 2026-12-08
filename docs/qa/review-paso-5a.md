@@ -162,14 +162,20 @@ nombre del dir. No borrar el cache de modelos (evita la descarga).
 - La verificación de “skip real deja fila” se hizo sobre copia (script ya borrado);
   los tests de `h6` cubren los 4 kinds y el rollback.
 
-### T2 (P2, operativo) — El hub no persistió: está caído otra vez
+### Nota de entorno (no es hallazgo) — El hub es ad hoc, no un servicio
 
-Al cerrar esta revisión: **sin proceso y sin listener en :8787**; `hub.lock`
-**no existe** (⇒ cierre graceful, SIGTERM/SIGINT, no crash). El reporte decía
-“hub vivo” y era cierto al momento, pero `setsid` no alcanza en este entorno:
-el proceso muere al terminar la sesión. Para un hub realmente persistente:
-`amh install-service` (systemd user) o un runner que no dependa de la sesión.
-No lo reinicié (rol reviewer). El data dir quedó libre y migrado.
+En este **entorno de prueba** el hub no se instala como servicio (decisión del
+operador): se levanta con `setsid`/`nohup` para el smoke y muere al terminar la
+sesión. Al revisar estaba caído: sin proceso, sin listener en :8787 y **sin
+`hub.lock`** (cierre graceful, no crash); el data dir quedó libre y migrado.
+Es esperado, no un defecto. Implicancias:
+
+- El smoke (UI/MCP/`skip` real) debe hacerse **dentro de la misma sesión** en
+  que se levanta el hub.
+- Si un arranque deja un lock huérfano, el siguiente `amh start` lo reclama
+  (test existente); no hay que borrarlo a mano.
+- Para arranque repetible alcanza un script `dev-start` (setsid + log + curl de
+  smoke); `amh install-service` **no aplica** en este entorno.
 
 ## Commits revisados (post-rebase)
 
