@@ -69,7 +69,14 @@ function parseArgs(argv: string[]): {
     const arg = argv[i];
     if (arg === "--samples") samples = argv[++i] ?? null;
     else if (arg === "--model") model = argv[++i] ?? model;
-    else if (arg === "--dim") dim = Number(argv[++i]);
+    else if (arg === "--dim") {
+      const raw = argv[++i];
+      dim = Number(raw);
+      if (!Number.isInteger(dim) || dim <= 0) {
+        // N3: el error señala solo el argumento inválido, no todo el argv.
+        throw new Error(`--dim inválido: ${raw ?? "(sin valor)"}`);
+      }
+    }
     else if (arg === "--cache") cache = argv[++i] ?? cache;
     else if (arg === "-h" || arg === "--help") help = true;
     else throw new Error(`Argumento desconocido: ${arg} (usá --help)`);
@@ -80,9 +87,6 @@ function parseArgs(argv: string[]): {
         "npm run calibrate -- --samples docs/calibration-samples.jsonl " +
         "(--help para más)",
     );
-  }
-  if (!Number.isInteger(dim) || dim <= 0) {
-    throw new Error(`--dim inválido: ${argv.join(" ")}`);
   }
   return { samples, model, dim, cache, help };
 }
