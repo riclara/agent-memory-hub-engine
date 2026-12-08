@@ -247,8 +247,51 @@ amh curate --tareas destilar,reconciliar --timeout-ms 600000
 | Encontró algo que lo contradice | `feedback` con `contradicts` + `contradice_id` |
 | Vos, 30 segundos al día | `/ui` → badge "Pendiente de revisión" → `/ui/review` |
 
-Regla para el agente, en una línea: **`capture` para material, `remember` para
-conclusiones, `search` antes de afirmar, `feedback` después de usar.**
+### La convención de uso que le das al agente (se pega **a mano**)
+
+**Hoy nada genera esto.** El hub no escribe ni lee archivos de reglas
+(`grep AGENTS.md src/` → 0 resultados); la sección de memoria
+generada (`<!-- amh:memory -->`) todavía no existe. Hasta que exista,
+pegá este bloque en el `AGENTS.md` del proyecto (pi, Codex) o en
+`CLAUDE.md` (Claude Code). Va en inglés porque así se escriben las reglas
+de agente; los nombres de argumentos se mantienen tal cual los expone el
+schema de cada tool.
+
+```markdown
+## Project memory (MCP: `amh`)
+
+This project has a long-term memory hub with MCP tools. Use them:
+
+- `search` before answering anything about past decisions, conventions, or
+  bugs, and before editing a file that has history. Choose `capa: "records"`
+  for distilled knowledge, `"raw"` for original material, `"all"` when unsure.
+- `get` when a search hit is not enough: full record plus provenance
+  (which raw entries it came from) and state history.
+- `remember` for durable conclusions (decision, preference, instruction,
+  convention). Prefer few, well-written records over many fragments.
+- `capture` for raw material (logs, excerpts, notes) that should be distilled
+  later. It is cheap and does not promote anything.
+- `feedback` after using a record: `veredicto: "useful"` when it helped;
+  `veredicto: "contradicts"` plus `contradice_id` when you find something
+  that contradicts it.
+
+Records carry an epistemic state, and it is not decoration:
+
+- `learning` — tentative. Do not present it as established fact; say it is
+  tentative if it matters.
+- `backed` / `verified` — corroborated by independent uses. Safe to assert.
+- `disputed` — two sources disagree. Show both sides and do not pick one.
+- `debunked` — retracted. Never assert it.
+
+If you cannot find a record for something you are about to assert, say so
+instead of inventing it.
+```
+
+Los nombres `search`, `get`, `remember`, `capture`, `feedback` y los estados
+`learning`/`backed`/`verified`/`disputed`/`debunked` son los reales del
+contrato (`src/mcp/tools.ts` y `src/memory/types.ts`). Si alguno cambia, este
+bloque queda desactualizado: es una de las razones por las que conviene
+convertirlo en un archivo generado.
 
 ---
 
@@ -261,7 +304,7 @@ conclusiones, `search` antes de afirmar, `feedback` después de usar.**
 | `curl /mcp` → 406 | falta `Accept: application/json, text/event-stream` | agregar el header |
 | `StoreLockedError` | otro proceso con el mismo data dir | pararlo (es un solo dueño) o usar otro `--data-dir` |
 | `Validación fallida, el hub no arranca` | `index_meta` no matchea el modelo de `config.embedding` | `amh doctor`; no mezclar modelos en un índice |
-| El agente "no se acuerda" | nunca llamó `search`/`remember` | ver §6 (¿está conectado?) y §9 (la regla) |
+| El agente "no se acuerda" | nunca llamó `search`/`remember` | ver §6 (¿está conectado?) y §9 (convención de uso, se pega a mano) |
 | El curador no corre | `schedule.enabled=false` o falta `curator.url` | `/ui/config` |
 | Record creado pero no aparece en tracks/profile | el curador no corrió todavía | `amh curate --tareas tracks,profile` |
 
@@ -276,3 +319,6 @@ conclusiones, `search` antes de afirmar, `feedback` después de usar.**
    −98% del disco).
 3. **`amh up`** — `init` + `start` + servicio en un paso.
 4. **Paquete publicado** (o `npx` desde el repo) para que el paso 2 sea una línea.
+5. **`amh memory-file`** — que escriba el bloque de §9 + la sección de memoria
+   del proyecto, idempotente entre marcadores, con un test que valide que los
+   nombres de tools y estados citados existen de verdad.
