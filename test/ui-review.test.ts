@@ -219,3 +219,139 @@ describe("/ui/review: se resuelve desde el dashboard", () => {
     expect((await repo.getReviewItem(itemId))?.status).toBe("accepted");
   });
 });
+
+describe("/ui/review: contradicciones (la decisión de fondo)", () => {
+  /** Crea dos records que se contradicen + el item, como lo haría el curador. */
+  async function seedPar(): Promise<{
+    itemId: string;
+    a: string;
+    b: string;
+  }> {
+    const { id: a } = await service.remember({
+      texto: "el refresh se rota en el cliente",
+      tipo: "fact",
+    });
+    const { id: b } = await service.remember({
+      texto: "el refresh se rota en el gateway",
+      tipo: "fact",
+    });
+    const itemId = randomUUID();
+    await repo.insertReviewItem({
+      id: itemId,
+      kind: "contradiction",
+      recordIds: [a, b],
+      confidence: 0.62,
+      payload: {
+        resumen: "Posible contradicción sobre dónde se rota el refresh",
+        evidencia: { candidato: { id: b, text: "se rota en el gateway" } },
+      },
+    });
+    return { itemId, a, b };
+  }
+
+  const estado = async (id: string) => (await service.get(id)).estado;
+
+  it("ofrece las acciones de contradicción (no solo aceptar/descartar)", async () => {
+    const { itemId } = await seedPar();
+    const html = await (await get("/ui/review")).text();
+    expect(html).toContain(`/ui/review/${itemId}/contradiction`);
+    expect(html).toContain("esta es la correcta");
+    expect(html).toContain("retirar");
+    expect(html).toContain("Ambas son válidas");
+    expect(html).toContain("elegí cuál sostener");
+  });
+
+  it("KEEP: el elegido queda backed, el otro debunked y se enlazan con supersedes", async () => {
+    const { itemId, a, b } = await seedPar();
+    const res = await post(`/ui/review/${itemId}/contradiction`, {
+      csrf: await csrf(),
+      accion: "keep",
+      record_id: a,
+    });
+    expect(res.status).toBe(200);
+    expect(await estado(a)).toBe("backed");
+    expect(await estado(b)).toBe("debunked");
+
+    const rel = await service.get(a);
+    expect(rel.relaciones.some((r) => r.kind === "supersedes" && r.id === b)).toBe(
+      true,
+    );
+
+    const item = await repo.getReviewItem(itemId);
+    expect(item?.status).toBe("accepted");
+    expect(item?.resolutionNote).toContain("Elegiste");
+
+    // Auditoría: la transición del retirado queda con actor review:ui.
+    const hist = await repo.getStateHistory(b);
+    expect(hist.some((h) => h.a === "debunked" && h.actor === "review:ui")).toBe(true);
+  });
+
+  it("RETIRE: solo se retira el indicado; el otro no cambia", async () => {
+    const { itemId, a, b } = await seedPar();
+    const res = await post(`/ui/review/${itemId}/contradiction`, {
+      csrf: await csrf(),
+      accion: "retire",
+      record_id: b,
+    });
+    expect(res.status).toBe(200);
+    expect(await estado(b)).toBe("debunked");
+    expect(await estado(a)).toBe("learning");
+
+    const rel = await service.get(a);
+    expect(rel.relaciones).toHaveLength(0); // sin relación: no se eligió bando
+  });
+
+  it("BOTH: las dos caras quedan disputed (la duda visible)", async () => {
+    const { itemId, a, b } = await seedPar();
+    const res = await post(`/ui/review/${itemId}/contradiction`, {
+      csrf: await csrf(),
+      accion: "both",
+    });
+    expect(res.status).toBe(200);
+    expect(await estado(a)).toBe("disputed");
+    expect(await estado(b)).toBe("disputed");
+    expect((await repo.getReviewItem(itemId))?.status).toBe("accepted");
+  });
+
+  it("un record que no es del item → 400 y nada cambia", async () => {
+    const { itemId, a, b } = await seedPar();
+    const ajeno = (await service.remember({ texto: "otro", tipo: "fact" })).id;
+    const res = await post(`/ui/review/${itemId}/contradiction`, {
+      csrf: await csrf(),
+      accion: "keep",
+      record_id: ajeno,
+    });
+    expect(res.status).toBe(400);
+    expect(await estado(a)).toBe("learning");
+    expect(await estado(b)).toBe("learning");
+    expect((await repo.getReviewItem(itemId))?.status).toBe("pending");
+  });
+
+  it("exige CSRF y no resuelve", async () => {
+    const { itemId, a } = await seedPar();
+    const res = await post(`/ui/review/${itemId}/contradiction`, {
+      csrf: "malo",
+      accion: "keep",
+      record_id: a,
+    });
+    expect(res.status).toBe(403);
+    expect(await estado(a)).toBe("learning");
+  });
+
+  it("un item que no es contradicción no acepta esta acción", async () => {
+    const itemId = randomUUID();
+    await repo.insertReviewItem({
+      id: itemId,
+      kind: "duplicate",
+      recordIds: [],
+      confidence: 0.5,
+      payload: { resumen: "dup" },
+    });
+    const res = await post(`/ui/review/${itemId}/contradiction`, {
+      csrf: await csrf(),
+      accion: "both",
+    });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("no admite resolución de contradicción");
+  });
+});

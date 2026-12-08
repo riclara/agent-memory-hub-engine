@@ -150,3 +150,147 @@ export async function applyAccionSugerida(
       );
   }
 }
+// --- Resolución de una CONTRADICCIÓN (decisión humana, D13) --------------
+//
+// Un item de contradicción no trae `accion_sugerida` (el curador no se anima
+// a decidir), así que aceptarlo no cambiaba nada en los records. Estas
+// acciones son la decisión de fondo, en UNA transacción:
+//
+//   keep   → el elegido pasa a `backed`, el otro a `debunked`, y queda la
+//            relación `supersedes` (huella visible en /ui/records/:id).
+//   retire → solo se retira el record indicado (`debunked`).
+//   both   → los dos a `disputed` (la duda queda visible, no se elige bando).
+//
+// Todo con auditoría (`record_state_changes`, actor `review:<actor>`) y la
+// resolución del item con una nota que dice qué se decidió.
+
+export type ContradictionAction = "keep" | "retire" | "both";
+
+export interface ResolveContradictionInput {
+  itemId: string;
+  accion: ContradictionAction;
+  /** Record elegido/retirado (`keep`/`retire`). */
+  recordId?: string;
+  nota?: string;
+}
+
+/** Aplica una transición si es válida; devuelve si la aplicó. */
+async function moveTo(
+  repo: MemoryRepository,
+  recordId: string,
+  to: "backed" | "disputed" | "debunked",
+  actor: string,
+  why: string,
+): Promise<boolean> {
+  const rec = await repo.getRecord(recordId);
+  if (!rec || rec.state === to) return false;
+  if (!isValidTransition(rec.state, to)) {
+    throw new ToolError(
+      "invalid_transition",
+      `transición ${rec.state} → ${to} no permitida para ${recordId} (matriz D9)`,
+    );
+  }
+  await repo.updateRecordState(recordId, to);
+  await repo.insertStateChange({
+    id: crypto.randomUUID(),
+    recordId,
+    fromState: rec.state,
+    toState: to,
+    actor,
+    justification: why,
+  });
+  return true;
+}
+
+/**
+ * Resuelve un item de contradicción. Corre dentro de la transacción de
+ * `resolveReview` (misma atomicidad: si algo falla, el item sigue pendiente).
+ */
+export async function resolveContradiction(
+  repo: MemoryRepository,
+  actor: string,
+  input: ResolveContradictionInput,
+): Promise<{ resumen: string }> {
+  const item = await repo.getReviewItem(input.itemId);
+  if (!item) {
+    throw new ToolError("not_found", `review item ${input.itemId} inexistente`);
+  }
+  if (item.status !== "pending") {
+    throw new ToolError(
+      "validation",
+      `review item ${input.itemId} ya está resuelto (${item.status})`,
+    );
+  }
+  if (item.kind !== "contradiction" && item.kind !== "low_confidence") {
+    throw new ToolError(
+      "validation",
+      `el item es de tipo ${item.kind}: no admite resolución de contradicción`,
+    );
+  }
+  const ids = item.recordIds.filter((id) => id !== "");
+  if (ids.length < 1) {
+    throw new ToolError(
+      "validation",
+      "el item no tiene records: no hay contradicción que resolver",
+    );
+  }
+  const label = (id: string): string => `«${id.slice(0, 8)}…»`;
+  const why = `contradicción resuelta en revisión (${input.itemId})`;
+  let resumen: string;
+
+  switch (input.accion) {
+    case "keep": {
+      const keepId = input.recordId;
+      if (!keepId || !ids.includes(keepId)) {
+        throw new ToolError(
+          "validation",
+          "keep requiere el record_id del elegido (debe ser parte del item)",
+        );
+      }
+      await moveTo(repo, keepId, "backed", actor, why);
+      const others = ids.filter((id) => id !== keepId);
+      for (const other of others) {
+        if (
+          !(await repo.hasRelation(keepId, other, "supersedes"))
+        ) {
+          await repo.insertRelation({
+            id: crypto.randomUUID(),
+            fromId: keepId,
+            toId: other,
+            kind: "supersedes",
+            note: why,
+          });
+        }
+        await moveTo(repo, other, "debunked", actor, why);
+      }
+      resumen = `Elegiste ${label(keepId)}: queda como correcto (backed) y se retiró ${others
+        .map(label)
+        .join(", ")} (debunked, relación supersedes).`;
+      break;
+    }
+    case "retire": {
+      const id = input.recordId;
+      if (!id || !ids.includes(id)) {
+        throw new ToolError(
+          "validation",
+          "retire requiere el record_id a retirar (debe ser parte del item)",
+        );
+      }
+      await moveTo(repo, id, "debunked", actor, why);
+      resumen = `Retiraste ${label(id)} (debunked). El otro record queda como estaba.`;
+      break;
+    }
+    case "both": {
+      for (const id of ids) await moveTo(repo, id, "disputed", actor, why);
+      resumen = `Marcaste ambas caras como disputed: la contradicción queda visible y no se elige bando.`;
+      break;
+    }
+    default:
+      throw new ToolError(
+        "validation",
+        `acción inválida: ${String(input.accion)}. Válidas: keep, retire, both`,
+      );
+  }
+
+  return { resumen };
+}

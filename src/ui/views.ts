@@ -531,6 +531,78 @@ function accionLegible(it: ReviewQueueItemDTO): string {
   }
 }
 
+/** ¿El item es una contradicción decidible (dos caras)? */
+function esContradiccion(it: ReviewQueueItemDTO): boolean {
+  return (
+    (it.kind === "contradiction" || it.kind === "low_confidence") &&
+    it.record_ids.length >= 2
+  );
+}
+
+/** Escapa y acorta un id de record para mostrarlo. */
+const recLabel = (id: string): string => esc(id.slice(0, 8)) + "…";
+
+/**
+ * Acciones de un item pendiente.
+ *
+ * Las contradicciones (incluye `low_confidence`) NO traen acción sugerida
+ * —el curador no se anima a decidir—, así que acá se ofrecen las decisiones
+ * de fondo: elegir la cara correcta, retirar una, o dejar ambas en disputa.
+ * El resto de los kinds usan aceptar/descartar (con acción sugerida, si hay).
+ */
+function itemActions(
+  it: ReviewQueueItemDTO,
+  estado: string,
+  csrf: string | undefined,
+): string {
+  if (estado !== "pending" || csrf === undefined) return "";
+  const csrfField = `<input type="hidden" name="csrf" value="${esc(csrf)}">`;
+  const descartar = `<form method="post" action="/ui/review/${esc(it.id)}/resolve" class="inline-form">
+        ${csrfField}
+        <input type="hidden" name="resolucion" value="dismissed">
+        <button type="submit" class="secundario">Descartar</button>
+      </form>`;
+
+  if (!esContradiccion(it)) {
+    return `<form class="acciones" method="post" action="/ui/review/${esc(it.id)}/resolve">
+        ${csrfField}
+        <button type="submit" name="resolucion" value="accepted">Aceptar</button>
+        <button type="submit" name="resolucion" value="dismissed" class="secundario">Descartar</button>
+      </form>`;
+  }
+
+  const filas = it.record_ids
+    .map(
+      (rid) => `<div class="acciones">
+        <span class="small muted">«${recLabel(rid)}</span>
+        <form method="post" action="/ui/review/${esc(it.id)}/contradiction" class="inline-form">
+          ${csrfField}
+          <input type="hidden" name="accion" value="keep">
+          <input type="hidden" name="record_id" value="${esc(rid)}">
+          <button type="submit">✓ esta es la correcta</button>
+        </form>
+        <form method="post" action="/ui/review/${esc(it.id)}/contradiction" class="inline-form">
+          ${csrfField}
+          <input type="hidden" name="accion" value="retire">
+          <input type="hidden" name="record_id" value="${esc(rid)}">
+          <button type="submit" class="secundario">✗ retirar</button>
+        </form>
+      </div>`,
+    )
+    .join("");
+  return `<div class="stack">
+      ${filas}
+      <div class="acciones">
+        <form method="post" action="/ui/review/${esc(it.id)}/contradiction" class="inline-form">
+          ${csrfField}
+          <input type="hidden" name="accion" value="both">
+          <button type="submit">Ambas son válidas (disputed)</button>
+        </form>
+        ${descartar}
+      </div>
+    </div>`;
+}
+
 export function reviewView(
   items: ReviewQueueItemDTO[],
   pendientesTotal: number,
@@ -542,10 +614,6 @@ export function reviewView(
   const mostrado = estado === "pending" ? pendientesTotal : items.length;
   const etiqueta =
     estado === "pending" ? "Cola de revisión" : `Revisión (${estado})`;
-  const csrfField = opts.csrf
-    ? `<input type="hidden" name="csrf" value="${esc(opts.csrf)}">`
-    : "";
-
   const list =
     items.length === 0
       ? `<p class="muted">No hay items ${esc(estado)}.</p>`
@@ -555,15 +623,7 @@ export function reviewView(
               it.candidato_texto !== undefined
                 ? `<div class="small muted">contra: «${esc(truncate(it.candidato_texto, 200))}»</div>`
                 : "";
-            const acciones =
-              estado !== "pending" || opts.csrf === undefined
-                ? ""
-                : `<form method="post" action="/ui/review/${esc(it.id)}/resolve" class="acciones">
-                    ${csrfField}
-                    <input type="hidden" name="nota" value="">
-                    <button type="submit" name="resolucion" value="accepted">Aceptar</button>
-                    <button type="submit" name="resolucion" value="dismissed" class="secundario">Descartar</button>
-                  </form>`;
+            const acciones = itemActions(it, estado, opts.csrf);
             return `<li>
           <span class="badge badge-tipo">${esc(it.kind)}</span>
           ${it.confidence !== null ? `<span class="score small">conf ${it.confidence.toFixed(2)}</span>` : ""}
@@ -579,7 +639,10 @@ export function reviewView(
                   .join(" ")}</div>`
               : ""
           }
-          ${estado === "pending" ? `<div class="small muted">${accionLegible(it)}</div>` : ""}
+          ${
+            estado === "pending"
+              ? `<div class="small muted">${esContradiccion(it) ? "Dos caras que se contradicen: elegí cuál sostener, o dejá constancia de que ambas valen." : accionLegible(it)}</div>`
+              : ""}
           ${acciones}
           <div class="muted small">${fmtDateTime(it.creado_en)}</div>
         </li>`;

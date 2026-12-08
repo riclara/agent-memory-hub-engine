@@ -38,6 +38,10 @@ import {
 import { DEFAULT_SEARCH } from "../config.js";
 import { isUuid } from "./uuid.js";
 import { findArchivedText } from "./archive.js";
+import {
+  resolveContradiction,
+  type ResolveContradictionInput,
+} from "./review-actions.js";
 
 /**
  * Servicio de memoria (P2): reglas de negocio, identidad, validaciones
@@ -530,6 +534,40 @@ export class MemoryService {
         "validation",
         `destino inválido: ${String(input.destino)}. Válidos: profile, track`,
       );
+    });
+  }
+
+  /**
+   * Resuelve una CONTRADICCIÓN con una decisión humana (D13): elegir la cara
+   * correcta, retirar una, o dejar ambas en disputa. Todo en una transacción
+   * con el cierre del item; si algo falla, el item sigue pendiente.
+   */
+  async resolveContradiction(
+    input: ResolveContradictionInput,
+  ): Promise<{ resumen: string; resolucion: "accepted" }> {
+    return this.guard(async () => {
+      const actor = `review:${this.actor}`;
+      return this.repo.transaction(async (tx) => {
+        // 1. Aplica la decisión (estados + relación + auditoría). Valida que
+        //    el item siga pendiente y que los records sean del item.
+        const { resumen } = await resolveContradiction(tx, actor, input);
+        // 2. Cierra el item con UPDATE condicional (mismo patrón que
+        //    resolve_review: dos resoluciones concurrentes no ganan ambas).
+        //    Si no encuentra fila pendiente, revienta y revierte TODO.
+        const updated = await tx.resolveReviewItemIfPending({
+          id: input.itemId,
+          status: "accepted",
+          resolvedBy: actor,
+          note: input.nota?.trim() ? input.nota : resumen,
+        });
+        if (!updated) {
+          throw new ToolError(
+            "validation",
+            `review item ${input.itemId} ya está resuelto`,
+          );
+        }
+        return { resumen, resolucion: "accepted" as const };
+      });
     });
   }
 

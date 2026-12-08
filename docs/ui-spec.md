@@ -24,6 +24,7 @@
 | `GET /ui/search?q=...` | Resultados del search híbrido |
 | `GET /ui/review` | Cola de revisión (D13): explica cada item y lo resuelve |
 | `POST /ui/review/:id/resolve` | Acepta/descarta un item (CSRF): `accepted` ejecuta la acción sugerida |
+| `POST /ui/review/:id/contradiction` | Resuelve una contradicción: `keep` / `retire` / `both` (CSRF) |
 | `GET /ui/estado` | **Puesta en marcha** (onboarding): checklist, snippets MCP, contadores |
 | `GET /ui/estado?scan=1` | Igual + medición de transcripts (lee disco, no escribe) |
 | `POST /ui/estado/ingest` | **Ingesta** de los turnos nuevos (CSRF; escribe en `raw_entries`) |
@@ -149,6 +150,20 @@ MCP, lo que dejaba al operador sin salida). Filtro por estado
 - **qué pasa si aceptás**: una línea en castellano generada desde
   `accion_sugerida` (promueve / fusiona / crea relación / cambia el tipo), o
   «no trae acción automática»;
+- **Contradicciones** (kinds `contradiction` y `low_confidence` con dos
+  records): el curador NO sugiere acción —no elige bando— así que la UI ofrece
+  las decisiones de fondo (`POST /ui/review/:id/contradiction`, CSRF):
+  - **✓ esta es la correcta** (`keep`): el elegido pasa a `backed`, el otro a
+    `debunked` y queda la relación `supersedes` (huella visible en
+    `/ui/records/:id`);
+  - **✗ retirar** (`retire`): solo ese record pasa a `debunked`;
+  - **Ambas son válidas** (`both`): las dos a `disputed` (la duda queda
+    visible, no se elige bando).
+  Todo en una transacción con el cierre del item (nota automática con lo
+  decidido) y auditoría `review:ui` en `record_state_changes`. Si la matriz D9
+  rechaza una transición o un record no es del item → rollback y el item sigue
+  pendiente.
+
 - **Aceptar / Descartar** (`POST /ui/review/:id/resolve`, CSRF). `accepted`
   ejecuta la acción sugerida en la MISMA transacción —si la matriz D9 o un
   target inválido la rechazan, la resolución se revierte— y atribuye la

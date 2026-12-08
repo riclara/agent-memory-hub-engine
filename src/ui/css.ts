@@ -217,6 +217,12 @@ footer.site { border-top: 1px solid var(--line); color: var(--muted); font-size:
   .chip-done { background: #14352b; color: #a7f3d0; border-color: #065f46; }
   .chip-todo { background: #3a2a10; color: #fcd34d; border-color: #92400e; }
 }
+/* Acciones de la cola de revisión: varios forms chicos en línea */
+.acciones { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin: 0.4rem 0; }
+.inline-form { display: inline-block; margin: 0; }
+.inline-form button { padding: 0.15rem 0.55rem; font-size: 0.85rem; }
+.acciones button + button { margin-left: 0.25rem; }
+button.secundario { background: transparent; color: var(--muted); }
 .step pre { background: var(--code-bg); padding: 0.75rem; border-radius: 6px; overflow-x: auto; }
 .step pre code { padding: 0; }
 `;

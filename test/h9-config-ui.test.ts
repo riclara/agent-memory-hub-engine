@@ -995,7 +995,7 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
       url: URL_X,
       model: "",
       timeout_ms: "0",
-      api_key: "K1",
+      api_key: "K1!secreto",
     });
     expect(first.status).toBe(200);
     const d1 = DRAFT_RE.exec(await first.text())?.[1];
@@ -1006,7 +1006,7 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
       url: URL_X,
       model: "m1",
       draft: d1 ?? "",
-      api_key: "K2",
+      api_key: "K2!secreto",
     });
     expect(second.status).toBe(200);
     const html2 = await second.text();
@@ -1014,7 +1014,7 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
     expect(d2).toBeTruthy();
     expect(d2).not.toBe(d1);
     // La key tipeada nunca se re-renderiza en el HTML.
-    expect(html2).not.toContain("K2");
+    expect(html2).not.toContain("K2!secreto");
 
     // 3) Guardar desde el draft D2 → persiste K2 (no la K1 del draft viejo).
     const save = await post("/ui/config/curator", {
@@ -1028,7 +1028,7 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
       string,
       unknown
     >;
-    expect(cfg.api_key).toBe("K2");
+    expect(cfg.api_key).toBe("K2!secreto");
   });
 
   it("P2-5: el draft sobrevive al error de validación al guardar", async () => {
@@ -1046,7 +1046,7 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
       url: URL_X,
       model: "",
       timeout_ms: "0",
-      api_key: "K1",
+      api_key: "K1!secreto",
     });
     const d1 = DRAFT_RE.exec(await first.text())?.[1];
     expect(d1).toBeTruthy();
@@ -1063,7 +1063,7 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
     const hidden = DRAFT_RE.exec(html)?.[1];
     expect(hidden).toBe(d1);
     // La key tampoco se re-renderiza en la página de error.
-    expect(html).not.toContain("K1");
+    expect(html).not.toContain("K1!secreto");
   });
 
   it("P2-5: el draft sobrevive si 'Ver modelos' falla", async () => {
@@ -1079,7 +1079,7 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
       url: URL_X,
       model: "",
       timeout_ms: "0",
-      api_key: "K1",
+      api_key: "K1!secreto",
     });
     const d1 = DRAFT_RE.exec(await first.text())?.[1];
     expect(d1).toBeTruthy();
@@ -1122,7 +1122,7 @@ describe("H9-fix: draft de API key (P1-1 + P2-5)", () => {
       url: URL_X,
       model: "",
       timeout_ms: "0",
-      api_key: "K1",
+      api_key: "K1!secreto",
     });
     const d1 = DRAFT_RE.exec(await first.text())?.[1];
     expect(d1).toBeTruthy();

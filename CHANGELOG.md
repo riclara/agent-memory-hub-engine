@@ -39,6 +39,13 @@
   y reanudable por offset (`ingest_state`, migración 008); una transacción
   por turno con el embedding afuera. Admite `--dry-run`, `--limit` y ventana
   temporal; pedir una ventana más amplia reprocesa sin duplicar.
+- **Contradicciones: la decisión de fondo, desde la UI**. El curador no
+  sugiere acción para una contradicción (no elige bando), así que aceptar el
+  item no cambiaba nada. Ahora, en el item con dos caras:
+  `✓ esta es la correcta` (elegido → `backed`, el otro → `debunked` + relación
+  `supersedes`), `✗ retirar` (solo ese → `debunked`) y `Ambas son válidas`
+  (ambas → `disputed`). Una transacción con el cierre del item, auditoría
+  `review:ui` y rollback si D9 la rechaza (`POST /ui/review/:id/contradiction`).
 - **La cola de revisión se resuelve desde la UI**: `POST /ui/review/:id/resolve`
   (CSRF) con Aceptar/Descartar. `accepted` ejecuta la acción sugerida en la
   misma transacción (y se revierte si la matriz D9 la rechaza); `dismissed`

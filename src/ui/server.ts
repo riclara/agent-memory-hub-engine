@@ -559,6 +559,45 @@ export function createUiApp(
     }
   });
 
+  // Resolver una CONTRADICCIÓN con una decisión de fondo (D13): el curador
+  // no elige bando, lo hace el humano. Todo en una transacción con el cierre
+  // del item; si falla (p.ej. matriz D9), revierte completo.
+  app.post("/ui/review/:id/contradiction", auth, async (c) => {
+    const body = await c.req.parseBody();
+    if (!validCsrf(typeof body.csrf === "string" ? body.csrf : undefined)) {
+      return c.text(
+        "Forbidden: token CSRF inválido o ausente. Recargá /ui/review.",
+        403,
+      );
+    }
+    const id = reqParam(c, "id");
+    const accion = String(body.accion ?? "");
+    if (accion !== "keep" && accion !== "retire" && accion !== "both") {
+      return c.text(`acción inválida: ${accion}`, 400);
+    }
+    try {
+      const { resumen } = await service.resolveContradiction({
+        itemId: id,
+        accion,
+        recordId: typeof body.record_id === "string" ? body.record_id : undefined,
+        nota: typeof body.nota === "string" ? body.nota : undefined,
+      });
+      const { html } = await renderReview("pending", { ok: resumen });
+      return c.html(html);
+    } catch (err) {
+      const message = err instanceof ToolError ? err.message : String(err);
+      const code = err instanceof ToolError ? err.code : "internal";
+      const status =
+        code === "not_found" ? 404 : code === "validation" ? 400 : 409;
+      const { html } = await renderReview(
+        "pending",
+        { errors: [`No se pudo resolver la contradicción: ${message}`] },
+        status as 400 | 500,
+      );
+      return c.html(html, status as 400 | 409 | 500);
+    }
+  });
+
   // 10. Configuración (H9): única superficie de escritura de la UI.
   // Modelos del curador + horario del schedule. Los POST validan con los
   // mismos validadores que `validateConfig` (por clave) y persisten en
