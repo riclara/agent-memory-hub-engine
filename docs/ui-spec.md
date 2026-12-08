@@ -57,7 +57,7 @@ siguiente paso (banner arriba con ancla al paso pendiente):
 | 2 | Modelos del curador | `curator.url` y `decision.url` configuradas | listo / **opcional** |
 | 3 | Conectar tu agente | alguna sesión MCP hizo `initialize` desde que arrancó el proceso | listo / pendiente |
 | 4 | Primera memoria | `raws + records > 0` | listo / pendiente |
-| 5 | Captura automática de transcripts | hay raws ingeridos | listo / pendiente / no disponible |
+| 5 | Captura automática de transcripts | `ingest_state.turns > 0` (independiente de haber escaneado) | listo / pendiente / sin escritura |
 | 6 | Correr el curador | hay un job `curate` en `done` | listo / pendiente |
 
 Cosas que solo el dashboard puede mostrar:
@@ -77,10 +77,15 @@ Cosas que solo el dashboard puede mostrar:
   misma respuesta muestra el resumen (`N raws · M ya estaban · K secretos
   redactados`) con el plan re-medido. La ingesta es idempotente y reanudable
   (ver `ingesta.md` §6).
+- **El paso 5 refleja la disponibilidad real**, no el hecho de haber
+  escaneado: si el hub tiene la ingesta cableada, el chip es `pendiente`
+  (o `listo` si ya ingirió raws) y muestra `raws ingeridos` + `última pasada`
+  desde `ingest_state`. El chip `sin escritura` queda solo para un hub
+  arrancado sin ingesta (`amh start` la cablea).
 - **La medición de transcripts** solo corre con `?scan=1` (recorre cientos de
   MB): muestra por harness archivos/turnos/KB, excluidos, secretos detectados,
   costo estimado del curador y advertencias (drift de formato, cwd
-  inexistente, claves privadas).
+  inexistente, claves privadas). Es **opcional**: la captura ya corre sola.
 - **Contadores**: raws, records, tracks, versión de profile, pendientes de
   revisión, en una sola query (`MemoryService.stats()`).
 

@@ -930,6 +930,12 @@ export interface EstadoData {
   plan: IngestPlan | null;
   /** Si la escritura de la ingesta está implementada. */
   ingestWritable: boolean;
+  /** La ingesta está cableada en este hub (no depende de haber escaneado). */
+  ingestAvailable?: boolean;
+  /** Raws ingeridos hasta ahora (de `ingest_state`): estado real del paso 5. */
+  ingestTurns?: number;
+  /** Última pasada de ingesta (null = nunca corrió). */
+  ingestLastAt?: Date | null;
   /** Token CSRF para el formulario de ingesta. */
   csrf?: string;
   /** Resultado/flash tras una ingesta. */
@@ -1003,6 +1009,12 @@ export function estadoView(d: EstadoData): string {
     { n: 1, done: d.model.cached, label: "hub y modelo" },
     { n: 3, done: d.mcp.everConnected, label: "conectar tu agente" },
     { n: 4, done: hayMemoria, label: "primera memoria" },
+    {
+      n: 5,
+      // Si la ingesta no está cableada, el paso no aplica (no es "el siguiente").
+      done: d.ingestAvailable !== true || (d.ingestTurns ?? 0) > 0,
+      label: "capturar los transcripts",
+    },
     { n: 6, done: d.lastJob?.status === "done", label: "correr el curador" },
   ];
   const next = statuses.find((x) => !x.done);
@@ -1020,8 +1032,9 @@ export function estadoView(d: EstadoData): string {
 
   const ingest =
     d.plan === null
-      ? `<p class="muted">Todavía no se midió qué hay en disco.</p>
-<p><a href="/ui/estado?scan=1">Medir ahora</a> <span class="muted small">(lee los transcripts locales; no escribe nada)</span></p>`
+      ? `<p class="muted">Todavía no se midió cuánto hay en disco (es opcional: la captura ya corre sola).</p>
+         <p><a class="button" href="/ui/estado?scan=1">Medir ahora</a>
+            <span class="muted small">lee los transcripts locales; no escribe nada</span></p>`
       : renderIngest(d.plan, d.ingestWritable, d.csrf);
 
   const flash =
@@ -1091,8 +1104,15 @@ export function estadoView(d: EstadoData): string {
     ${step(
       5,
       "Captura automática de transcripts",
-      d.ingestWritable ? "todo" : "blocked",
-      `<p>El hub puede leer los <code>.jsonl</code> que los agentes ya escriben en disco (sin hooks), para llenar la memoria con tu historial.</p>
+      d.ingestAvailable !== true
+        ? "blocked"
+        : (d.ingestTurns ?? 0) > 0
+          ? "done"
+          : "todo",
+      `<p>El hub lee los <code>.jsonl</code> que los agentes ya escriben en disco
+        (sin hooks). Corre <strong>sola</strong>: al arrancar y en cada corrida del
+        curador${d.ingestAvailable === true ? ' (activada en <a href="/ui/config">/ui/config</a>)' : ""}.</p>
+       ${d.ingestAvailable === true ? `<p class="meta"><span>raws ingeridos <strong>${d.ingestTurns ?? 0}</strong></span><span>última pasada <strong>${d.ingestLastAt ? fmtDateTime(d.ingestLastAt) : "nunca"}</strong></span></p>` : ""}
        ${ingest}`,
     )}
     ${step(
@@ -1135,7 +1155,7 @@ function renderIngest(
          <p><button type="submit">Ingestar ${plan.turns} raws</button>
             <span class="muted small">idempotente y reanudable; los secretos se redactan antes de guardar</span></p>
        </form>`
-    : `<p><span class="chip chip-blocked">no disponible aún</span> Falta <code>--backfill</code>: hoy solo se mide. Nada de esto se escribe.</p>`;
+    : `<p><span class="chip chip-blocked">sin escritura</span> Este hub no tiene la ingesta cableada (arrancalo con <code>amh start</code>).</p>`;
 
   return `<p class="meta">
       <span>proyectos <strong>${plan.origins}</strong></span>

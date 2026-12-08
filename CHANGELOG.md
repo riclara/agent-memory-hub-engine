@@ -39,6 +39,12 @@
   y reanudable por offset (`ingest_state`, migración 008); una transacción
   por turno con el embedding afuera. Admite `--dry-run`, `--limit` y ventana
   temporal; pedir una ventana más amplia reprocesa sin duplicar.
+- **Paso 5 del dashboard arreglado**: «Captura automática de transcripts»
+  mostraba *no disponible aún* salvo que el usuario hubiera escaneado
+  (`?scan=1`), porque su estado se derivaba de `plan.writable`. Ahora depende
+  de si el hub tiene la ingesta cableada y del estado real (`ingest_state`):
+  `pendiente` → `listo` cuando hay raws ingeridos, con `raws ingeridos` y
+  `última pasada`. El banner de «siguiente paso» también lo incluye.
 - **Ingesta en las tres vías del curador**: `buildCuratorDeps(..., { dataDir })`
   instala los ganchos `beforeRun` (ingesta) y `afterRun` (retención) en las
   deps, así el ciclo también corre cuando el curador se dispara por MCP

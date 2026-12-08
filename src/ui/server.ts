@@ -72,6 +72,8 @@ export interface EstadoDeps {
   migrationsApplied: number;
   mcpStats: () => McpStats;
   plan: () => Promise<IngestPlan>;
+  /** Estado real de la ingesta (raws ingeridos, última pasada). */
+  ingestStats?: () => Promise<{ turns: number; lastAt: Date | null }>;
   /** Ejecuta la ingesta (escribe). Sin esto, el paso 5 queda informativo. */
   ingest?: (opts: { dryRun: boolean }) => Promise<{
     files: number;
@@ -641,6 +643,10 @@ export function createUiApp(
         status: 200 | 400 | 500 = 200,
       ) => {
         const { providers, lastJob } = await providersOf();
+        const ingestStats =
+          estado.ingestStats === undefined
+            ? null
+            : await estado.ingestStats().catch(() => null);
         return {
           status,
           html: estadoView({
@@ -655,6 +661,9 @@ export function createUiApp(
             mcp: estado.mcpStats(),
             plan,
             ingestWritable: plan?.writable ?? false,
+            ingestAvailable: estado.ingest !== undefined,
+            ingestTurns: ingestStats?.turns ?? 0,
+            ingestLastAt: ingestStats?.lastAt ?? null,
             csrf: csrfToken,
             ...(flash === undefined ? {} : { flash }),
           }),

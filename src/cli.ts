@@ -45,6 +45,7 @@ import { buildServiceUnit } from "./systemd.js";
 import {
   DEFAULT_CAP_CHARS,
   DEFAULT_WINDOW_DAYS,
+  IngestStore,
   buildPlan,
   detectSources,
   dirExists,
@@ -356,6 +357,14 @@ program
               { scan, missingCwd },
               { windowDays: DEFAULT_WINDOW_DAYS, writable: true },
             );
+          },
+          // Estado real de la ingesta (raws ingeridos / última pasada) para
+          // el paso 5 del dashboard, sin depender de haber escaneado.
+          ingestStats: async () => {
+            const s = await new IngestStore(
+              store.pg as unknown as SqlExecutor,
+            ).summary();
+            return { turns: s.turns, lastAt: s.lastAt };
           },
           // Ingesta desde el dashboard: corre DENTRO del proceso del hub, que
           // ya es dueño del data dir (no hay problema de lock).

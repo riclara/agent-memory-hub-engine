@@ -215,9 +215,9 @@ describe("estado: medición de transcripts", () => {
     expect(html).toContain("684 KB");
     expect(html).toContain("proyectos <strong>7</strong>");
     expect(html).toContain("1 de 12 archivos no aportaron turnos");
-    // La escritura no está implementada: tiene que decirlo.
-    expect(html).toContain("no disponible aún");
-    expect(html).toContain("--backfill");
+    // Sin la ingesta cableada, el plan se muestra pero avisa que no escribe.
+    expect(html).toContain("sin escritura");
+    expect(html).toContain("amh start");
   });
 });
 
@@ -322,5 +322,70 @@ describe("estado: ingesta desde el dashboard", () => {
     );
     expect(res.status).toBe(500);
     expect(await res.text()).toContain("No se pudo ingestar");
+  });
+});
+
+describe("estado: el paso 5 refleja la disponibilidad real, no el scan", () => {
+  function appConIngesta(opts: { turns: number; lastAt?: Date | null }) {
+    return createUiApp(service, {
+      token: null,
+      settings: new SettingsService(store.pg),
+      estado: {
+        dataDir,
+        version: "0.2.1",
+        bind: { host: "127.0.0.1", port: 8787, hasToken: false },
+        model: { id: "fake-model", cached: true },
+        migrationsApplied: 9,
+        mcpStats: () => ({ everConnected: true, activeSessions: 1, lastActivity: Date.now() }),
+        plan: async () => PLAN,
+        ingestStats: async () => ({ turns: opts.turns, lastAt: opts.lastAt ?? null }),
+        ingest: async () => ({
+          files: 1, turns: 1, ingested: 1, duplicates: 0, redacted: 0, errors: 0, dryRun: false,
+        }),
+      },
+    });
+  }
+
+  it("sin escanear (?scan ausente) el paso 5 está PENDIENTE, no bloqueado", async () => {
+    const html = await (await get(appConIngesta({ turns: 0 }), "/ui/estado")).text();
+    expect(html).toContain('id="paso-5" data-status="todo"');
+    expect(html).not.toContain('id="paso-5" data-status="blocked"');
+    // Y dice que es automática, no que falte implementarla.
+    expect(html).not.toContain("no disponible aún");
+    expect(html).toContain("Corre <strong>sola</strong>");
+    expect(html).toContain("raws ingeridos <strong>0</strong>");
+  });
+
+  it("con raws ingeridos el paso 5 está LISTO y muestra la última pasada", async () => {
+    const lastAt = new Date("2026-12-08T19:21:00Z");
+    const html = await (await get(appConIngesta({ turns: 340, lastAt }), "/ui/estado")).text();
+    expect(html).toContain('id="paso-5" data-status="done"');
+    expect(html).toContain("raws ingeridos <strong>340</strong>");
+    expect(html).toContain("2026");
+  });
+
+  it("el banner del siguiente paso apunta a la captura cuando todo lo demás está listo", async () => {
+    await service.remember({ texto: "algo", tipo: "fact" });
+    const html = await (await get(appConIngesta({ turns: 0 }), "/ui/estado")).text();
+    // Pasos 1 (modelo), 3 (MCP) y 4 (memoria) listos; el 5 pendiente.
+    expect(html).toContain('href="#paso-5"');
+  });
+
+  it("si el hub no tiene la ingesta cableada, el paso 5 queda bloqueado", async () => {
+    const app = createUiApp(service, {
+      token: null,
+      settings: new SettingsService(store.pg),
+      estado: {
+        dataDir,
+        version: "0.2.1",
+        bind: { host: "127.0.0.1", port: 8787, hasToken: false },
+        model: { id: "fake-model", cached: true },
+        migrationsApplied: 9,
+        mcpStats: () => ({ everConnected: false, activeSessions: 0, lastActivity: null }),
+        plan: async () => PLAN,
+      },
+    });
+    const html = await (await get(app, "/ui/estado")).text();
+    expect(html).toContain('id="paso-5" data-status="blocked"');
   });
 });
