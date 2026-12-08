@@ -75,6 +75,12 @@ export interface McpToolDeps {
   pg: PGlite;
   repo: PgMemoryRepository;
   provider: EmbeddingProvider;
+  /**
+   * Data dir del hub. Si está, `run_curator` dispara la ingesta de
+   * transcripts antes de destilar y la retención después (config.ingest):
+   * el mismo comportamiento que el scheduler.
+   */
+  dataDir?: string;
 }
 
 /** Contexto de una tool call: deps + service con la identidad de la conexión. */
@@ -347,6 +353,7 @@ const TOOLS: readonly ToolSpec[] = [
     handle: async (a, { deps }) => {
       const curatorDeps = await buildCuratorDeps(deps.pg, deps.provider, {
         tareas: a.tareas as CuratorTask[] | undefined,
+        ...(deps.dataDir === undefined ? {} : { dataDir: deps.dataDir }),
       });
       return runCuratorTool(curatorDeps, {
         tareas: a.tareas as CuratorTask[] | undefined,

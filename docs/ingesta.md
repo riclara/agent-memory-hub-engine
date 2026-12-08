@@ -30,8 +30,9 @@ detectar → medir → proponer → confirmar (1 vez) → ingerir → automatiza
    advertencias. **No escribe nada.**
 4. **Confirmar** — una vez. Después de eso la política queda aprobada.
 5. **Ingerir** — idempotente por `(archivo, inode, offset)` + `origin_event_id`.
-6. **Automatizar** — al arrancar `amh start` y **antes de cada corrida
-   programada del curador** (`config.ingest.enabled`). Cero interacción.
+6. **Automatizar** — al arrancar `amh start`, y en **toda** corrida del
+   curador (cron, `amh curate` y `run_curator` por MCP): la ingesta corre
+   antes de destilar y la retención después de aplicar. Cero interacción.
 7. **Retener** — a los 180 días el texto sale de la base y se mueve a un
    **archivo restaurable** (`<dataDir>/archive/raw-AAAA-MM.jsonl.gz`). La fila,
    la provenance y el embedding quedan; `amh raw restore <id>` o el botón de
@@ -132,8 +133,12 @@ Reglas que hacen que se pueda correr cuantas veces sea necesario:
 
 Dónde corre:
 
+- **Automático**: al arrancar el hub (en background) y en **cada** corrida del
+  curador, vía los ganchos `beforeRun`/`afterRun` de las deps del curador
+  (`buildCuratorDeps(..., { dataDir })`). El mismo camino cubre cron, CLI y
+  MCP. Si un gancho falla, se loguea y **la curación sigue**.
 - **Dashboard** (`POST /ui/estado/ingest`, con CSRF): dentro del proceso del
-  hub, que ya es dueño del data dir. Es la vía recomendada.
+  hub, que ya es dueño del data dir.
 - **CLI** (`amh ingest --backfill`): necesita el hub **parado** (PGlite admite
   un solo dueño). Si está corriendo, el comando lo dice y sugiere el botón.
 

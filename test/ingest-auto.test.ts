@@ -208,3 +208,70 @@ describe("runAutoIngest: se mantiene solo", () => {
     expect(await count("SELECT count(*)::int AS n FROM raw_entries WHERE archived_at IS NOT NULL")).toBe(0);
   });
 });
+
+describe("ganchos del curador: la ingesta vale en los tres caminos", () => {
+  it("buildCuratorDeps sin dataDir NO instala ganchos (tests sin efectos)", async () => {
+    const { buildCuratorDeps } = await import("../src/curator/index.js");
+    const deps = await buildCuratorDeps(store.pg, embeddings, { tareas: ["estados"] });
+    expect(deps.beforeRun).toBeUndefined();
+    expect(deps.afterRun).toBeUndefined();
+  });
+
+  it("con dataDir instala beforeRun (ingesta) y afterRun (retención)", async () => {
+    const { buildCuratorDeps } = await import("../src/curator/index.js");
+    const deps = await buildCuratorDeps(store.pg, embeddings, {
+      tareas: ["estados"],
+      dataDir: path.join(home, "data"),
+      home, // ← sin esto los ganchos escanean el HOME real (bug que este test cuida)
+    });
+    expect(typeof deps.beforeRun).toBe("function");
+    expect(typeof deps.afterRun).toBe("function");
+
+    // beforeRun ingiere; afterRun archiva lo vencido (retention_days=1).
+    await seedPiSession("/proj/a", "s1", "2026-12-01T10:00:00Z");
+    await setConfig(store.pg, "ingest", { retention_days: 1 });
+    await deps.beforeRun?.();
+    expect(await count("SELECT count(*)::int AS n FROM raw_entries")).toBe(1);
+    await store.pg.query(
+      "UPDATE raw_entries SET created_at = now() - interval '10 days'",
+    );
+    await deps.afterRun?.();
+    expect(
+      await count("SELECT count(*)::int AS n FROM raw_entries WHERE archived_at IS NOT NULL"),
+    ).toBe(1);
+  });
+
+  it("un gancho que falla NO tumba la corrida del curador", async () => {
+    const { runCurator } = await import("../src/curator/index.js");
+    const { MockCuratorLLM, MockDecisionProvider } = await import(
+      "./helpers/curator-mocks.js"
+    );
+    // Un raw ya en la base: lo que importa acá es que los ganchos que
+    // explotan no impidan destilar.
+    const svc = new MemoryService(
+      PgMemoryRepository.fromStore(store.pg),
+      embeddings,
+      "test",
+    );
+    await svc.capture({ texto: "material para destilar", source: "session" });
+    const res = await runCurator(
+      {
+        pg: store.pg,
+        embeddings,
+        llm: new MockCuratorLLM(),
+        decision: new MockDecisionProvider(),
+        thresholds: { high: 0.9, low: 0.5 },
+        candidateThreshold: 0.85,
+        beforeRun: async () => {
+          throw new Error("la ingesta explotó");
+        },
+        afterRun: async () => {
+          throw new Error("la retención explotó");
+        },
+      },
+      { tareas: ["destilar"] },
+    );
+    // La curación se completó igual.
+    expect(res.resumen.raw_procesados).toBe(1);
+  });
+});

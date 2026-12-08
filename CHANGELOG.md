@@ -39,6 +39,11 @@
   y reanudable por offset (`ingest_state`, migración 008); una transacción
   por turno con el embedding afuera. Admite `--dry-run`, `--limit` y ventana
   temporal; pedir una ventana más amplia reprocesa sin duplicar.
+- **Ingesta en las tres vías del curador**: `buildCuratorDeps(..., { dataDir })`
+  instala los ganchos `beforeRun` (ingesta) y `afterRun` (retención) en las
+  deps, así el ciclo también corre cuando el curador se dispara por MCP
+  (`run_curator`) o por CLI (`amh curate`), no solo por cron. Best-effort: un
+  gancho que falla se loguea y la curación continúa.
 - **`config.ingest` editable desde `/ui/config`**: nueva sección «Ingesta y
   retención» (activar captura, ventana, retención, tope por turno, directorio
   del archivo y directorios extra). Valida antes de persistir (400 sin

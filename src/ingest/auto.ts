@@ -78,8 +78,17 @@ export interface AutoIngestResult {
  */
 export async function runAutoIngest(
   deps: AutoIngestDeps,
-  opts: { force?: boolean } = {},
+  opts: {
+    force?: boolean;
+    /**
+     * Qué fases correr. El curador lo usa partido: la ingesta ANTES de
+     * destilar (para que el mismo run destile lo nuevo) y la retención
+     * DESPUÉS (los raws archivan su texto recién cuando ya se usaron).
+     */
+    phases?: "both" | "ingest" | "retention";
+  } = {},
 ): Promise<AutoIngestResult> {
+  const phases = opts.phases ?? "both";
   const log = deps.log ?? (() => {});
   const policy = await readIngestPolicy(deps.pg);
   if (!policy.enabled && opts.force !== true) {
@@ -93,11 +102,14 @@ export async function runAutoIngest(
       ? Date.now() - policy.windowDays * 86_400_000
       : undefined;
 
-  const ingest = await runBackfill(
-    { pg: deps.pg, embeddings: deps.embeddings, agentId: deps.agentId },
-    { sources, capChars: policy.capChars, since },
-  );
-  if (ingest.ingested > 0) {
+  let ingest: BackfillSummary | null = null;
+  if (phases === "both" || phases === "ingest") {
+    ingest = await runBackfill(
+      { pg: deps.pg, embeddings: deps.embeddings, agentId: deps.agentId },
+      { sources, capChars: policy.capChars, since },
+    );
+  }
+  if (ingest !== null && ingest.ingested > 0) {
     log(
       `[amh] ingesta: ${ingest.ingested} raws nuevos` +
         (ingest.redacted > 0 ? ` · ${ingest.redacted} secretos redactados` : "") +
@@ -106,7 +118,7 @@ export async function runAutoIngest(
   }
 
   let retention: ArchiveSummary | null = null;
-  if (policy.retentionDays > 0) {
+  if ((phases === "both" || phases === "retention") && policy.retentionDays > 0) {
     retention = await archiveOldRaws(deps.pg as never, {
       dataDir: deps.dataDir,
       olderThanDays: policy.retentionDays,

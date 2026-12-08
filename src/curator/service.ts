@@ -5,6 +5,7 @@ import type { PGlite } from "@electric-sql/pglite";
 import { getConfig, DEFAULT_DEDUPE } from "../config.js";
 import type { EmbeddingProvider } from "../embeddings/provider.js";
 import { ToolError } from "../memory/errors.js";
+import { runAutoIngest } from "../ingest/auto.js";
 import { createDecisionProvider, OpenAICompatibleLLM } from "./providers.js";
 import { runCurator, type CuratorDeps } from "./pipeline.js";
 import { CURATOR_MAX_TIMEOUT_MS, DEFAULT_CURATOR_TIMEOUT_MS } from "./types.js";
@@ -49,7 +50,7 @@ interface DedupeConfig {
 export async function buildCuratorDeps(
   pg: PGlite,
   embeddings: EmbeddingProvider,
-  opts: { tareas?: CuratorTask[] } = {},
+  opts: { tareas?: CuratorTask[]; dataDir?: string; home?: string } = {},
 ): Promise<CuratorDeps> {
   // Sin `tareas` explícitas se asumen todas (default del contrato).
   const filtrar = opts.tareas ? new Set(opts.tareas) : null;
@@ -109,10 +110,43 @@ export async function buildCuratorDeps(
     );
   }
 
+  // Ingesta/retención automáticas: se activan solo si el llamador conoce el
+  // data dir (CLI y MCP sí; los tests no, y ahí no queremos efectos).
+  const auto =
+    opts.dataDir === undefined
+      ? {}
+      : {
+          beforeRun: async (): Promise<void> => {
+            await runAutoIngest(
+              {
+                pg,
+                embeddings,
+                dataDir: opts.dataDir as string,
+                agentId: "ingest",
+                ...(opts.home === undefined ? {} : { home: opts.home }),
+              },
+              { phases: "ingest" },
+            );
+          },
+          afterRun: async (): Promise<void> => {
+            await runAutoIngest(
+              {
+                pg,
+                embeddings,
+                dataDir: opts.dataDir as string,
+                agentId: "ingest",
+                ...(opts.home === undefined ? {} : { home: opts.home }),
+              },
+              { phases: "retention" },
+            );
+          },
+        };
+
   return {
     pg,
     embeddings,
     decision: decisionProvider,
+    ...auto,
     llm,
     thresholds: decision?.thresholds ?? { high: 0.9, low: 0.5 },
     // P2-2: el fallback es el default REAL (0.45); el 0.85 hardcodeado

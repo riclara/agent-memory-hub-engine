@@ -84,6 +84,14 @@ export interface CuratorDeps {
    * sobreescribirlo por corrida.
    */
   timeoutMs?: number;
+  /**
+   * Gancho ANTES de destilar (ingesta de transcripts). Best-effort: si
+   * falla, la corrida sigue — la memoria es valiosa pero no puede tumbar
+   * la curación.
+   */
+  beforeRun?: () => Promise<void>;
+  /** Gancho DESPUÉS de aplicar (retención: archivar lo vencido). */
+  afterRun?: () => Promise<void>;
 }
 
 export interface RunCuratorOptions {
@@ -239,6 +247,17 @@ async function runCuratorInner(
     review_items_creados: 0,
   };
 
+  // Gancho de ingesta: trae los transcripts nuevos ANTES de leer el
+  // watermark, así el mismo run los destila. Corre fuera de cualquier tx.
+  if (deps.beforeRun !== undefined) {
+    try {
+      await deps.beforeRun();
+    } catch (err) {
+      console.warn(`[amh] ingesta previa a la curación: ${String(err)}`);
+    }
+    throwIfAborted(signal);
+  }
+
   try {
     const haceLotes = tareas.has("destilar") || tareas.has("reconciliar");
     if (haceLotes) {
@@ -257,6 +276,16 @@ async function runCuratorInner(
     throwIfAborted(signal);
 
     await root.markJobDone(jobId, resumen);
+
+    // Retención después de aplicar: el texto se archiva una vez que el
+    // curador ya pudo usarlo. También best-effort.
+    if (deps.afterRun !== undefined) {
+      try {
+        await deps.afterRun();
+      } catch (err) {
+        console.warn(`[amh] retención posterior a la curación: ${String(err)}`);
+      }
+    }
     return { jobId, resumen };
   } catch (err) {
     // Provider caído, error inesperado o TIMEOUT de la corrida: el job

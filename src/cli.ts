@@ -244,22 +244,13 @@ program
           return s ?? { cron: "", enabled: false };
         },
         run: async () => {
-          // Antes de destilar: traer los transcripts nuevos y archivar lo
-          // viejo (config.ingest). Best-effort: si falla, la corrida sigue.
-          try {
-            await runAutoIngest({
-              pg: store.pg,
-              embeddings: provider,
-              dataDir: opts.dataDir,
-              agentId: "ingest",
-              log: (m) => console.log(m),
-            });
-          } catch (err) {
-            console.warn(`[amh] ingesta automática: ${String(err)}`);
-          }
           // Provider compartido (cierre de closure); las deps HTTP se
-          // barajan por corrida (sin red en su construcción).
-          const deps = await buildCuratorDeps(store.pg, provider);
+          // barajan por corrida (sin red en su construcción). Con `dataDir`
+          // las deps traen los ganchos de ingesta (antes) y retención
+          // (después), así el ciclo diario se completa solo.
+          const deps = await buildCuratorDeps(store.pg, provider, {
+            dataDir: opts.dataDir,
+          });
           const { resumen } = await runCurator(deps);
           console.log(
             `[amh] corrida del curador: ${JSON.stringify(resumen)}`,
@@ -384,6 +375,7 @@ program
         pg: store.pg,
         repo,
         provider,
+        dataDir: opts.dataDir,
         token: bind.token,
         allowedHosts: allow.allowedHosts,
         allowedOrigins: allow.allowedOrigins,
@@ -528,7 +520,10 @@ program
       const provider = createEmbeddingProvider(embeddingCfg, opts.dataDir);
       // P1-9: solo se exigen/instancian los providers que las tareas
       // pedidas van a usar (estados sola no necesita LLM ni Jev).
-      const deps = await buildCuratorDeps(store.pg, provider, { tareas });
+      const deps = await buildCuratorDeps(store.pg, provider, {
+        tareas,
+        dataDir: opts.dataDir,
+      });
       // `--timeout-ms` sobreescribe el default de config para esta corrida.
       const { jobId, resumen } = await runCurator(deps, {
         tareas,
