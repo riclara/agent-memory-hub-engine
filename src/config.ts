@@ -1,5 +1,5 @@
 import type { PGlite } from "@electric-sql/pglite";
-import { CURATOR_MAX_TIMEOUT_MS } from "./curator/types.js";
+import { CURATOR_MAX_TIMEOUT_MS, DEFAULT_CURATOR_TIMEOUT_MS } from "./curator/types.js";
 import { parseCron } from "./curator/schedule.js";
 import { isBlockedProbeHost } from "./net/probe-guard.js";
 
@@ -45,12 +45,18 @@ export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
     dim: 384,
   },
   // D6/D12: LLM generativo local (OpenAI-compatible).
-  // `timeout_ms`: timeout por corrida de `run_curator` (ms; 0 = sin
-  // timeout). Máximo CURATOR_MAX_TIMEOUT_MS (24 h); se valida en
-  // validateConfig y se aplica en buildCuratorDeps/runCurator.
+  // `timeout_ms`: timeout por corrida de `run_curator` (ms). Máximo
+  // CURATOR_MAX_TIMEOUT_MS (24 h); se valida en validateConfig y se
+  // aplica en buildCuratorDeps/runCurator. Default 30 min (un provider
+  // lento ya no deja la corrida sin techo); 0 desactiva explícitamente.
   // `api_key`: opcional; si está presente se envía como
   // `Authorization: Bearer <api_key>` a los endpoints OpenAI-compatible.
-  curator: { url: "", model: "", timeout_ms: 0, api_key: "" },
+  curator: {
+    url: "",
+    model: "",
+    timeout_ms: DEFAULT_CURATOR_TIMEOUT_MS,
+    api_key: "",
+  },
   // D12: decisiones tipadas (Jev u otro System One).
   decision: {
     provider: "jev",

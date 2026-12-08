@@ -7,7 +7,7 @@ import type { EmbeddingProvider } from "../embeddings/provider.js";
 import { ToolError } from "../memory/errors.js";
 import { createDecisionProvider, OpenAICompatibleLLM } from "./providers.js";
 import { runCurator, type CuratorDeps } from "./pipeline.js";
-import { CURATOR_MAX_TIMEOUT_MS } from "./types.js";
+import { CURATOR_MAX_TIMEOUT_MS, DEFAULT_CURATOR_TIMEOUT_MS } from "./types.js";
 import type {
   CuratorLLMProvider,
   CuratorTask,
@@ -94,9 +94,10 @@ export async function buildCuratorDeps(
   }
 
   // Timeout de corrida: el default viene de `config.curator.timeout_ms`
-  // (0/ausente = sin timeout); `run_curator` puede sobreescribirlo por
-  // corrida. Se valida el rango acá para fallar antes de crear el job.
-  const timeoutMs = curator?.timeout_ms ?? 0;
+  // (default 30 min; 0/ausente desactiva); `run_curator` puede
+  // sobreescribirlo por corrida. Se valida el rango acá para fallar antes
+  // de crear el job.
+  const timeoutMs = curator?.timeout_ms ?? DEFAULT_CURATOR_TIMEOUT_MS;
   if (
     !Number.isInteger(timeoutMs) ||
     timeoutMs < 0 ||

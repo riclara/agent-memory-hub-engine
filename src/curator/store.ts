@@ -142,16 +142,26 @@ export class CuratorStore {
   // --- etapa 6: corroboraciones ---
 
   /** Records en `learning` con al menos `min` corroboraciones. */
+  /**
+   * Records `learning` con ≥ `min` feedbacks `useful` de agentes
+   * DISTINTOS (etapa 6). Antes era un `count(DISTINCT …)` correlacionado
+   * por fila: a 30k records costaba 94 ms por corrida porque ejecutaba el
+   * subplan una vez por record. Ahora agrega primero el lado chico
+   * (`feedback`) y hace JOIN por PK, así el costo depende de la cantidad
+   * de feedback, no del tamaño de `records`.
+   */
   async listPromotableRecords(min: number): Promise<RecordLiteRow[]> {
     const res = await this.exec.query<RecordLiteRow>(
       `SELECT r.id, r.text, r.type, r.state
-       FROM records r
-       WHERE r.state = 'learning'
-         AND (
-           SELECT count(DISTINCT f.agent_id)
-           FROM feedback f
-           WHERE f.record_id = r.id AND f.verdict = 'useful'
-         ) >= $1`,
+       FROM (
+         SELECT record_id
+         FROM feedback
+         WHERE verdict = 'useful'
+         GROUP BY record_id
+         HAVING count(DISTINCT agent_id) >= $1
+       ) f
+       JOIN records r ON r.id = f.record_id
+       WHERE r.state = 'learning'`,
       [min],
     );
     return res.rows;

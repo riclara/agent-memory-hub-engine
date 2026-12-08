@@ -1411,11 +1411,13 @@ describe("H8 deuda cerrada: timeout cooperativo de run_curator", () => {
     expect(await count("SELECT count(*)::int AS n FROM records")).toBe(2);
   });
 
-  it("timeout dentro de la tx: rollback completo (sin record, sin revisión, watermark sin avanzar)", async () => {
+  it("timeout durante la preparación (fase 1): rollback total (sin record, sin revisión, watermark sin avanzar)", async () => {
     await service.capture({ texto: "material con tipo raro" });
-    // Destilación con tipo INVÁLIDO → applyDistilled pregunta al
-    // DecisionProvider DENTRO de la tx; ese provider cuelga hasta el
-    // abort → el throw revierte la transacción entera.
+    // Destilación con tipo INVÁLIDO → el pipeline pregunta al
+    // DecisionProvider; ese provider cuelga hasta el abort → el throw
+    // corta la fase 1 ANTES de abrir la tx de escrituras (fase 2), así que
+    // no se escribe nada y el watermark no avanza.
+    // (El abort DENTRO de la fase 2 lo cubre el test de escala, más abajo.)
     const customLLM: CuratorLLMProvider = {
       id: "custom-tipo-invalido",
       async distill(batch) {
@@ -1803,5 +1805,126 @@ describe("H6 P2-8: auditoría de dictámenes (curator_decisions)", () => {
     expect(resumen.records_creados).toBe(1);
     expect(decision.calls).toHaveLength(0);
     expect(await count("SELECT count(*)::int AS n FROM curator_decisions")).toBe(0);
+  });
+});
+
+// --- Escala: la tx del curador ya no bloquea el hub ---------------------
+//
+// PGlite serializa TODAS las queries con un único mutex, así que tener
+// I/O de red (DecisionProvider / embeddings) dentro de la tx del curador
+// congelaba el hub entero: medido, un `SELECT 1` externo esperaba 906 ms
+// con una tx abierta 1 s. El pipeline ahora prepara (fase 1, sin tx) y
+// aplica (fase 2, solo escrituras). Estos tests fijan ese contrato.
+
+describe("escala: el I/O de red del curador corre FUERA de la transacción", () => {
+  it("el DecisionProvider puede consultar la DB mientras decide (antes: deadlock del mutex)", async () => {
+    await service.capture({ texto: "material con tipo raro" });
+
+    // Destilado con tipo inválido → obliga a consultar al DecisionProvider.
+    const llmTipoInvalido: CuratorLLMProvider = {
+      id: "llm-tipo-invalido",
+      async distill(batch) {
+        return batch.map((r) => ({
+          texto: "record con tipo inválido",
+          tipo: "no-existe" as RecordType,
+          keywords: [],
+          raw_ids: [r.id],
+          accion: "store" as const,
+          target_id: null,
+        }));
+      },
+      async consolidateTracks() {
+        return [];
+      },
+      async refreshProfile() {
+        return "p";
+      },
+    };
+
+    // Si la corrida tuviera una tx abierta, esta query esperaría el mutex
+    // que la propia corrida nunca va a soltar → deadlock. Con la fase 1
+    // fuera de la tx, responde y el dictamen continúa.
+    let dbOkDuringDecide = false;
+    class DbProbingDecision extends MockDecisionProvider {
+      override async decide(
+        question: DecisionQuestion,
+        opts?: ProviderCallOptions,
+      ): Promise<Decision> {
+        await store.pg.query("SELECT 1 AS pong");
+        dbOkDuringDecide = true;
+        return super.decide(question, opts);
+      }
+    }
+
+    const { resumen } = await runCurator({
+      ...deps(),
+      llm: llmTipoInvalido,
+      decision: new DbProbingDecision(),
+    });
+
+    expect(dbOkDuringDecide).toBe(true);
+    // El dictamen de tipo fue de baja confianza → a revisión, sin record.
+    expect(resumen.review_items_creados).toBe(1);
+    expect(await count("SELECT count(*)::int AS n FROM review_items")).toBe(1);
+  });
+
+  it("timeout durante la FASE 2: la tx de escrituras revierte completa (watermark sin avanzar)", async () => {
+    await service.capture({ texto: "material para rollback" });
+
+    // Retrasa SOLO el INSERT del record dentro de la tx, para que el
+    // timeout dispare ya en la fase de escrituras (no en la preparación).
+    const slowPg = new Proxy(store.pg, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver);
+        if (prop === "transaction" && typeof value === "function") {
+          return async (fn: (tx: unknown) => Promise<unknown>) =>
+            (value as (f: (tx: unknown) => Promise<unknown>) => Promise<unknown>).call(
+              target,
+              async (tx: unknown) => {
+                const slowTx = new Proxy(tx as object, {
+                  get(t, p, r) {
+                    const v = Reflect.get(t, p, r);
+                    if (p === "query" && typeof v === "function") {
+                      return async (sql: string, params?: unknown[]) => {
+                        if (sql.includes("INSERT INTO records")) {
+                          await new Promise((res) => setTimeout(res, 500));
+                        }
+                        return (v as (...a: unknown[]) => Promise<unknown>).call(
+                          t,
+                          sql,
+                          params,
+                        );
+                      };
+                    }
+                    return typeof v === "function"
+                      ? (v as (...a: unknown[]) => unknown).bind(t)
+                      : v;
+                  },
+                });
+                return fn(slowTx);
+              },
+            );
+        }
+        return typeof value === "function"
+          ? (value as (...a: unknown[]) => unknown).bind(target)
+          : value;
+      },
+    });
+
+    const err = await runCurator(
+      { ...deps(), pg: slowPg as unknown as typeof store.pg },
+      { timeoutMs: 200 },
+    )
+      .then(() => null)
+      .catch((e) => e);
+    expect((err as ToolError).code).toBe("curator_timeout");
+
+    // La fase 1 corrió (hub libre), la fase 2 revirtió completa.
+    expect(await count("SELECT count(*)::int AS n FROM records")).toBe(0);
+    expect(await count("SELECT count(*)::int AS n FROM record_state_changes")).toBe(0);
+    expect(await watermarkRow()).toHaveLength(0);
+    const job = await lastJob();
+    expect(job.status).toBe("failed");
+    expect(job.error).toContain("run_curator excedió 200 ms");
   });
 });

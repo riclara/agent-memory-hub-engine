@@ -35,6 +35,7 @@ import { PgMemoryRepository, type SqlExecutor } from "../memory/repository.js";
 import {
   isValidTransition,
   RECORD_TYPES,
+  type RelationKind,
   type RecordState,
   type RecordType,
   type ReviewPayload,
@@ -280,7 +281,84 @@ function throwIfAborted(signal: AbortSignal): void {
   throw new ToolError("curator_timeout", "run_curator abortado por timeout");
 }
 
-// --- Lote: ingest → destilar → reconciliar → estados (por lote) ---
+// --- Lote: ingest → destilar → preparar (sin tx) → aplicar (tx corta) ---
+//
+// Cambio de escala (medido con tools/bench-scale.mts): el pipeline se
+// parte en DOS fases explícitas.
+//
+//   FASE 1 — `prepareDistilled` (SIN transacción): lecturas + llamadas al
+//   DecisionProvider + embeddings. PGlite serializa TODO con un único
+//   mutex (`_runExclusiveTransaction`), así que tener I/O de red de
+//   segundos dentro de la tx bloqueaba el hub entero: medido, un
+//   `SELECT 1` externo esperaba 906 ms con una tx abierta 1 s. Con esta
+//   fase afuera, el hub sigue respondiendo mientras el curador consulta
+//   al LLM.
+//
+//   FASE 2 — `applyOp` (dentro de la tx): SOLO escrituras + avance del
+//   watermark. Nada de red adentro: la tx dura lo que duran los INSERT.
+//
+// Trade-off documentado: las lecturas de la fase 1 quedan fuera de la tx,
+// así que un agente puede escribir entre medio. Por eso la fase 2
+// re-valida lo indispensable: `transitionTo` re-lee el estado actual
+// (matriz D9) y un target de `update`/`merge` que desapareció degrada a
+// un insert simple (nada se pierde). Las decisiones del curador son
+// sugerencias auditadas, no invariantes de integridad.
+//
+// La atomicidad por lote se conserva y de hecho se endurece: si la fase 1
+// falla a mitad de camino, la fase 2 nunca empieza → cero escrituras y el
+// watermark no avanza (reintento seguro, criterio H6).
+
+/**
+ * Operación ya decidida que la fase 2 solo tiene que escribir. Todos los
+ * ids (record nuevo, relaciones, auditoría) se generan en la fase 1 para
+ * que una operación posterior pueda referenciarlos.
+ */
+type PreparedOp =
+  | {
+      op: "audit";
+      kind: CuratorDecisionKind;
+      a: string | null;
+      b: string | null;
+      decision: Decision;
+      recordIds: string[];
+      rawIds: string[];
+      provider: string;
+    }
+  | {
+      op: "insert";
+      id: string;
+      record: DistilledRecord;
+      vec: Float32Array;
+      rawIds: string[];
+    }
+  | {
+      op: "update";
+      targetId: string;
+      record: DistilledRecord;
+      vec: Float32Array;
+      rawIds: string[];
+    }
+  | { op: "mergedInto"; fromId: string; toId: string; note: string }
+  | {
+      op: "link";
+      fromId: string;
+      toId: string;
+      kind: RelationKind;
+      note: string;
+    }
+  | {
+      op: "transition";
+      recordId: string;
+      to: RecordState;
+      justification: string;
+    }
+  | ({ op: "review" } & QueueReviewArgs);
+
+interface ApplyCtx {
+  jobId: string;
+  thresholds: DecisionThresholds;
+  resumen: CuratorSummary;
+}
 
 async function runBatchLoop(
   deps: CuratorDeps,
@@ -290,6 +368,8 @@ async function runBatchLoop(
   jobId: string,
 ): Promise<void> {
   const llm = requireLLM(deps);
+  // Repositorio de LECTURA de la fase 1: conexión raíz, sin tx abierta.
+  const readMem = new PgMemoryRepository(deps.pg as unknown as SqlExecutor);
   let cursor: Watermark | null = await readWatermark(deps);
   for (;;) {
     // Timeout antes de leer el lote: si ya expiró, no se abre nada.
@@ -298,33 +378,44 @@ async function runBatchLoop(
     const raws = await probe.listRawAfter(cursor, batchSize);
     if (raws.length === 0) break;
 
-    // Embeddings fuera de la tx (provider externo/pesado); el signal le
-    // viaja al provider (timeout HTTP propio + abort externo).
+    // Embeddings del destilado fuera de la tx (provider externo/pesado);
+    // el signal le viaja al provider (timeout HTTP propio + abort externo).
     const destilados = await llm.distill(
       raws.map((r) => ({ id: r.id, text: r.text })),
       { signal },
     );
     throwIfAborted(signal);
 
+    const idsLote = new Set(raws.map((r) => r.id));
+    // El watermark avanza al último raw del lote (orden created_at,id).
+    const last = raws[raws.length - 1];
+    const cursorLote: Watermark = {
+      at: last.createdAt.toISOString(),
+      id: last.id,
+    };
+
+    // FASE 1: decisiones + lecturas + embeddings. Sin escrituras.
+    const ops: PreparedOp[] = [];
+    for (const d of destilados) {
+      throwIfAborted(signal);
+      ops.push(...(await prepareDistilled(readMem, deps, d, idsLote, signal)));
+    }
+    throwIfAborted(signal);
+
+    // FASE 2: una sola tx corta, solo escrituras.
     await deps.pg.transaction(async (tx) => {
       const exec = tx as unknown as SqlExecutor;
       const mem = new PgMemoryRepository(exec);
       const cur = new CuratorStore(exec);
+      const ctx: ApplyCtx = { jobId, thresholds: deps.thresholds, resumen };
 
-      const idsLote = new Set(raws.map((r) => r.id));
-      // El watermark avanza al último raw del lote (orden created_at,id).
-      const last = raws[raws.length - 1];
-      const cursorLote: Watermark = {
-        at: last.createdAt.toISOString(),
-        id: last.id,
-      };
-
-      for (const d of destilados) {
-        await applyDistilled(mem, cur, deps, d, idsLote, resumen, signal, jobId);
+      for (const op of ops) {
+        // Timeout dentro de la tx: el throw revierte la transacción y el
+        // watermark NO avanza (el lote siguiente lo re-procesará).
+        throwIfAborted(signal);
+        await applyOp(mem, cur, op, ctx);
       }
 
-      // Timeout dentro de la tx: el throw revierte la transacción y el
-      // watermark NO avanza (el lote siguiente lo re-procesará).
       throwIfAborted(signal);
 
       // P0-2 (D4): sellar index_meta en la MISMA tx que escribe el
@@ -333,7 +424,9 @@ async function runBatchLoop(
       await cur.setCuratorState(WATERMARK_KEY, cursorLote);
     });
 
-    cursor = await readWatermark(deps);
+    // El watermark es exactamente lo que la tx commiteó (misma instancia
+    // de proceso + lock de corrida): no hace falta re-leerlo.
+    cursor = cursorLote;
     resumen.raw_procesados += raws.length;
   }
 }
@@ -344,54 +437,53 @@ async function readWatermark(deps: CuratorDeps): Promise<Watermark | null> {
 }
 
 /**
- * Aplica un record destilado: valida provenance (estricta), usa el hint
- * `accion`/`target_id` si viene válido, pasa por el dictamen de
- * duplicado/contradicción/corroboración y aplica la acción según
- * confianza (alta → autónoma y auditada; media/baja contradicción →
- * review_items; nada se pierde).
+ * FASE 1: evalúa un record destilado y devuelve las operaciones que hay
+ * que escribir, en orden. NO escribe nada (solo lee y consulta providers).
+ *
+ * Espeja la semántica del pipeline H6: provenance estricta, hint
+ * `accion`/`target_id` validado, dictamen de tipo, y la cascada
+ * duplicado → contradicción → corroboración → store. Cada rama termina en
+ * un conjunto de ops (inserts/links/transiciones/review) o en vacío.
  */
-async function applyDistilled(
+async function prepareDistilled(
   mem: PgMemoryRepository,
-  cur: CuratorStore,
   deps: CuratorDeps,
   d: DistilledRecord,
   idsLote: Set<string>,
-  resumen: CuratorSummary,
   signal: AbortSignal,
-  jobId: string,
-): Promise<void> {
-  // Timeout cooperativo: dentro de la tx, el throw revierte todo el lote.
-  throwIfAborted(signal);
+): Promise<PreparedOp[]> {
   // Validaciones del output del LLM (prohibido inventar provenance).
-  if (!d.texto || !d.texto.trim()) return;
+  if (!d.texto || !d.texto.trim()) return [];
 
   // P1-4: provenance ESTRICTA. Si algún raw_id no pertenece al lote, se
   // rechaza el record completo (va a revisión); no se filtran los
   // inválidos y se sigue (eso permitía provenance inventada parcial).
   const rawIds = d.raw_ids ?? [];
   if (rawIds.length === 0) {
-    await queueReview(mem, {
-      kind: "duplicate",
-      recordIds: [],
-      resumen: `Record destilado sin provenance válida: ${d.texto.slice(0, 120)}`,
-      evidencia: { raw_ids: d.raw_ids },
-      confidence: null,
-    });
-    resumen.review_items_creados += 1;
-    return;
+    return [
+      reviewOp({
+        kind: "duplicate",
+        recordIds: [],
+        resumen: `Record destilado sin provenance válida: ${d.texto.slice(0, 120)}`,
+        evidencia: { raw_ids: d.raw_ids },
+        confidence: null,
+      }),
+    ];
   }
   const foráneos = rawIds.filter((id) => !idsLote.has(id));
   if (foráneos.length > 0) {
-    await queueReview(mem, {
-      kind: "duplicate",
-      recordIds: [],
-      resumen: `Record destilado con provenance inválida (raw_ids ajenos al lote): ${d.texto.slice(0, 120)}`,
-      evidencia: { raw_ids: d.raw_ids, foráneos },
-      confidence: null,
-    });
-    resumen.review_items_creados += 1;
-    return;
+    return [
+      reviewOp({
+        kind: "duplicate",
+        recordIds: [],
+        resumen: `Record destilado con provenance inválida (raw_ids ajenos al lote): ${d.texto.slice(0, 120)}`,
+        evidencia: { raw_ids: d.raw_ids, foráneos },
+        confidence: null,
+      }),
+    ];
   }
+
+  const ops: PreparedOp[] = [];
 
   // Tipo (P1-6): se resuelve/valida ANTES del hint de accion/target para
   // que un tipo inválido nunca llegue a insertRecord (review H6: el hint
@@ -401,22 +493,10 @@ async function applyDistilled(
   if (!RECORD_TYPES.includes(tipo)) {
     const decision = requireDecision(deps);
     throwIfAborted(signal);
-    const q = await decision.decide(
-      { kind: "type", text: d.texto },
-      { signal },
-    );
+    const q = await decision.decide({ kind: "type", text: d.texto }, { signal });
     // P2-8: auditar el dictamen (antes de aplicar; el skip también).
-    await auditDecision(
-      cur,
-      jobId,
-      "type",
-      d.texto,
-      null,
-      q,
-      [],
-      rawIds,
-      decision.id,
-      deps.thresholds,
+    ops.push(
+      auditOp("type", d.texto, null, q, [], rawIds, decision.id),
     );
     if (
       q.type &&
@@ -425,15 +505,16 @@ async function applyDistilled(
     ) {
       tipo = q.type;
     } else {
-      await queueReview(mem, {
-        kind: "type",
-        recordIds: [],
-        resumen: `Record destilado con tipo inválido (${String(d.tipo)}): ${d.texto.slice(0, 120)}`,
-        evidencia: { raw_ids: rawIds, decision: q },
-        confidence: q.confidence ?? null,
-      });
-      resumen.review_items_creados += 1;
-      return;
+      ops.push(
+        reviewOp({
+          kind: "type",
+          recordIds: [],
+          resumen: `Record destilado con tipo inválido (${String(d.tipo)}): ${d.texto.slice(0, 120)}`,
+          evidencia: { raw_ids: rawIds, decision: q },
+          confidence: q.confidence ?? null,
+        }),
+      );
+      return ops;
     }
   }
   const dValido: DistilledRecord = { ...d, tipo };
@@ -455,30 +536,26 @@ async function applyDistilled(
       throwIfAborted(signal);
       const [vecHint] = await deps.embeddings.embed([dValido.texto]);
       if (dValido.accion === "update") {
-        await mem.updateRecordFields(dValido.target_id, {
-          text: dValido.texto,
-          keywords: dValido.keywords ?? [],
-          embedding: vecHint,
+        ops.push({
+          op: "update",
+          targetId: dValido.target_id,
+          record: dValido,
+          vec: vecHint,
+          rawIds,
         });
-        for (const rawId of rawIds) {
-          await cur.insertRecordSource(dValido.target_id, rawId);
-        }
-        resumen.records_actualizados += 1;
       } else {
         // merge: el contenido destilado entra como record nuevo fusionado
         // en el target (merged_into) y se UNE la provenance (P1-2).
-        const id = await insertRecord(mem, cur, dValido, vecHint, rawIds);
-        await mem.insertRelation({
-          id: crypto.randomUUID(),
+        const id = crypto.randomUUID();
+        ops.push({ op: "insert", id, record: dValido, vec: vecHint, rawIds });
+        ops.push({
+          op: "mergedInto",
           fromId: id,
           toId: dValido.target_id,
-          kind: "merged_into",
           note: "merge guiado por la destilación (accion=merge)",
         });
-        await unionProvenance(cur, dValido.target_id, id);
-        resumen.records_creados += 1;
       }
-      return;
+      return ops;
     }
     // target inexistente → cae al dictamen por similitud (más abajo).
   }
@@ -505,52 +582,45 @@ async function applyDistilled(
       { signal },
     );
     // P2-8: auditar el dictamen (antes de aplicar; el skip también).
-    await auditDecision(
-      cur,
-      jobId,
-      "duplicate",
-      dValido.texto,
-      top.text,
-      dup,
-      [top.id],
-      rawIds,
-      decision.id,
-      deps.thresholds,
+    ops.push(
+      auditOp("duplicate", dValido.texto, top.text, dup, [top.id], rawIds, decision.id),
     );
     const resDup = classify(dup.confidence, deps.thresholds);
 
     if (resDup === "high" && dup.yes) {
       switch (dup.action ?? "store") {
         case "skip":
-          return; // no se crea nada; la candidata existente gana.
-        case "update": {
-          await mem.updateRecordFields(top.id, {
-            text: dValido.texto,
-            keywords: dValido.keywords ?? [],
-            embedding: vec,
+          return ops; // no se crea nada; la candidata existente gana.
+        case "update":
+          ops.push({
+            op: "update",
+            targetId: top.id,
+            record: dValido,
+            vec,
+            rawIds,
           });
-          for (const rawId of rawIds) await cur.insertRecordSource(top.id, rawId);
-          resumen.records_actualizados += 1;
-          return;
-        }
+          return ops;
         case "merge": {
-          const id = await insertRecord(mem, cur, dValido, vec, rawIds);
-          await mem.insertRelation({
-            id: crypto.randomUUID(),
+          const id = crypto.randomUUID();
+          ops.push({ op: "insert", id, record: dValido, vec, rawIds });
+          ops.push({
+            op: "mergedInto",
             fromId: id,
             toId: top.id,
-            kind: "merged_into",
             note: "merge por dictamen del curador",
           });
-          await unionProvenance(cur, top.id, id);
-          resumen.records_creados += 1;
-          return;
+          return ops;
         }
         case "store":
         default:
-          await insertRecord(mem, cur, dValido, vec, rawIds);
-          resumen.records_creados += 1;
-          return;
+          ops.push({
+            op: "insert",
+            id: crypto.randomUUID(),
+            record: dValido,
+            vec,
+            rawIds,
+          });
+          return ops;
       }
     }
 
@@ -559,24 +629,23 @@ async function applyDistilled(
       // destilado como `learning` y se encola con record_ids=[nuevo,
       // top] para que la acción sugerida (merge) sea EJECUTABLE al
       // aceptarse (applyAccionSugerida usa recordIds[0] y [1]).
-      const id = await insertRecord(mem, cur, dValido, vec, rawIds);
-      await queueReview(mem, {
-        kind: "duplicate",
-        recordIds: [id, top.id],
-        resumen: `Posible duplicado (confianza ${dup.confidence.toFixed(2)}): ${dValido.texto.slice(0, 120)}`,
-        evidencia: {
-          candidato: { id: top.id, text: top.text },
-          decision: dup,
-          raw_ids: rawIds,
-        },
-        accionSugerida: { tipo: "merge", record_id: top.id },
-        confidence: dup.confidence,
-      });
-      resumen.review_items_creados += 1;
-      // El record destilado SÍ se creó (queda en learning como evidencia
-      // pendiente de la decisión humana); se cuenta como creado.
-      resumen.records_creados += 1;
-      return;
+      const id = crypto.randomUUID();
+      ops.push({ op: "insert", id, record: dValido, vec, rawIds });
+      ops.push(
+        reviewOp({
+          kind: "duplicate",
+          recordIds: [id, top.id],
+          resumen: `Posible duplicado (confianza ${dup.confidence.toFixed(2)}): ${dValido.texto.slice(0, 120)}`,
+          evidencia: {
+            candidato: { id: top.id, text: top.text },
+            decision: dup,
+            raw_ids: rawIds,
+          },
+          accionSugerida: { tipo: "merge", record_id: top.id },
+          confidence: dup.confidence,
+        }),
+      );
+      return ops;
     }
     // Baja: se ignora el par de duplicado, pero se sigue al dictamen de
     // contradicción (preferimos ruido revisable a perder una
@@ -597,98 +666,79 @@ async function applyDistilled(
       { signal },
     );
     // P2-8: auditar el dictamen (antes de aplicar).
-    await auditDecision(
-      cur,
-      jobId,
-      "contradiction",
-      dValido.texto,
-      top.text,
-      con,
-      [top.id],
-      rawIds,
-      decision.id,
-      deps.thresholds,
+    ops.push(
+      auditOp("contradiction", dValido.texto, top.text, con, [top.id], rawIds, decision.id),
     );
     const resCon = classify(con.confidence, deps.thresholds);
 
     if (resCon === "high" && con.yes) {
-      const id = await insertRecord(mem, cur, dValido, vec, rawIds);
-      await mem.insertRelation({
-        id: crypto.randomUUID(),
+      const id = crypto.randomUUID();
+      ops.push({ op: "insert", id, record: dValido, vec, rawIds });
+      ops.push({
+        op: "link",
         fromId: id,
         toId: top.id,
         kind: "contradicts",
         note: con.reason ?? "contradicción detectada por el curador",
       });
-      // P1-5: contar SOLO transiciones realmente aplicadas.
-      let transitions = 0;
-      if (
-        await transitionTo(
-          mem,
-          id,
-          "disputed",
-          "curator:decision",
-          "contradicción con dictamen de confianza alta",
-        )
-      ) {
-        transitions += 1;
-      }
-      if (
-        await transitionTo(
-          mem,
-          top.id,
-          "disputed",
-          "curator:decision",
-          "contradicción con dictamen de confianza alta",
-        )
-      ) {
-        transitions += 1;
-      }
-      resumen.records_creados += 1;
-      resumen.transiciones_estado += transitions;
-      return;
+      // P1-5: la fase 2 cuenta SOLO transiciones realmente aplicadas.
+      ops.push({
+        op: "transition",
+        recordId: id,
+        to: "disputed",
+        justification: "contradicción con dictamen de confianza alta",
+      });
+      ops.push({
+        op: "transition",
+        recordId: top.id,
+        to: "disputed",
+        justification: "contradicción con dictamen de confianza alta",
+      });
+      return ops;
     }
 
     if (resCon === "mid") {
       // Confianza media: se conserva el record (nada se pierde) y va a
       // revisión con la evidencia. P2-2: el item lleva [nuevo, top] para
       // que la UI/agente pueda navegar desde el item a los records.
-      const idCon = await insertRecord(mem, cur, dValido, vec, rawIds);
-      await queueReview(mem, {
-        kind: "contradiction",
-        recordIds: [idCon, top.id],
-        resumen: `Posible contradicción (confianza ${con.confidence.toFixed(2)}): ${dValido.texto.slice(0, 120)}`,
-        evidencia: {
-          candidato: { id: top.id, text: top.text },
-          decision: con,
-          raw_ids: rawIds,
-        },
-        confidence: con.confidence,
-      });
-      resumen.review_items_creados += 1;
-      resumen.records_creados += 1;
-      return;
+      const idCon = crypto.randomUUID();
+      ops.push({ op: "insert", id: idCon, record: dValido, vec, rawIds });
+      ops.push(
+        reviewOp({
+          kind: "contradiction",
+          recordIds: [idCon, top.id],
+          resumen: `Posible contradicción (confianza ${con.confidence.toFixed(2)}): ${dValido.texto.slice(0, 120)}`,
+          evidencia: {
+            candidato: { id: top.id, text: top.text },
+            decision: con,
+            raw_ids: rawIds,
+          },
+          confidence: con.confidence,
+        }),
+      );
+      return ops;
     }
 
     if (resCon === "low" && con.yes) {
       // P1-3: contradicción de confianza baja TAMBIÉN va a revisión
       // (curator.md: "preferimos ruido revisable a perder una
       // contradicción"). El record se conserva como learning.
-      const idCon = await insertRecord(mem, cur, dValido, vec, rawIds);
-      await queueReview(mem, {
-        kind: "low_confidence",
-        recordIds: [idCon, top.id],
-        resumen: `Posible contradicción de baja confianza (${con.confidence.toFixed(2)}): ${dValido.texto.slice(0, 120)}`,
-        evidencia: {
-          candidato: { id: top.id, text: top.text },
-          decision: con,
-          raw_ids: rawIds,
-        },
-        confidence: con.confidence,
-      });
-      resumen.review_items_creados += 1;
-      resumen.records_creados += 1;
-      return;
+      const idCon = crypto.randomUUID();
+      ops.push({ op: "insert", id: idCon, record: dValido, vec, rawIds });
+      ops.push(
+        reviewOp({
+          kind: "low_confidence",
+          recordIds: [idCon, top.id],
+          resumen: `Posible contradicción de baja confianza (${con.confidence.toFixed(2)}): ${dValido.texto.slice(0, 120)}`,
+          evidencia: {
+            candidato: { id: top.id, text: top.text },
+            decision: con,
+            raw_ids: rawIds,
+          },
+          confidence: con.confidence,
+        }),
+      );
+      return ops;
     }
 
     // P1-6: si no fue duplicado ni contradicción (los casos above ya
@@ -705,58 +755,167 @@ async function applyDistilled(
       { signal },
     );
     // P2-8: auditar el dictamen (antes de aplicar).
-    await auditDecision(
-      cur,
-      jobId,
-      "corroboration",
-      top.text,
-      dValido.texto,
-      cor,
-      [top.id],
-      rawIds,
-      decision.id,
-      deps.thresholds,
+    ops.push(
+      auditOp("corroboration", top.text, dValido.texto, cor, [top.id], rawIds, decision.id),
     );
     if (classify(cor.confidence, deps.thresholds) === "high" && cor.yes) {
-      if (
-        await transitionTo(
-          mem,
-          top.id,
-          "verified",
-          "curator:decision",
-          "corroboración con dictamen de confianza alta",
-        )
-      ) {
-        resumen.transiciones_estado += 1;
-      }
-      const id = await insertRecord(mem, cur, dValido, vec, rawIds);
-      await mem.insertRelation({
-        id: crypto.randomUUID(),
+      ops.push({
+        op: "transition",
+        recordId: top.id,
+        to: "verified",
+        justification: "corroboración con dictamen de confianza alta",
+      });
+      const id = crypto.randomUUID();
+      ops.push({ op: "insert", id, record: dValido, vec, rawIds });
+      ops.push({
+        op: "link",
         fromId: id,
         toId: top.id,
         kind: "supports",
         note: cor.reason ?? "corroboración detectada por el curador",
       });
-      resumen.records_creados += 1;
-      return;
+      return ops;
     }
   }
 
   // Sin señal fuerte: se guarda como record nuevo en learning.
-  throwIfAborted(signal);
-  await insertRecord(mem, cur, dValido, vec, rawIds);
-  resumen.records_creados += 1;
+  ops.push({
+    op: "insert",
+    id: crypto.randomUUID(),
+    record: dValido,
+    vec,
+    rawIds,
+  });
+  return ops;
 }
 
 /**
- * P2-8: registra el dictamen en `curator_decisions` DENTRO de la misma
- * tx que va a aplicar la acción. Si el insert falla, la tx revienta:
- * no queremos decisiones sin auditoría (incluido el skip, que antes
- * descartaba un record sin dejar rastro más allá del raw).
+ * FASE 2: aplica una operación preparada. Solo DB (sin red). Los
+ * contadores del resumen se incrementan acá, o sea cuentan lo que
+ * realmente se aplicó.
  */
-async function auditDecision(
+async function applyOp(
+  mem: PgMemoryRepository,
   cur: CuratorStore,
-  jobId: string,
+  op: PreparedOp,
+  ctx: ApplyCtx,
+): Promise<void> {
+  switch (op.op) {
+    case "audit":
+      // P2-8: el dictamen se audita en la MISMA tx que aplica la acción.
+      // Si el insert falla, la tx revienta: no queremos decisiones sin
+      // auditoría (incluido el skip, que antes descartaba un record sin
+      // dejar rastro más allá del raw).
+      await cur.insertDecision({
+        id: crypto.randomUUID(),
+        jobId: ctx.jobId,
+        kind: op.kind,
+        a: op.a,
+        b: op.b,
+        answer: op.decision,
+        confidence: op.decision.confidence,
+        provider: op.provider,
+        thresholds: ctx.thresholds,
+        recordIds: op.recordIds,
+        rawIds: op.rawIds,
+      });
+      return;
+    case "insert": {
+      await mem.insertRecord({
+        id: op.id,
+        type: op.record.tipo,
+        text: op.record.texto,
+        keywords: op.record.keywords ?? [],
+        embedding: op.vec,
+        source: "curator",
+        createdBy: "curator",
+      });
+      for (const rawId of op.rawIds) {
+        await cur.insertRecordSource(op.id, rawId);
+      }
+      await mem.insertStateChange({
+        id: crypto.randomUUID(),
+        recordId: op.id,
+        fromState: null,
+        toState: "learning",
+        actor: "curator",
+        justification: "alta por destilación",
+      });
+      ctx.resumen.records_creados += 1;
+      return;
+    }
+    case "update": {
+      // El target se leyó en la fase 1, fuera de la tx: si desapareció,
+      // se degrada a un insert simple en vez de romper el FK de
+      // record_sources (nada se pierde).
+      const target = await mem.getRecord(op.targetId);
+      if (!target) {
+        await applyOp(
+          mem,
+          cur,
+          { op: "insert", id: crypto.randomUUID(), record: op.record, vec: op.vec, rawIds: op.rawIds },
+          ctx,
+        );
+        return;
+      }
+      await mem.updateRecordFields(op.targetId, {
+        text: op.record.texto,
+        keywords: op.record.keywords ?? [],
+        embedding: op.vec,
+      });
+      for (const rawId of op.rawIds) {
+        await cur.insertRecordSource(op.targetId, rawId);
+      }
+      ctx.resumen.records_actualizados += 1;
+      return;
+    }
+    case "mergedInto": {
+      // Idem: si el target desapareció entre fases, el record nuevo queda
+      // solo (sin relación ni provenance unida) en vez de violar el FK.
+      const target = await mem.getRecord(op.toId);
+      if (!target) return;
+      await mem.insertRelation({
+        id: crypto.randomUUID(),
+        fromId: op.fromId,
+        toId: op.toId,
+        kind: "merged_into",
+        note: op.note,
+      });
+      await unionProvenance(cur, op.toId, op.fromId);
+      return;
+    }
+    case "link":
+      await mem.insertRelation({
+        id: crypto.randomUUID(),
+        fromId: op.fromId,
+        toId: op.toId,
+        kind: op.kind,
+        note: op.note,
+      });
+      return;
+    case "transition":
+      if (
+        await transitionTo(
+          mem,
+          op.recordId,
+          op.to,
+          "curator:decision",
+          op.justification,
+        )
+      ) {
+        ctx.resumen.transiciones_estado += 1;
+      }
+      return;
+    case "review": {
+      const { op: _ignored, ...args } = op;
+      await queueReview(mem, args);
+      ctx.resumen.review_items_creados += 1;
+      return;
+    }
+  }
+}
+
+function auditOp(
   kind: CuratorDecisionKind,
   a: string | null,
   b: string | null,
@@ -764,50 +923,12 @@ async function auditDecision(
   recordIds: string[],
   rawIds: string[],
   provider: string,
-  thresholds: DecisionThresholds,
-): Promise<void> {
-  await cur.insertDecision({
-    id: crypto.randomUUID(),
-    jobId,
-    kind,
-    a,
-    b,
-    answer: decision,
-    confidence: decision.confidence,
-    provider,
-    thresholds,
-    recordIds,
-    rawIds,
-  });
+): PreparedOp {
+  return { op: "audit", kind, a, b, decision, recordIds, rawIds, provider };
 }
 
-async function insertRecord(
-  mem: PgMemoryRepository,
-  cur: CuratorStore,
-  d: DistilledRecord,
-  vec: Float32Array,
-  rawIds: string[],
-): Promise<string> {
-  const id = crypto.randomUUID();
-  await mem.insertRecord({
-    id,
-    type: d.tipo,
-    text: d.texto,
-    keywords: d.keywords ?? [],
-    embedding: vec,
-    source: "curator",
-    createdBy: "curator",
-  });
-  for (const rawId of rawIds) await cur.insertRecordSource(id, rawId);
-  await mem.insertStateChange({
-    id: crypto.randomUUID(),
-    recordId: id,
-    fromState: null,
-    toState: "learning",
-    actor: "curator",
-    justification: "alta por destilación",
-  });
-  return id;
+function reviewOp(args: QueueReviewArgs): PreparedOp {
+  return { op: "review", ...args };
 }
 
 /**
@@ -902,6 +1023,17 @@ async function runTracks(
   for (const p of proposals) if (p.id !== null) byId.set(p.id, p);
   const actualizaciones = [...byId.values()];
 
+  // Embeddings de los tracks nuevos FUERA de la tx (mismo motivo que en el
+  // lote: PGlite serializa todo con un mutex y un embed en frío son
+  // segundos de hub bloqueado).
+  const nuevasConVec: { p: TrackProposal; vec: Float32Array }[] = [];
+  for (const p of nuevas) {
+    throwIfAborted(signal);
+    const [vec] = await deps.embeddings.embed([p.narrativa]);
+    nuevasConVec.push({ p, vec });
+  }
+  throwIfAborted(signal);
+
   await deps.pg.transaction(async (tx) => {
     const exec = tx as unknown as SqlExecutor;
     const c = new CuratorStore(exec);
@@ -924,10 +1056,9 @@ async function runTracks(
       await c.replaceTrackEvidence(p.id as string, validos);
       resumen.tracks_actualizados += 1;
     }
-    for (const p of nuevas) {
+    for (const { p, vec } of nuevasConVec) {
       const id = crypto.randomUUID();
       throwIfAborted(signal);
-      const [vec] = await deps.embeddings.embed([p.narrativa]);
       await c.insertTrack({
         id,
         titulo: p.titulo,

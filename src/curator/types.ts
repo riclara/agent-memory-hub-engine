@@ -183,3 +183,17 @@ export const CURATOR_MAX_BATCH_SIZE = 1000;
  * el timeout (comportamiento histórico).
  */
 export const CURATOR_MAX_TIMEOUT_MS = 86_400_000;
+
+/**
+ * Timeout por defecto de una corrida (`config.curator.timeout_ms`), 30 min.
+ *
+ * Antes el default era `0` = sin timeout: si el provider se ponía lento,
+ * la corrida no tenía techo. Con el pipeline en dos fases la tx ya no se
+ * mantiene abierta durante las llamadas de red, pero la corrida entera
+ * puede seguir colgada si el LLM responde lento en cada lote. 30 min es
+ * suficiente para drenar un backlog nocturno normal y, como el watermark
+ * commitea por lote, un timeout es siempre reanudable en la corrida
+ * siguiente (no se pierde progreso). `0` sigue siendo válido para
+ * desactivarlo explícitamente.
+ */
+export const DEFAULT_CURATOR_TIMEOUT_MS = 30 * 60 * 1000;

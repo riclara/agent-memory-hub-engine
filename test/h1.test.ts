@@ -13,7 +13,10 @@ import {
   getConfig,
   DEFAULT_SEARCH,
 } from "../src/config.js";
-import { CURATOR_MAX_TIMEOUT_MS } from "../src/curator/index.js";
+import {
+  CURATOR_MAX_TIMEOUT_MS,
+  DEFAULT_CURATOR_TIMEOUT_MS,
+} from "../src/curator/index.js";
 
 let dataDir: string;
 let store: Store | undefined;
@@ -189,15 +192,17 @@ describe("H1: config (D4)", () => {
     }
   });
 
-  // Deuda H8 cerrada: `curator.timeout_ms` (ms; 0 = sin timeout).
-  // Opcional: ausente = 0 (comportamiento histórico).
+  // Deuda de escala: `curator.timeout_ms` (ms; 0 = sin timeout).
+  // Default 30 min: antes era 0 y un provider lento dejaba la corrida sin
+  // techo. Opcional: ausente = DEFAULT_CURATOR_TIMEOUT_MS.
   it("curator.timeout_ms: opcional, entero 0..CURATOR_MAX_TIMEOUT_MS; fuera de rango falla", async () => {
     store = await openStore(dataDir);
     await ensureDefaults(store.pg);
 
-    // Default: 0 (sin timeout) y válido.
+    // Default: 30 min (finito) y válido.
     const def = await getConfig(store.pg, "curator");
-    expect(def).toMatchObject({ timeout_ms: 0 });
+    expect(def).toMatchObject({ timeout_ms: DEFAULT_CURATOR_TIMEOUT_MS });
+    expect(DEFAULT_CURATOR_TIMEOUT_MS).toBe(30 * 60 * 1000);
     let result = await validateConfig(store.pg);
     expect(result.ok, result.errors.join("; ")).toBe(true);
 
@@ -216,7 +221,8 @@ describe("H1: config (D4)", () => {
       expect(result.errors.some((e) => e.includes("timeout_ms"))).toBe(true);
     }
 
-    // Ausente (config antigua sin el campo) = válido, se trata como 0.
+    // Ausente (config antigua sin el campo) = válido, se trata como el
+    // default finito (no como 0).
     await setConfig(store.pg, "curator", { url: "", model: "" });
     result = await validateConfig(store.pg);
     expect(result.ok, result.errors.join("; ")).toBe(true);
