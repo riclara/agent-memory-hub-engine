@@ -158,6 +158,11 @@ de insertarse (misma ronda o la siguiente).
   duda sin elegir bando. Un gate estricto (`backed|verified`) queda
   para cuando haya datos promovidos (el parámetro `estados` de
   `listRecordsForCurator` ya lo habilita; sin config nueva en 5c).
+  **Limitación conocida**: un profile generado *antes* del gate puede
+  conservar contenido derivado de `disputed` (se pasa como
+  `profile_actual` al refresh y el LLM lo conserva, ahora marcado
+  ⚠️); no se re-ingiere como evidencia (ni en records ni en
+  `track_evidence`). Se extingue regenerando/reseteando el profile.
 - **Tracks**: consolida records relacionados en ≤20 topic tracks
   (titulo, resumen, narrativa MD). Evidencia vía `track_evidence`.
   Actualiza existentes o crea; no borra tracks (archivo = fase 2).
