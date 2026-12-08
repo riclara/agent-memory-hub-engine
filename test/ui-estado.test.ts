@@ -74,6 +74,8 @@ const PLAN: IngestPlan = {
   writable: false,
 };
 
+const PLAN_WRITABLE: IngestPlan = { ...PLAN, writable: true };
+
 function makeApp(opts: {
   mcp?: { everConnected: boolean; activeSessions: number; lastActivity: number | null };
   planFn?: () => Promise<IngestPlan>;
@@ -227,5 +229,98 @@ describe("estado: auth", () => {
       new Request("http://localhost/ui/estado?token=s3cr3t"),
     );
     expect(ok.status).toBe(200);
+  });
+});
+
+describe("estado: ingesta desde el dashboard", () => {
+  function makeWritable(ingest: (o: { dryRun: boolean }) => Promise<{
+    files: number; turns: number; ingested: number; duplicates: number;
+    redacted: number; errors: number; dryRun: boolean;
+  }>) {
+    return createUiApp(service, {
+      token: null,
+      settings: new SettingsService(store.pg),
+      estado: {
+        dataDir,
+        version: "0.2.1",
+        bind: { host: "127.0.0.1", port: 8787, hasToken: false },
+        model: { id: "fake-model", cached: true },
+        migrationsApplied: 8,
+        mcpStats: () => ({ everConnected: false, activeSessions: 0, lastActivity: null }),
+        plan: async () => PLAN_WRITABLE,
+        ingest,
+      },
+    });
+  }
+
+  const CSRF = /name="csrf" value="([^"]+)"/;
+
+  async function token(app: ReturnType<typeof createUiApp>): Promise<string> {
+    const html = await (await app.fetch(new Request("http://localhost/ui/estado?scan=1"))).text();
+    const m = CSRF.exec(html);
+    if (!m) throw new Error("sin csrf ni form de ingesta");
+    return m[1];
+  }
+
+  it("con ingest disponible muestra el formulario y NO dice 'no disponible'", async () => {
+    const app = makeWritable(async () => ({
+      files: 1, turns: 2, ingested: 2, duplicates: 0, redacted: 0, errors: 0, dryRun: false,
+    }));
+    const html = await (await app.fetch(new Request("http://localhost/ui/estado?scan=1"))).text();
+    expect(html).toContain('action="/ui/estado/ingest"');
+    expect(html).toContain("Ingestar 340 raws");
+    expect(html).not.toContain("no disponible aún");
+  });
+
+  it("POST sin CSRF → 403 (no escribe)", async () => {
+    let called = false;
+    const app = makeWritable(async () => {
+      called = true;
+      return { files: 0, turns: 0, ingested: 0, duplicates: 0, redacted: 0, errors: 0, dryRun: false };
+    });
+    const res = await app.fetch(
+      new Request("http://localhost/ui/estado/ingest", {
+        method: "POST",
+        body: new URLSearchParams({ csrf: "malo", dry_run: "1" }),
+      }),
+    );
+    expect(res.status).toBe(403);
+    expect(called).toBe(false);
+  });
+
+  it("POST con CSRF ingesta y muestra el resumen", async () => {
+    const calls: boolean[] = [];
+    const app = makeWritable(async ({ dryRun }) => {
+      calls.push(dryRun);
+      return { files: 3, turns: 12, ingested: dryRun ? 12 : 10, duplicates: 2, redacted: 1, errors: 0, dryRun };
+    });
+    const csrf = await token(app);
+    const res = await app.fetch(
+      new Request("http://localhost/ui/estado/ingest", {
+        method: "POST",
+        body: new URLSearchParams({ csrf, dry_run: "1" }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(calls).toEqual([true]); // respeta dry_run
+    expect(html).toContain("Conteo: 12 raws");
+    expect(html).toContain("2 ya estaban");
+    expect(html).toContain("1 secretos redactados");
+  });
+
+  it("si la ingesta falla, muestra el error con status 500", async () => {
+    const app = makeWritable(async () => {
+      throw new Error("index_meta no matchea");
+    });
+    const csrf = await token(app);
+    const res = await app.fetch(
+      new Request("http://localhost/ui/estado/ingest", {
+        method: "POST",
+        body: new URLSearchParams({ csrf }),
+      }),
+    );
+    expect(res.status).toBe(500);
+    expect(await res.text()).toContain("No se pudo ingestar");
   });
 });

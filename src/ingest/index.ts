@@ -41,3 +41,13 @@ export {
   type PlanInput,
   type PlanOptions,
 } from "./plan.js";
+export { redactText, isClean, type RedactResult } from "./redact.js";
+export {
+  IngestStore,
+  runBackfill,
+  type BackfillDeps,
+  type BackfillOptions,
+  type BackfillSummary,
+  type IngestStateRow,
+} from "./backfill.js";
+export { codexAdapter } from "./adapters/codex.js";

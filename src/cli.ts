@@ -6,6 +6,7 @@ import path from "node:path";
 import { existsSync, readdirSync } from "node:fs";
 import { writeFile, mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { createInterface } from "node:readline/promises";
 import { openStore, StoreLockedError } from "./db/store.js";
 import { MemoryService, PgMemoryRepository } from "./memory/index.js";
 import type { SqlExecutor } from "./memory/repository.js";
@@ -44,9 +45,11 @@ import {
   DEFAULT_CAP_CHARS,
   DEFAULT_WINDOW_DAYS,
   buildPlan,
+  detectSources,
   dirExists,
   formatPlan,
   formatScan,
+  runBackfill,
   scanTranscripts,
 } from "./ingest/index.js";
 import { VERSION } from "./version.js";
@@ -61,6 +64,21 @@ const DEFAULT_DATA_DIR = path.join(
 interface EmbeddingConfig {
   model_id: string;
   dim: number;
+}
+
+/**
+ * Confirmación interactiva. En un entorno no interactivo (CI, pipe) se
+ * niega: para automatizar hace falta `--yes` explícito.
+ */
+async function confirmPrompt(question: string): Promise<boolean> {
+  if (!process.stdin.isTTY) return false;
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const a = (await rl.question(question)).trim().toLowerCase();
+    return a === "a" || a === "s" || a === "y" || a === "si" || a === "sí";
+  } finally {
+    rl.close();
+  }
 }
 
 /**
@@ -327,9 +345,21 @@ program
             ).length;
             return buildPlan(
               { scan, missingCwd },
-              { windowDays: DEFAULT_WINDOW_DAYS, writable: false },
+              { windowDays: DEFAULT_WINDOW_DAYS, writable: true },
             );
           },
+          // Ingesta desde el dashboard: corre DENTRO del proceso del hub, que
+          // ya es dueño del data dir (no hay problema de lock).
+          ingest: async ({ dryRun }) =>
+            runBackfill(
+              { pg: store.pg, embeddings: provider, agentId: "ingest" },
+              {
+                sources: detectSources(os.homedir(), []),
+                capChars: DEFAULT_CAP_CHARS,
+                since: Date.now() - DEFAULT_WINDOW_DAYS * 86_400_000,
+                dryRun,
+              },
+            ),
         },
       });
       const mcp = createMcpHandler({
@@ -648,8 +678,9 @@ program
 program
   .command("ingest")
   .description(
-    "Ingesta de transcripts de agentes (hoy: solo --scan, que no escribe nada)",
+    "Ingesta de transcripts de agentes: plan (sin escribir) o --backfill (escribe)",
   )
+  .option("--data-dir <dir>", "directorio de datos (lo usa --backfill)", DEFAULT_DATA_DIR)
   .option(
     "--scan",
     "tabla detallada de qué hay en los transcripts (sin plan ni prompt)",
@@ -668,6 +699,11 @@ program
   )
   .option("--include-temp", "incluir directorios temporales del SO (default: no)")
   .option("--top <n>", "con --scan: mostrar solo los N orígenes más grandes", "0")
+  .option(
+    "--backfill",
+    "escribe los turnos nuevos en la base (idempotente; requiere el hub parado)",
+  )
+  .option("--limit <n>", "con --backfill: máximo de raws a ingerir en esta corrida", "0")
   .option("--json", "salida JSON (para scripting)")
   .option("--yes", "no pedir confirmación (headless/CI)")
   .action(async (opts) => {
@@ -718,6 +754,66 @@ program
         console.log(JSON.stringify(plan, null, 2));
         return;
       }
+      if (opts.backfill) {
+        if (!plan.hasSomething) {
+          console.log("No hay nada para ingestar.");
+          return;
+        }
+        if (!opts.yes) {
+          const ok = await confirmPrompt(
+            `\n¿Ingestar ${plan.turns} raws de ${plan.origins} proyectos? [a/N] `,
+          );
+          if (!ok) {
+            console.error("Cancelado: no se escribió nada.");
+            return;
+          }
+        }
+        // La ingesta escribe en el data dir: el hub NO puede estar corriendo
+        // (PGlite admite un solo dueño). Desde el dashboard no hay problema
+        // porque corre dentro del proceso del hub.
+        let store;
+        try {
+          store = await openStore(opts.dataDir);
+        } catch (err) {
+          if (err instanceof StoreLockedError) {
+            console.error(
+              "✗ El hub está corriendo con ese data dir.\n" +
+                "  Usá el botón «Ingestar» de /ui/estado (recomendado), o paralo primero.",
+            );
+            process.exitCode = 1;
+            return;
+          }
+          throw err;
+        }
+        try {
+          await ensureDefaults(store.pg);
+          const embedding = (await getConfig(store.pg, "embedding")) as EmbeddingConfig;
+          const embeddings = createEmbeddingProvider(embedding, opts.dataDir);
+          const limit = Number(opts.limit ?? 0);
+          const summary = await runBackfill(
+            { pg: store.pg, embeddings, agentId: "ingest" },
+            {
+              sources: detectSources(os.homedir(), dirs),
+              capChars,
+              since: since ?? undefined,
+              limit: Number.isInteger(limit) && limit > 0 ? limit : 0,
+            },
+          );
+          if (opts.json) {
+            console.log(JSON.stringify(summary, null, 2));
+          } else {
+            console.log(
+              `Ingesta: ${summary.ingested} raws nuevos · ${summary.duplicates} ya estaban · ` +
+                `${summary.redacted} secretos redactados · ${summary.files} archivos` +
+                (summary.errors > 0 ? ` · ${summary.errors} con error` : ""),
+            );
+          }
+        } finally {
+          await store.close();
+        }
+        return;
+      }
+
       console.log(formatPlan(plan, { windowDays }));
 
       if (!plan.hasSomething) {

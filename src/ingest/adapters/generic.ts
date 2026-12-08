@@ -9,21 +9,18 @@
 // - 1 línea = 1 turno (no hay estructura de conversación que conozcamos).
 // - El texto son los strings del JSON, priorizando claves conocidas
 //   (`text`, `content`, `message`, `summary`) y cayendo a todos los strings
-//   si no hay ninguna. Presupuesto acotado para no explotar con archivos
-//   con blobs.
+//   si no hay ninguna. Presupuesto acotado para no explotar con blobs.
 // - El `cwd` sale de una clave conocida o del directorio del archivo.
 import path from "node:path";
 import {
-  emptyStats,
-  flushTurn,
-  linesOf,
+  linesWithOffsets,
   tsOf,
-  type FileStats,
+  visibleText,
   type IngestAdapter,
   type ParseOptions,
+  type Turn,
 } from "../format.js";
 
-const TEXT_KEYS = ["text", "content", "summary", "output", "body", "prompt"];
 const CWD_KEYS = ["cwd", "working_dir", "workingDir", "project", "projectPath", "root"];
 const TS_KEYS = ["timestamp", "ts", "time", "createdAt", "created_at", "date"];
 
@@ -65,27 +62,21 @@ function pickString(o: Record<string, unknown>, keys: string[]): string | null {
 
 /** Texto de una entrada genérica: claves conocidas primero, luego todo. */
 function genericText(o: Record<string, unknown>, budget: number): string {
+  const direct = visibleText(o.content);
+  if (direct.trim() !== "") return direct.slice(0, budget);
   const preferred: string[] = [];
-  for (const k of TEXT_KEYS) {
+  for (const k of ["text", "summary", "output", "body", "prompt", "message"]) {
     const v = o[k];
     if (typeof v === "string") preferred.push(v);
-    else if (v && typeof v === "object") {
-      if (Array.isArray(v)) {
-        for (const b of v) {
-          if (b && typeof b === "object") {
-            const t = (b as { text?: unknown }).text;
-            if (typeof t === "string") preferred.push(t);
-          }
-        }
-      }
-    }
   }
   const joined = preferred.join("\n").trim();
   if (joined) return joined.slice(0, budget);
   return collectStrings(o, budget);
 }
 
-/** Parser puro de una línea desconocida. `null` si no hay texto usable. */
+/**
+ * Parser puro de una línea desconocida. `null` si no hay texto usable.
+ */
 export function parseGenericLine(
   line: string,
   budget: number,
@@ -111,19 +102,27 @@ export const genericAdapter: IngestAdapter = {
   id: "generic",
   label: "genérico (JSONL)",
   root: () => null, // solo por `--dir` explícito
-  async parse(file: string, opts: ParseOptions): Promise<FileStats> {
-    const stats = emptyStats();
+  async *turns(file: string, opts: ParseOptions): AsyncGenerator<Turn> {
     const dir = path.dirname(file);
-    let cwd = "";
     const budget = Math.max(opts.capChars * 2, 2000);
-
-    for await (const line of linesOf(file)) {
+    let cwd = "";
+    for await (const { line, start, end } of linesWithOffsets(
+      file,
+      opts.fromOffset,
+    )) {
       const parsed = parseGenericLine(line, budget);
       if (!parsed) continue;
       if (parsed.cwd) cwd = parsed.cwd;
-      flushTurn(stats, parsed.text.length, parsed.text, parsed.ts, opts);
+      const text = parsed.text.replace(/\s+$/, "");
+      yield {
+        id: `generic:${file}:${start}`,
+        cwd: cwd || dir,
+        text: text.slice(0, opts.capChars),
+        chars: text.length,
+        ts: parsed.ts,
+        startOffset: start,
+        endOffset: end,
+      };
     }
-    stats.cwd = cwd || dir;
-    return stats;
   },
 };

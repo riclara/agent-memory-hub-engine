@@ -24,6 +24,7 @@
 | `GET /ui/review` | Cola de revisión (D13) |
 | `GET /ui/estado` | **Puesta en marcha** (onboarding): checklist, snippets MCP, contadores |
 | `GET /ui/estado?scan=1` | Igual + medición de transcripts (lee disco, no escribe) |
+| `POST /ui/estado/ingest` | **Ingesta** de los turnos nuevos (CSRF; escribe en `raw_entries`) |
 | `GET /ui/config` | Configuración: modelos del curador + horario (H9) |
 | `POST /ui/config/curator` | Guarda LLM del curador (url/model/api_key/timeout) |
 | `POST /ui/config/decision` | Guarda decision provider + umbrales |
@@ -54,7 +55,7 @@ siguiente paso (banner arriba con ancla al paso pendiente):
 | 2 | Modelos del curador | `curator.url` y `decision.url` configuradas | listo / **opcional** |
 | 3 | Conectar tu agente | alguna sesión MCP hizo `initialize` desde que arrancó el proceso | listo / pendiente |
 | 4 | Primera memoria | `raws + records > 0` | listo / pendiente |
-| 5 | Captura automática de transcripts | (bloqueado: falta `--backfill`) | no disponible aún |
+| 5 | Captura automática de transcripts | hay raws ingeridos | listo / pendiente / no disponible |
 | 6 | Correr el curador | hay un job `curate` en `done` | listo / pendiente |
 
 Cosas que solo el dashboard puede mostrar:
@@ -69,6 +70,11 @@ Cosas que solo el dashboard puede mostrar:
   `$AMH_TOKEN` como placeholder: **el valor nunca se renderiza** (misma
   política que las API keys en `/ui/config`). Un bind wildcard (`0.0.0.0`)
   se propone como `127.0.0.1`, que es lo que el cliente necesita.
+- **El botón «Ingestar»** aparece cuando la escritura está habilitada: hace
+  `POST /ui/estado/ingest` con `--dry-run` opcional («solo contar»), y en la
+  misma respuesta muestra el resumen (`N raws · M ya estaban · K secretos
+  redactados`) con el plan re-medido. La ingesta es idempotente y reanudable
+  (ver `ingesta.md` §6).
 - **La medición de transcripts** solo corre con `?scan=1` (recorre cientos de
   MB): muestra por harness archivos/turnos/KB, excluidos, secretos detectados,
   costo estimado del curador y advertencias (drift de formato, cwd

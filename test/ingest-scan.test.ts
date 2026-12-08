@@ -95,7 +95,7 @@ describe("adapter pi", () => {
     const o = r.origins[0];
     expect(o.origin).toBe("pi:/proj/a");
     expect(o.turns).toBe(2);
-    expect(o.chars).toBe(14); // sin thinking ni tool output
+    expect(o.chars).toBe(16); // 'hola\nchau' + 'otra\nok' (sin thinking ni tool output)
     expect(o.files).toBe(1);
     expect(r.sources[0].filesWithTurns).toBe(1);
   });
@@ -110,7 +110,7 @@ describe("adapter pi", () => {
       sources: [spec(piAdapter, "pi")],
       capChars: 5,
     });
-    expect(r.origins[0].chars).toBe(20);
+    expect(r.origins[0].chars).toBe(21); // 10 + '\n' + 10
     expect(r.origins[0].cappedChars).toBe(5);
   });
 
@@ -161,7 +161,9 @@ describe("adapter claude", () => {
     const r = await scanTranscripts({ sources: [spec(claudeAdapter, "claude")] });
     expect(r.origins).toHaveLength(1);
     expect(r.origins[0].turns).toBe(2);
-    expect(r.origins[0].chars).toBe(p1.length + a1.length + p2.length + a2.length);
+    expect(r.origins[0].chars).toBe(
+      p1.length + 1 + a1.length + p2.length + 1 + a2.length,
+    );
   });
 
   it("excluye subagentes (isSidechain) y entradas que no son mensajes", async () => {
@@ -175,7 +177,7 @@ describe("adapter claude", () => {
     ]);
     const r = await scanTranscripts({ sources: [spec(claudeAdapter, "claude")] });
     expect(r.origins[0].turns).toBe(1);
-    expect(r.origins[0].chars).toBe("principal".length + 1);
+    expect(r.origins[0].chars).toBe("principal".length + 1 + 1); // + '\n' + 'r'
   });
 });
 
@@ -243,12 +245,15 @@ describe("adapter generic (harness desconocido)", () => {
       ].join("\n") + "\n",
       "utf8",
     );
-    const st = await genericAdapter.parse(path.join(d, "log.jsonl"), {
+    const turns = [];
+    for await (const t of genericAdapter.turns(path.join(d, "log.jsonl"), {
       capChars: 6000,
-    });
-    expect(st.turns).toBe(3); // una por línea con texto
-    expect(st.cwd).toBe("/proj/raro");
-    expect(st.chars).toBeGreaterThan(30);
+    })) {
+      turns.push(t);
+    }
+    expect(turns).toHaveLength(3); // una por línea con texto
+    expect(turns[0].cwd).toBe("/proj/raro");
+    expect(turns.reduce((n, t) => n + t.chars, 0)).toBeGreaterThan(30);
   });
 
   it("--dir con un path desconocido usa el fallback genérico", () => {
@@ -340,7 +345,11 @@ describe("salida y robustez", () => {
   });
 
   it("las heurísticas de secretos cubren las formas reales del corpus", () => {
-    expect(SECRET_PATTERNS["private-key"].test("-----BEGIN OPENSSH PRIVATE KEY-----")).toBe(true);
+    expect(
+      SECRET_PATTERNS["private-key"].test(
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----",
+      ),
+    ).toBe(true);
     expect(SECRET_PATTERNS["sk-"].test("sk-abcdefghijklmnopqrstuvwx")).toBe(true);
     expect(SECRET_PATTERNS.AKIA.test("AKIAIOSFODNN7EXAMPLE")).toBe(true);
     expect(SECRET_PATTERNS.ghp_.test("ghp_" + "a".repeat(30))).toBe(true);

@@ -32,6 +32,16 @@
   campo `bin`), y el data dir (`~/.local/share/agent-memory-hub`) y el unit
   (`agent-memory-hub.service`) conservan el nombre viejo para no romper
   instalaciones existentes. `src/version.ts` acepta los dos nombres.
+- **Ingesta de transcripts, con escritura**: `amh ingest --backfill` y el
+  botón «Ingestar» de `/ui/estado` cargan los turnos nuevos de los
+  `.jsonl` que los agentes ya escriben (sin hooks). Redacción de secretos
+  antes de guardar y de embeber; idempotente por `origin_event_id` (UNIQUE)
+  y reanudable por offset (`ingest_state`, migración 008); una transacción
+  por turno con el embedding afuera. Admite `--dry-run`, `--limit` y ventana
+  temporal; pedir una ventana más amplia reprocesa sin duplicar.
+- **Adapter de Codex CLI** (`~/.codex/sessions`), junto a pi, Claude Code y
+  el fallback genérico: un harness nuevo es una opción desde el primer
+  arranque.
 - **Migración 007**: índices `raw_entries(created_at, id)` (93× en
   `listRawAfter` a 50k filas) y `records(updated_at)` (49× en
   `listRecordsForCurator`) + `ANALYZE`. Sin ellos el drenaje de un backlog

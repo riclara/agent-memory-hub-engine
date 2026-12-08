@@ -844,8 +844,12 @@ export interface EstadoData {
   mcp: McpStats;
   /** Resultado de la medición de transcripts, si se pidió (?scan=1). */
   plan: IngestPlan | null;
-  /** Si la escritura de la ingesta está implementada. Hoy: no. */
+  /** Si la escritura de la ingesta está implementada. */
   ingestWritable: boolean;
+  /** Token CSRF para el formulario de ingesta. */
+  csrf?: string;
+  /** Resultado/flash tras una ingesta. */
+  flash?: { ok?: string; errors?: string[] };
 }
 
 type StepStatus = "done" | "todo" | "optional" | "blocked";
@@ -934,10 +938,18 @@ export function estadoView(d: EstadoData): string {
     d.plan === null
       ? `<p class="muted">Todavía no se midió qué hay en disco.</p>
 <p><a href="/ui/estado?scan=1">Medir ahora</a> <span class="muted small">(lee los transcripts locales; no escribe nada)</span></p>`
-      : renderIngest(d.plan, d.ingestWritable);
+      : renderIngest(d.plan, d.ingestWritable, d.csrf);
+
+  const flash =
+    d.flash?.ok !== undefined
+      ? `<p class="banner ok">${esc(d.flash.ok)}</p>`
+      : (d.flash?.errors ?? [])
+          .map((e) => `<p class="banner">${esc(e)}</p>`)
+          .join("");
 
   return layout(
     `<h1>Estado y puesta en marcha</h1>
+  ${flash}
   ${nextBanner}
 
   <section class="block">
@@ -1013,7 +1025,11 @@ export function estadoView(d: EstadoData): string {
   );
 }
 
-function renderIngest(plan: IngestPlan, writable: boolean): string {
+function renderIngest(
+  plan: IngestPlan,
+  writable: boolean,
+  csrf?: string,
+): string {
   const fuentes = plan.sources.length
     ? `<ul class="plain">${plan.sources
         .map(
@@ -1029,7 +1045,12 @@ function renderIngest(plan: IngestPlan, writable: boolean): string {
     : "";
 
   const estado = writable
-    ? `<p><span class="chip chip-todo">pendiente</span> Confirmá el plan para ingestar.</p>`
+    ? `<form method="post" action="/ui/estado/ingest">
+         ${csrf ? `<input type="hidden" name="csrf" value="${esc(csrf)}">` : ""}
+         <p class="meta"><label><input type="checkbox" name="dry_run" value="1"> solo contar (no escribir)</label></p>
+         <p><button type="submit">Ingestar ${plan.turns} raws</button>
+            <span class="muted small">idempotente y reanudable; los secretos se redactan antes de guardar</span></p>
+       </form>`
     : `<p><span class="chip chip-blocked">no disponible aún</span> Falta <code>--backfill</code>: hoy solo se mide. Nada de esto se escribe.</p>`;
 
   return `<p class="meta">

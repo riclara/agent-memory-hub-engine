@@ -8,62 +8,71 @@
 // bloques `tool_result`. Si no se distinguen, el conteo de turnos se infla
 // 2,5× (medido: 2.580 → 1.027 reales). `isToolResultOnly` los separa.
 // Los subagentes (`isSidechain: true`) se excluyen para no duplicar el
-// trabajo del agente principal.
+// trabajo del agente principal. El `uuid` de la entrada identifica el turno.
 import path from "node:path";
 import {
-  emptyStats,
-  flushTurn,
+  composeTurns,
   isToolResultOnly,
-  linesOf,
+  linesWithOffsets,
   tsOf,
   visibleText,
-  type FileStats,
   type IngestAdapter,
   type ParseOptions,
+  type RawMessage,
+  type Turn,
 } from "../format.js";
+
+async function* messages(
+  file: string,
+  opts: ParseOptions,
+  onCwd: (cwd: string) => void,
+): AsyncGenerator<RawMessage> {
+  for await (const { line, start, end } of linesWithOffsets(
+    file,
+    opts.fromOffset,
+  )) {
+    if (!line.includes('"type"')) continue;
+    let o: Record<string, unknown>;
+    try {
+      o = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const type = o.type;
+    if (type !== "user" && type !== "assistant") continue;
+    if (o.isSidechain === true) continue;
+    if (typeof o.cwd === "string" && o.cwd) onCwd(o.cwd);
+
+    const content = (o.message as { content?: unknown } | undefined)?.content;
+    if (type === "user" && isToolResultOnly(content)) continue;
+    const text = visibleText(content);
+    if (text.trim() === "") continue; // sin texto: no abre turno
+    yield {
+      role: type,
+      text,
+      ts: tsOf(o.timestamp),
+      id:
+        typeof o.uuid === "string" && o.uuid
+          ? o.uuid
+          : `claude:${file}:${start}`,
+      start,
+      end,
+    };
+  }
+}
 
 export const claudeAdapter: IngestAdapter = {
   id: "claude",
   label: "Claude Code",
   root: (home) => path.join(home, ".claude", "projects"),
-  async parse(file: string, opts: ParseOptions): Promise<FileStats> {
-    const stats = emptyStats();
+  async *turns(file: string, opts: ParseOptions): AsyncGenerator<Turn> {
     let cwd = "";
-    let chars = 0;
-    let text = "";
-    let ts: number | null = null;
-
-    for await (const line of linesOf(file)) {
-      if (!line.includes('"type"')) continue;
-      let o: Record<string, unknown>;
-      try {
-        o = JSON.parse(line) as Record<string, unknown>;
-      } catch {
-        continue;
-      }
-      const type = o.type;
-      if (type !== "user" && type !== "assistant") continue;
-      if (o.isSidechain === true) continue;
-      if (typeof o.cwd === "string" && o.cwd) cwd = o.cwd;
-
-      const content = (o.message as { content?: unknown } | undefined)?.content;
-      if (type === "user" && !isToolResultOnly(content)) {
-        const t = visibleText(content);
-        if (t.trim() === "") continue; // sin texto: no abre turno
-        if (chars > 0) flushTurn(stats, chars, text, ts, opts);
-        chars = t.length;
-        text = t;
-        ts = tsOf(o.timestamp);
-        continue;
-      }
-      if (type === "assistant") {
-        const t = visibleText(content);
-        chars += t.length;
-        text += t;
-      }
-    }
-    if (chars > 0) flushTurn(stats, chars, text, ts, opts);
-    stats.cwd = cwd;
-    return stats;
+    yield* composeTurns(
+      messages(file, opts, (c) => {
+        cwd = c;
+      }),
+      opts,
+      () => cwd,
+    );
   },
 };

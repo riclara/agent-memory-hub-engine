@@ -6,11 +6,11 @@ adapter por agente, 12 eventos por adapter, rutas absolutas con versión que
 se rompen en cada upgrade) y trae algo que los hooks no dan: **el historial
 que ya existe**.
 
-Estado: implementado **detección + medición + plan**, todo de solo lectura
-(`amh ingest`, `amh ingest --scan`, y lo mismo en el dashboard:
-[/ui/estado](ui-spec.md#estado--puesta-en-marcha-uiestado) con `?scan=1`).
-La escritura (`--backfill`), la redacción efectiva y la retención son el paso
-siguiente.
+Estado: implementado **detección + medición + plan + escritura**
+(`amh ingest`, `amh ingest --backfill` y el botón «Ingestar» de
+[/ui/estado](ui-spec.md#estado--puesta-en-marcha-uiestado)), con redacción de
+secretos e idempotencia. Falta **retención** (truncado con digest a los 180
+días), los **ganchos automáticos** y persistir la política en `config`.
 
 ---
 
@@ -36,6 +36,9 @@ detectar → medir → proponer → confirmar (1 vez) → ingerir → automatiza
    digest: la provenance (`record_sources`) sobrevive, las claves no.
 
 ## 2. Qué se ingesta (y qué no)
+
+Adapters incluidos: **pi**, **Claude Code**, **Codex CLI** y el fallback
+**genérico** (para cualquier harness que el usuario apunte con `--dir`).
 
 **1 raw por turno = texto del usuario + texto del asistente.**
 
@@ -109,18 +112,41 @@ Y registrarlo en `src/ingest/registry.ts` (`ADAPTERS`). Nada más del pipeline
 cambia. Los adapters se exportan desde el paquete (`ingest.piAdapter`, …)
 para que un tercero pueda escribir el suyo.
 
-## 6. Lo que falta (en orden)
+## 6. Escritura: `--backfill` y el botón del dashboard
 
-1. **Redacción** — 7 patrones + bloques `<private>`, aplicada **antes** del
-   INSERT (hoy solo se cuenta).
-2. **`--backfill`** — migración con `ingest_state(adapter, path, inode, offset)`
-   y `origin_event_id UNIQUE` en `raw_entries`; `origin = "<adapter>:<cwd>"`
-   (reusa la columna existente: cero migración de schema para el scoping).
-3. **Persistir la política** — clave `config.ingest` (ventana, dirs extra,
+Reglas que hacen que se pueda correr cuantas veces sea necesario:
+
+| Regla | Cómo |
+|---|---|
+| **Idempotencia** | `raw_entries.origin_event_id` UNIQUE (pi: `message.id`; Claude: `uuid`; Codex: `payload.id`; genérico: archivo+offset) + offset por archivo. Reintentar no duplica |
+| **Reanudable** | `ingest_state(source_id, offset_bytes, turns, redacted, window_since)`; la próxima corrida lee desde ese byte (`createReadStream({start})`) |
+| **Atómico** | **una transacción por turno**: insert del raw + avance del offset. Si el proceso muere, retoma exactamente ahí |
+| **Sin I/O en la tx** | el embedding se calcula **antes** de abrir la transacción (misma lección que el fix de escala del curador) |
+| **Redacción** | `redactText()` antes de embeber y de guardar: bloques `<private>` descartados, 6 patrones de secretos, y una clave PEM partida se corta desde el `BEGIN` |
+| **Ventana** | los turnos fuera de ventana no avanzan el offset… y si después se pide una ventana **más amplia** (o ninguna), el offset se reinicia y se reprocesa (el UNIQUE evita duplicar) |
+| **Rotación** | si el archivo encogió, el offset se reinicia |
+| **`--limit N`** | corta la corrida; la siguiente continúa |
+| **`--dry-run`** | cuenta sin embeber ni escribir |
+
+Dónde corre:
+
+- **Dashboard** (`POST /ui/estado/ingest`, con CSRF): dentro del proceso del
+  hub, que ya es dueño del data dir. Es la vía recomendada.
+- **CLI** (`amh ingest --backfill`): necesita el hub **parado** (PGlite admite
+  un solo dueño). Si está corriendo, el comando lo dice y sugiere el botón.
+
+Efecto de una corrida: los raws entran a la capa 1 con
+`origin = "<adapter>:<cwd>"`, `source = "session"`, `session_id` = nombre del
+archivo. El curador los destila en la próxima corrida sin hacer nada especial
+(consume desde el watermark).
+
+## 7. Lo que falta (en orden)
+
+1. **Retención** — truncado con digest a los 180 días (la provenance queda).
+2. **Persistir la política** — clave `config.ingest` (ventana, dirs extra,
    retención) para que `--dir` y `--since` no se repitan en cada corrida.
-4. **Ganchos** — ingesta al arrancar `amh start` y al inicio de `runCurator`.
-5. **Retención** — truncado con digest (migración 008).
-6. **`doctor`** — línea de estado de la ingesta (fuentes, último offset,
+3. **Ganchos** — ingesta al arrancar `amh start` y al inicio de `runCurator`.
+4. **`doctor`** — línea de estado de la ingesta (fuentes, último offset,
    archivos con drift).
 
 ## 7. Costo

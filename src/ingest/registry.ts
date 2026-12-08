@@ -4,12 +4,17 @@
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { claudeAdapter } from "./adapters/claude.js";
+import { codexAdapter } from "./adapters/codex.js";
 import { genericAdapter } from "./adapters/generic.js";
 import { piAdapter } from "./adapters/pi.js";
 import type { IngestAdapter } from "./format.js";
 
 /** Adapters con detección automática (los que el producto conoce). */
-export const ADAPTERS: readonly IngestAdapter[] = [piAdapter, claudeAdapter];
+export const ADAPTERS: readonly IngestAdapter[] = [
+  piAdapter,
+  claudeAdapter,
+  codexAdapter,
+];
 
 /** Fallback para directorios que el usuario apunta a mano. */
 export const FALLBACK_ADAPTER = genericAdapter;

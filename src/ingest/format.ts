@@ -1,62 +1,79 @@
-// Adaptadores de transcripts: un módulo por formato de agente.
+// Núcleo del formato: leer líneas con offsets en BYTES, componer turnos y
+// agregar estadísticas. Los adapters solo saben convertir una línea en
+// mensajes; el resto es común.
 //
-// Un adapter declara DÓNDE vive su historial y CÓMO se convierte una línea
-// en texto. El resto del pipeline (scan, plan, ingesta) no sabe de agentes.
+// Por qué offsets en bytes: el estado de ingesta guarda hasta dónde se
+// procesó cada archivo (`ingest_state.offset_bytes`) y la próxima corrida
+// retoma desde ahí con `createReadStream({ start })`, que busca por bytes.
 //
-// Regla de producto para harness nuevos (docs/ingesta.md):
-// 1. Si el agente tiene adapter, se detecta solo en la próxima corrida y se
-//    habilita con la misma ventana y la misma redacción (cero interacción).
-// 2. Si no lo tiene, el usuario apunta el directorio una vez
-//    (`amh ingest --dir <path>`) y se usa el adapter `generic`.
-// 3. Si el formato cambia (archivos con 0 turnos), el plan lo muestra: nunca
-//    falla en silencio.
+// Por qué se parte en Buffers: los offsets tienen que ser exactos con
+// texto multibyte. En UTF-8 ningún byte de continuación vale 0x0A, así que
+// cortar por '\n' sobre bytes es seguro; decodificar cada línea completa
+// después no puede romper un carácter.
 import { createReadStream } from "node:fs";
-import { createInterface } from "node:readline";
 
 export interface ParseOptions {
   /** Cap por turno, en caracteres. */
   capChars: number;
   /** Solo turnos con timestamp >= since (epoch ms). */
   since?: number;
-  /** Solo turnos con timestamp <= until (epoch ms). */
   until?: number;
+  /** Byte desde el que empezar a leer (reanudar una ingesta). */
+  fromOffset?: number;
 }
 
-/** Resultado de parsear UN archivo. */
+/** Un turno de conversación: la unidad que se ingesta como 1 raw. */
+export interface Turn {
+  /** Id estable para idempotencia (`raw_entries.origin_event_id`). */
+  id: string;
+  cwd: string;
+  /** Texto capado (lo que se guarda / embebe). */
+  text: string;
+  /** Longitud SIN capar (para métricas del scan). */
+  chars: number;
+  /** Epoch ms del mensaje del usuario, o null. */
+  ts: number | null;
+  /** Byte donde empieza el turno (mensaje del usuario). */
+  startOffset: number;
+  /** Byte después de la última línea del turno. */
+  endOffset: number;
+}
+
+export interface IngestAdapter {
+  /** Id estable: va en `origin` ("<id>:<cwd>") y en `ingest_state`. */
+  id: string;
+  label: string;
+  /** Directorio raíz por defecto, o null si requiere `--dir` explícito. */
+  root(home: string): string | null;
+  /** Genera los turnos del archivo, en orden. */
+  turns(file: string, opts: ParseOptions): AsyncGenerator<Turn>;
+}
+
+/** Estadísticas agregadas de un archivo (fase scan). */
 export interface FileStats {
   cwd: string;
   turns: number;
   chars: number;
   cappedChars: number;
   secrets: Record<string, number>;
-  /** Primer/último timestamp visto (epoch ms), para el rango del plan. */
   firstTs: number | null;
   lastTs: number | null;
-  /** Turnos descartados por la ventana temporal. */
   skippedByWindow: number;
 }
 
-export interface IngestAdapter {
-  /** Id estable: va en `origin` ("<id>:<cwd>") y en el estado de ingesta. */
-  id: string;
-  label: string;
-  /** Directorio raíz por defecto, o null si requiere `--dir` explícito. */
-  root(home: string): string | null;
-  parse(file: string, opts: ParseOptions): Promise<FileStats>;
-}
-
 /**
- * Heurísticas de secretos para el SCAN (solo cuentan, no redactan). La
- * redacción real usa el mismo set más los bloques `<private>`.
+ * Heurísticas de secretos. El scan cuenta y la ingesta REDACTА con el mismo
+ * set (más los bloques `<private>`): si se agrega una regla, aplica a los
+ * dos caminos.
  */
 export const SECRET_PATTERNS: Record<string, RegExp> = {
-  "private-key": /BEGIN [A-Z ]*PRIVATE KEY/,
+  "private-key": /BEGIN [A-Z ]*PRIVATE KEY[\s\S]{0,4000}?END [A-Z ]*PRIVATE KEY/,
   "sk-": /\bsk-[A-Za-z0-9_-]{16,}/,
   ghp_: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/,
   AKIA: /\bAKIA[0-9A-Z]{16}\b/,
   bearer: /Bearer\s+[A-Za-z0-9._-]{20,}/,
   "env-assign": /(^|\n)\s*[A-Z][A-Z0-9_]{2,}\s*=\s*\S{8,}/,
-  "private-tag": /<private>/,
+  "private-tag": /<\/?private>/i,
 };
 
 export function emptyStats(): FileStats {
@@ -115,19 +132,7 @@ export function isToolResultOnly(content: unknown): boolean {
   return hasTool;
 }
 
-export async function* linesOf(file: string): AsyncGenerator<string> {
-  const rl = createInterface({
-    input: createReadStream(file, { encoding: "utf8" }),
-    crlfDelay: Infinity,
-  });
-  try {
-    for await (const line of rl) yield line;
-  } finally {
-    rl.close();
-  }
-}
-
-/** Timestamp (epoch ms) de una entrada; `null` si no lo trae o no parsea. */
+/** Timestamp (epoch ms) de un valor; `null` si no se puede interpretar. */
 export function tsOf(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value) {
@@ -137,35 +142,149 @@ export function tsOf(value: unknown): number | null {
   return null;
 }
 
-export function inWindow(
-  ts: number | null,
-  opts: ParseOptions,
-): boolean {
+export function inWindow(ts: number | null, opts: ParseOptions): boolean {
   if (ts === null) return true; // sin fecha no se descarta: mejor de más
   if (opts.since !== undefined && ts < opts.since) return false;
   if (opts.until !== undefined && ts > opts.until) return false;
   return true;
 }
 
-/** Acumula un turno ya cerrado, aplicando ventana, cap y secretos. */
-export function flushTurn(
-  stats: FileStats,
-  chars: number,
-  text: string,
-  ts: number | null,
+export interface LineWithOffset {
+  line: string;
+  /** Byte donde empieza la línea. */
+  start: number;
+  /** Byte después del '\n' (o del final del archivo). */
+  end: number;
+}
+
+/**
+ * Itera las líneas de un archivo con sus offsets en bytes, empezando en
+ * `fromOffset` (debe caer en un límite de línea, que es lo que se guarda).
+ */
+export async function* linesWithOffsets(
+  file: string,
+  fromOffset = 0,
+): AsyncGenerator<LineWithOffset> {
+  const stream = createReadStream(file, { start: fromOffset });
+  let pending: Buffer[] = [];
+  let pendingLen = 0;
+  let base = fromOffset;
+  try {
+    for await (const chunk of stream) {
+      const buf = chunk as Buffer;
+      let from = 0;
+      for (;;) {
+        const nl = buf.indexOf(0x0a, from);
+        if (nl === -1) {
+          if (from < buf.length) {
+            pending.push(buf.subarray(from));
+            pendingLen += buf.length - from;
+          }
+          break;
+        }
+        const piece = buf.subarray(from, nl);
+        const line =
+          pendingLen > 0
+            ? Buffer.concat([...pending, piece]).toString("utf8")
+            : piece.toString("utf8");
+        const start = base;
+        const end = base + pendingLen + piece.length + 1;
+        pending = [];
+        pendingLen = 0;
+        base = end;
+        yield { line, start, end };
+        from = nl + 1;
+      }
+    }
+    if (pendingLen > 0) {
+      const line = Buffer.concat(pending).toString("utf8");
+      yield { line, start: base, end: base + pendingLen };
+    }
+  } finally {
+    stream.destroy();
+  }
+}
+
+/** Mensaje de entrada al compositor de turnos. */
+export interface RawMessage {
+  role: "user" | "assistant";
+  text: string;
+  ts: number | null;
+  /** Id estable del mensaje (el del usuario identifica el turno). */
+  id: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * Compone turnos a partir de mensajes: el del usuario abre el turno, los
+ * del asistente se acumulan hasta el próximo usuario. El texto del usuario
+ * va PRIMERO: el embedder trunca a ~512 tokens (~2 KB) y si otra cosa va
+ * adelante, el vector no ve la intención.
+ */
+export async function* composeTurns(
+  msgs: AsyncGenerator<RawMessage>,
   opts: ParseOptions,
-): void {
-  if (chars <= 0) return;
-  if (ts !== null) {
-    stats.firstTs = stats.firstTs === null ? ts : Math.min(stats.firstTs, ts);
-    stats.lastTs = stats.lastTs === null ? ts : Math.max(stats.lastTs, ts);
+  getCwd: () => string,
+): AsyncGenerator<Turn> {
+  let cur: Turn | null = null;
+  let text = "";
+
+  const close = (t: Turn): Turn => {
+    const joined = text.replace(/\s+$/, "");
+    return {
+      ...t,
+      text: joined.slice(0, opts.capChars),
+      chars: joined.length,
+      cwd: getCwd(),
+    };
+  };
+
+  for await (const m of msgs) {
+    if (m.role === "user") {
+      if (cur !== null) yield close(cur);
+      cur = {
+        id: m.id,
+        cwd: "",
+        text: "",
+        chars: 0,
+        ts: m.ts,
+        startOffset: m.start,
+        endOffset: m.end,
+      };
+      text = m.text;
+      continue;
+    }
+    if (cur === null) continue; // assistant sin turno abierto: se ignora
+    text += "\n" + m.text;
+    cur.endOffset = m.end;
   }
-  if (!inWindow(ts, opts)) {
-    stats.skippedByWindow += 1;
-    return;
+  if (cur !== null) yield close(cur);
+}
+
+/** Agrega un archivo entero a `FileStats` (fase scan). */
+export async function collectStats(
+  adapter: IngestAdapter,
+  file: string,
+  opts: ParseOptions,
+  stats: FileStats = emptyStats(),
+): Promise<FileStats> {
+  for await (const t of adapter.turns(file, opts)) {
+    stats.cwd = t.cwd;
+    if (t.ts !== null) {
+      stats.firstTs =
+        stats.firstTs === null ? t.ts : Math.min(stats.firstTs, t.ts);
+      stats.lastTs =
+        stats.lastTs === null ? t.ts : Math.max(stats.lastTs, t.ts);
+    }
+    if (!inWindow(t.ts, opts)) {
+      stats.skippedByWindow += 1;
+      continue;
+    }
+    stats.turns += 1;
+    stats.chars += t.chars;
+    stats.cappedChars += t.text.length;
+    bumpSecrets(stats.secrets, t.text);
   }
-  stats.turns += 1;
-  stats.chars += chars;
-  stats.cappedChars += Math.min(chars, opts.capChars);
-  bumpSecrets(stats.secrets, text);
+  return stats;
 }

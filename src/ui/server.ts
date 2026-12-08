@@ -68,6 +68,16 @@ export interface EstadoDeps {
   migrationsApplied: number;
   mcpStats: () => McpStats;
   plan: () => Promise<IngestPlan>;
+  /** Ejecuta la ingesta (escribe). Sin esto, el paso 5 queda informativo. */
+  ingest?: (opts: { dryRun: boolean }) => Promise<{
+    files: number;
+    turns: number;
+    ingested: number;
+    duplicates: number;
+    redacted: number;
+    errors: number;
+    dryRun: boolean;
+  }>;
 }
 
 const TOKEN_COOKIE = "amh_token";
@@ -572,42 +582,94 @@ export function createUiApp(
     // última corrida del curador).
     if (opts.estado) {
       const estado = opts.estado;
-      app.get("/ui/estado", auth, (c) =>
-        renderPage(c, async () => {
-        const snapshot = await settings.snapshot();
-        // La medición de transcripts es explícita (?scan=1): recorre cientos
-        // de MB y no puede estar en el camino de una carga de página.
-        const plan = c.req.query("scan") === "1" ? await estado.plan() : null;
-        return estadoView({
-          version: estado.version,
-          dataDir: estado.dataDir,
-          model: estado.model,
-          migrationsApplied: estado.migrationsApplied,
+
+      // Providers + último job: lo comparten la GET y el POST de ingesta.
+      const providersOf = async () => {
+        const snap = await settings.snapshot();
+        return {
           providers: {
             curator: {
-              configured: Boolean((snapshot.curator.url ?? "").trim()),
-              url: snapshot.curator.url ?? "",
-              model: snapshot.curator.model ?? "",
+              configured: Boolean((snap.curator.url ?? "").trim()),
+              url: snap.curator.url ?? "",
+              model: snap.curator.model ?? "",
             },
             decision: {
-              configured: Boolean((snapshot.decision.url ?? "").trim()),
-              url: snapshot.decision.url ?? "",
-              provider: snapshot.decision.provider ?? "",
+              configured: Boolean((snap.decision.url ?? "").trim()),
+              url: snap.decision.url ?? "",
+              provider: snap.decision.provider ?? "",
             },
             schedule: {
-              enabled: Boolean(snapshot.schedule.enabled),
-              cron: snapshot.schedule.cron ?? "",
+              enabled: Boolean(snap.schedule.enabled),
+              cron: snap.schedule.cron ?? "",
             },
           },
-          stats: await service.stats(),
-          lastJob: snapshot.lastJob,
-          bind: estado.bind,
-          mcp: estado.mcpStats(),
-          plan,
+          lastJob: snap.lastJob,
+        };
+      };
+
+      const renderEstado = async (
+        plan: IngestPlan | null,
+        flash?: { ok?: string; errors?: string[] },
+        status: 200 | 400 | 500 = 200,
+      ) => {
+        const { providers, lastJob } = await providersOf();
+        return {
+          status,
+          html: estadoView({
+            version: estado.version,
+            dataDir: estado.dataDir,
+            model: estado.model,
+            migrationsApplied: estado.migrationsApplied,
+            providers,
+            stats: await service.stats(),
+            lastJob,
+            bind: estado.bind,
+            mcp: estado.mcpStats(),
+            plan,
             ingestWritable: plan?.writable ?? false,
-          });
+            csrf: csrfToken,
+            ...(flash === undefined ? {} : { flash }),
+          }),
+        };
+      };
+
+      app.get("/ui/estado", auth, (c) =>
+        renderPage(c, async () => {
+          // La medición de transcripts es explícita (?scan=1): recorre
+          // cientos de MB y no puede estar en el camino de una carga.
+          const plan = c.req.query("scan") === "1" ? await estado.plan() : null;
+          return (await renderEstado(plan)).html;
         }),
       );
+
+      // Ingesta desde el dashboard: escribe, así que exige CSRF (misma
+      // política que /ui/config). Es síncrona a propósito: el usuario ve el
+      // resultado y el plan re-medido en la misma respuesta.
+      app.post("/ui/estado/ingest", auth, async (c) => {
+        const body = await c.req.parseBody();
+        const csrf = typeof body.csrf === "string" ? body.csrf : undefined;
+        if (!validCsrf(csrf)) return c.text("CSRF inválido", 403);
+        if (estado.ingest === undefined) {
+          return c.text("La ingesta no está habilitada en este hub", 400);
+        }
+        const dryRun = body.dry_run === "1";
+        try {
+          const r = await estado.ingest({ dryRun });
+          const plan = await estado.plan();
+          const out = await renderEstado(plan, {
+            ok:
+              `${dryRun ? "Conteo" : "Ingesta"}: ${r.ingested} raws ` +
+              `(${r.duplicates} ya estaban, ${r.redacted} secretos redactados)` +
+              (r.errors > 0 ? ` · ${r.errors} archivos con error` : ""),
+          });
+          return c.html(out.html, out.status);
+        } catch (err) {
+          const out = await renderEstado(null, {
+            errors: [`No se pudo ingestar: ${String(err)}`],
+          }, 500);
+          return c.html(out.html, out.status);
+        }
+      });
     }
 
     app.get("/ui/config", auth, (c) =>

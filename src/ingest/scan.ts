@@ -14,7 +14,7 @@
 //   harness cambió de formato (nunca falla en silencio).
 import { readdir } from "node:fs/promises";
 import path from "node:path";
-import type { FileStats, ParseOptions } from "./format.js";
+import { collectStats, type FileStats, type ParseOptions } from "./format.js";
 import { detectSources, isTempPath, type SourceSpec } from "./registry.js";
 
 export const DEFAULT_CAP_CHARS = 6000;
@@ -177,7 +177,7 @@ export async function scanTranscripts(
     for (const file of await listJsonl(src.dir)) {
       res.files += 1;
       filesScanned += 1;
-      const st: FileStats = await src.adapter.parse(file, parseOpts);
+      const st: FileStats = await collectStats(src.adapter, file, parseOpts);
       res.firstTs = minMax(res.firstTs, st.firstTs);
       res.lastTs = maxMax(res.lastTs, st.lastTs);
       res.skippedByWindow += st.skippedByWindow;
