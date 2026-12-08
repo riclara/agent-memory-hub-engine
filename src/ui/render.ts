@@ -133,7 +133,8 @@ export function layout(content: string, opts: LayoutOptions): string {
 <main>
 ${content}
 </main>
-<footer class="site">Agent Memory Hub — lectura general; escritura vía MCP y configuración de modelos/schedule en <a href="/ui/config">/ui/config</a>.</footer>
+<footer class="site">Agent Memory Hub — la memoria se escribe vía MCP; desde acá se resuelve la
+  <a href="/ui/review">revisión</a>, se recupera el texto archivado y se <a href="/ui/config">configura</a> el curador y la ingesta.</footer>
 </body>
 </html>`;
 }

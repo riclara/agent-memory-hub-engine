@@ -508,25 +508,67 @@ export function searchView(
 
 // --- Revisión ----------------------------------------------------------
 
+/** Explica en castellano qué haría aceptar un item. */
+function accionLegible(it: ReviewQueueItemDTO): string {
+  const a = it.accion_sugerida;
+  if (a === undefined) {
+    return "No trae acción automática: aceptar solo lo marca como resuelto.";
+  }
+  const rec = a.record_id
+    ? `«${a.record_id.slice(0, 8)}…»`
+    : "el record del item";
+  switch (a.tipo) {
+    case "promotion":
+      return `Aceptar <strong>promueve</strong> ${rec} a <code>${esc(a.estado ?? "?")}</code>.`;
+    case "merge":
+      return `Aceptar <strong>fusiona</strong> ${rec} con este: el contenido queda en un record nuevo enlazado y se une la proveniencia.`;
+    case "link":
+      return `Aceptar crea una <strong>relación</strong> con ${rec}.`;
+    case "retype":
+      return `Aceptar <strong>cambia el tipo</strong> de ${rec} a <code>${esc(a.tipo_destino ?? "?")}</code>.`;
+    default:
+      return "Acción desconocida: aceptar solo lo marca como resuelto.";
+  }
+}
+
 export function reviewView(
   items: ReviewQueueItemDTO[],
   pendientesTotal: number,
   estado: string,
+  opts: { csrf?: string; flash?: { ok?: string; errors?: string[] } } = {},
 ): string {
   // El contador refleja lo que se está viendo: pendientes (cola viva) o
   // el listado accepted/dismissed (P2 review H7: no confundir).
   const mostrado = estado === "pending" ? pendientesTotal : items.length;
   const etiqueta =
     estado === "pending" ? "Cola de revisión" : `Revisión (${estado})`;
+  const csrfField = opts.csrf
+    ? `<input type="hidden" name="csrf" value="${esc(opts.csrf)}">`
+    : "";
+
   const list =
     items.length === 0
       ? `<p class="muted">No hay items ${esc(estado)}.</p>`
       : `<ul class="plain">${items
-          .map(
-            (it) => `<li>
+          .map((it) => {
+            const candidato =
+              it.candidato_texto !== undefined
+                ? `<div class="small muted">contra: «${esc(truncate(it.candidato_texto, 200))}»</div>`
+                : "";
+            const acciones =
+              estado !== "pending" || opts.csrf === undefined
+                ? ""
+                : `<form method="post" action="/ui/review/${esc(it.id)}/resolve" class="acciones">
+                    ${csrfField}
+                    <input type="hidden" name="nota" value="">
+                    <button type="submit" name="resolucion" value="accepted">Aceptar</button>
+                    <button type="submit" name="resolucion" value="dismissed" class="secundario">Descartar</button>
+                  </form>`;
+            return `<li>
           <span class="badge badge-tipo">${esc(it.kind)}</span>
           ${it.confidence !== null ? `<span class="score small">conf ${it.confidence.toFixed(2)}</span>` : ""}
           <div>${esc(it.resumen)}</div>
+          ${candidato}
           ${
             it.record_ids.length > 0
               ? `<div class="small">records: ${it.record_ids
@@ -537,13 +579,25 @@ export function reviewView(
                   .join(" ")}</div>`
               : ""
           }
+          ${estado === "pending" ? `<div class="small muted">${accionLegible(it)}</div>` : ""}
+          ${acciones}
           <div class="muted small">${fmtDateTime(it.creado_en)}</div>
-        </li>`,
-          )
+        </li>`;
+          })
           .join("\n        ")}</ul>`;
+
+  const flash =
+    opts.flash?.ok !== undefined
+      ? `<p class="banner ok">${esc(opts.flash.ok)}</p>`
+      : (opts.flash?.errors ?? [])
+          .map((e) => `<p class="banner">${esc(e)}</p>`)
+          .join("");
+
   return layout(
     `<h1>${etiqueta} <span class="count-pill${mostrado === 0 ? " cero" : ""}">${mostrado}</span></h1>
-    <p class="muted small">Solo lectura en v1: la resolución (<code>accepted</code>/<code>dismissed</code>) se hace vía MCP (<code>resolve_review</code>).</p>
+    ${flash}
+    <p class="muted small">Aceptar ejecuta la acción sugerida (y queda auditado con tu decisión);
+      descartar solo archiva el item. Nada se borra: el histórico queda en <code>accepted</code>/<code>dismissed</code>.</p>
     <form class="filtros" method="GET" action="/ui/review">
       <label>estado
         <select name="estado">
@@ -558,6 +612,7 @@ export function reviewView(
     { title: "Revisión — Agent Memory Hub", active: "/ui/review" },
   );
 }
+
 // --- Configuración (H9) -------------------------------------------------
 //
 // Única superficie de escritura de la UI: modelos del curador (LLM +

@@ -22,7 +22,8 @@
 | `GET /ui/tracks/:id` | Track: narrativa MD + evidencia |
 | `GET /ui/profile` | Profile renderizado |
 | `GET /ui/search?q=...` | Resultados del search híbrido |
-| `GET /ui/review` | Cola de revisión (D13) |
+| `GET /ui/review` | Cola de revisión (D13): explica cada item y lo resuelve |
+| `POST /ui/review/:id/resolve` | Acepta/descarta un item (CSRF): `accepted` ejecuta la acción sugerida |
 | `GET /ui/estado` | **Puesta en marcha** (onboarding): checklist, snippets MCP, contadores |
 | `GET /ui/estado?scan=1` | Igual + medición de transcripts (lee disco, no escribe) |
 | `POST /ui/estado/ingest` | **Ingesta** de los turnos nuevos (CSRF; escribe en `raw_entries`) |
@@ -138,6 +139,26 @@ de revisión vacía.
 - Filtros `capa`, `tipos`, `estados`, `limite` (mismos que MCP).
 
 ### Revisión (`/ui/review`)
+
+Superficie del **humano** (D13): la cola se resuelve desde acá (antes solo por
+MCP, lo que dejaba al operador sin salida). Filtro por estado
+(`pending`/`accepted`/`dismissed`) y, para cada pendiente:
+
+- **qué es**: kind, confianza, resumen y —si vino— el texto del candidato
+  («contra: …»), que es lo que hace decidible una contradicción;
+- **qué pasa si aceptás**: una línea en castellano generada desde
+  `accion_sugerida` (promueve / fusiona / crea relación / cambia el tipo), o
+  «no trae acción automática»;
+- **Aceptar / Descartar** (`POST /ui/review/:id/resolve`, CSRF). `accepted`
+  ejecuta la acción sugerida en la MISMA transacción —si la matriz D9 o un
+  target inválido la rechazan, la resolución se revierte— y atribuye la
+  transición a `review:<actor>`; `dismissed` solo archiva;
+- el item resuelto sale de la cola pero queda en el histórico (nada se borra).
+
+Los DTO de `review_queue` son aditivos: suman `accion_sugerida` y
+`candidato_texto` para que el humano vea la consecuencia y la evidencia.
+
+### Revisión (detalle)
 - Items `pending` de `review_items` (D13): kind, confidence, resumen
   del dictamen, records involucrados linkeados.
 - **Solo lectura en v1**: la resolución (`accepted`/`dismissed`) se

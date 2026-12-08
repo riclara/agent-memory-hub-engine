@@ -25,6 +25,18 @@ export interface ReviewQueueItemDTO {
   confidence: number | null;
   resumen: string;
   creado_en: string;
+  /**
+   * Acción que se ejecuta al ACEPTAR (aditivo al contrato). Es lo que la UI
+   * necesita para explicar la consecuencia antes de que el humano decida.
+   */
+  accion_sugerida?: {
+    tipo: "promotion" | "link" | "merge" | "retype";
+    record_id?: string;
+    estado?: string;
+    tipo_destino?: string;
+  };
+  /** Texto del record candidato (contradicciones/duplicados), si vino. */
+  candidato_texto?: string;
 }
 
 export interface ReviewQueueResult {
@@ -82,6 +94,13 @@ function toItemDTO(r: ReviewItemRow): ReviewQueueItemDTO {
   // resumen no-string se degrada a "" en vez de romper la forma.
   const resumen =
     typeof r.payload?.resumen === "string" ? r.payload.resumen : "";
+  const accion = r.payload?.accion_sugerida;
+  const candidato = (r.payload?.evidencia as { candidato?: unknown } | undefined)
+    ?.candidato;
+  const candidatoTexto =
+    candidato !== null && typeof candidato === "object"
+      ? (candidato as { text?: unknown }).text
+      : undefined;
   return {
     id: r.id,
     kind: r.kind,
@@ -89,6 +108,12 @@ function toItemDTO(r: ReviewItemRow): ReviewQueueItemDTO {
     confidence: typeof r.confidence === "number" ? r.confidence : null,
     resumen,
     creado_en: r.createdAt.toISOString(),
+    ...(accion !== undefined && accion !== null && typeof accion === "object"
+      ? { accion_sugerida: accion }
+      : {}),
+    ...(typeof candidatoTexto === "string" && candidatoTexto !== ""
+      ? { candidato_texto: candidatoTexto.slice(0, 400) }
+      : {}),
   };
 }
 

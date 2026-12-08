@@ -39,6 +39,13 @@
   y reanudable por offset (`ingest_state`, migración 008); una transacción
   por turno con el embedding afuera. Admite `--dry-run`, `--limit` y ventana
   temporal; pedir una ventana más amplia reprocesa sin duplicar.
+- **La cola de revisión se resuelve desde la UI**: `POST /ui/review/:id/resolve`
+  (CSRF) con Aceptar/Descartar. `accepted` ejecuta la acción sugerida en la
+  misma transacción (y se revierte si la matriz D9 la rechaza); `dismissed`
+  solo archiva. Cada item explica en castellano qué haría aceptarlo y muestra
+  el texto del candidato, así una contradicción es decidible sin abrir nada
+  más. `review_queue` suma `accion_sugerida` y `candidato_texto` (aditivo).
+  Se elimina el cartel «Solo lectura en v1».
 - **Paso 5 del dashboard arreglado**: «Captura automática de transcripts»
   mostraba *no disponible aún* salvo que el usuario hubiera escaneado
   (`?scan=1`), porque su estado se derivaba de `plan.writable`. Ahora depende

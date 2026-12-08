@@ -495,18 +495,69 @@ export function createUiApp(
   );
 
   // 9. Cola de revisión (D13). Solo lectura en v1.
+  /** Render de la cola de revisión (lo comparten GET y POST). */
+  const renderReview = async (
+    estado: string,
+    flash?: { ok?: string; errors?: string[] },
+    status: 200 | 400 | 409 | 500 = 200,
+  ): Promise<{ html: string; status: number }> => {
+    const queue = await service.reviewQueue({ estado, limite: 100 });
+    return {
+      status,
+      html: reviewView(queue.items, queue.pendientes_total, estado, {
+        csrf: csrfToken,
+        ...(flash === undefined ? {} : { flash }),
+      }),
+    };
+  };
+
+  const estadoDeQuery = (raw: string | undefined): string =>
+    // Un estado inválido se ignora (vuelve a `pending`) en vez de 400,
+    // por consistencia con /ui/records y /ui/search (residual #3).
+    REVIEW_STATUSES.includes((raw ?? "") as never) ? (raw as string) : "pending";
+
   app.get("/ui/review", auth, (c) =>
     renderPage(c, async () => {
-      // Un estado inválido se ignora (vuelve a `pending`) en vez de 400,
-      // por consistencia con /ui/records y /ui/search (residual #3).
-      const estadoRaw = c.req.query("estado") ?? "pending";
-      const estado = REVIEW_STATUSES.includes(estadoRaw as never)
-        ? estadoRaw
-        : "pending";
-      const queue = await service.reviewQueue({ estado, limite: 100 });
-      return reviewView(queue.items, queue.pendientes_total, estado);
+      const estado = estadoDeQuery(c.req.query("estado"));
+      const { html } = await renderReview(estado);
+      return html;
     }),
   );
+
+  // Resolver un item desde el dashboard: es la superficie del humano (D13).
+  // `accepted` ejecuta la acción sugerida en la MISMA transacción del
+  // servicio (si falla, la resolución se revierte).
+  app.post("/ui/review/:id/resolve", auth, async (c) => {
+    const body = await c.req.parseBody();
+    if (!validCsrf(typeof body.csrf === "string" ? body.csrf : undefined)) {
+      return c.text(
+        "Forbidden: token CSRF inválido o ausente. Recargá /ui/review.",
+        403,
+      );
+    }
+    const id = reqParam(c, "id");
+    const resolucion = String(body.resolucion ?? "");
+    const nota = typeof body.nota === "string" ? body.nota : undefined;
+    try {
+      await service.resolveReview({ id, resolucion, nota });
+      const { html } = await renderReview("pending", {
+        ok:
+          resolucion === "accepted"
+            ? "Aceptado: se aplicó la acción sugerida (queda auditado)."
+            : "Descartado: el item queda en el histórico.",
+      });
+      return c.html(html);
+    } catch (err) {
+      const message =
+        err instanceof ToolError ? err.message : String(err);
+      const code = err instanceof ToolError ? err.code : "internal";
+      const status = code === "not_found" ? 404 : code === "validation" ? 400 : 500;
+      const { html } = await renderReview("pending", {
+        errors: [`No se pudo resolver: ${message}`],
+      }, status as 400 | 500);
+      return c.html(html, status as 400 | 500);
+    }
+  });
 
   // 10. Configuración (H9): única superficie de escritura de la UI.
   // Modelos del curador + horario del schedule. Los POST validan con los
