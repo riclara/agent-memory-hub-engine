@@ -11,6 +11,7 @@ import {
   probeCurator,
   probeDecision,
 } from "../src/settings/probe.js";
+import { isBlockedProbeHost } from "../src/net/probe-guard.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -244,3 +245,31 @@ describe("probeDecision pasa por el guard (B2)", () => {
   });
 });
 
+
+describe("isBlockedProbeHost (R7/N1)", () => {
+  it("detecta rangos bloqueados en forma literal", () => {
+    expect(isBlockedProbeHost("169.254.169.254")).toBe(true);
+    expect(isBlockedProbeHost("100.100.100.200")).toBe(true);
+    expect(isBlockedProbeHost("100.64.0.5")).toBe(true);
+    expect(isBlockedProbeHost("fe80::1")).toBe(true);
+    expect(isBlockedProbeHost("fd00:ec2::254")).toBe(true);
+    expect(isBlockedProbeHost("::ffff:169.254.169.254")).toBe(true);
+  });
+
+  it("NO marca privados legítimos ni hostnames", () => {
+    expect(isBlockedProbeHost("10.0.0.5")).toBe(false);
+    expect(isBlockedProbeHost("192.168.1.10")).toBe(false);
+    expect(isBlockedProbeHost("fc00::1")).toBe(false);
+    expect(isBlockedProbeHost("mi-llm.local")).toBe(false);
+  });
+
+  it("N1: normaliza IPv6 expandida/mayúscula antes de comparar", () => {
+    // El guard de runtime sí bloquea estas formas (normaliza la URL);
+    // la validación de config debe matchear el mismo criterio.
+    expect(isBlockedProbeHost("fd00:0ec2:0:0:0:0:0:254")).toBe(true);
+    expect(isBlockedProbeHost("FD00:EC2::254")).toBe(true);
+    expect(isBlockedProbeHost("FE80:0:0:0:0:0:0:1")).toBe(true);
+    // Y una ULA expandida legítima sigue sin marcarse.
+    expect(isBlockedProbeHost("fd00:0:0:0:0:0:0:1")).toBe(false);
+  });
+});

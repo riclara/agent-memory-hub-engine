@@ -89,14 +89,29 @@ export function mappedIPv4Dotted(ip: string): string | null {
  * Solo literales: los hostnames que resuelven a rangos bloqueados los
  * atrapa `assertProbeUrl` en probe-time (la validación de config no
  * resuelve DNS).
+ *
+ * N1 (review residuals): las formas IPv6 expandidas (`fd00:0ec2:0:0:0:0:0:254`)
+ * se normalizan con el parser de URLs antes de comparar, con el mismo
+ * criterio que el guard en runtime.
  */
 export function isBlockedProbeHost(host: string): boolean {
   const h = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
   const v4 = mappedIPv4Dotted(h);
   if (v4) return isBlockedIPv4(v4);
   if (h.includes(":")) {
-    if (/^fe[89ab]/.test(h)) return true; // fe80::/10 link-local
-    if (h === "fd00:ec2::254") return true; // metadata AWS
+    // N1: normalizar la forma expandida/mayúscula vía el parser de URLs
+    // (mismo criterio que usa el guard en runtime). Si no parsea, usar
+    // el literal tal cual.
+    let normalized = h;
+    try {
+      normalized = new URL(`http://[${h}]/`)
+        .hostname.toLowerCase()
+        .replace(/^\[|\]$/g, "");
+    } catch {
+      normalized = h;
+    }
+    if (/^fe[89ab]/.test(normalized)) return true; // fe80::/10 link-local
+    if (normalized === "fd00:ec2::254") return true; // metadata AWS
     return false;
   }
   return isBlockedIPv4(h);
