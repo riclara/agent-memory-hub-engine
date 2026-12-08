@@ -5,6 +5,17 @@
 Auditoría adversarial de QA (ver `docs/qa/`). Resumen de cambios con impacto
 en operadores.
 
+### Nuevo
+
+- **`amh config set <key> <json>`**: setea una sección de config fusionando
+  el JSON sobre la actual y valida antes de persistir (si la config
+  resultante es inválida, se revierte y sale con error). Ejemplo:
+  `amh config set server '{"probe_allowed_hosts":["10.0.0.5"]}'`.
+  **Requiere detener el hub antes** (el data dir queda lockeado mientras
+  `amh start` está corriendo; el comando lo detecta y avisa). El merge no
+  borra campos: para limpiar `probe_allowed_hosts` seteá `[]` (válido).
+  Reiniciá el hub después para que el cambio surta efecto.
+
 ### Cambios de comportamiento (ATENCIÓN al actualizar)
 
 - **LLMs privados ahora exigen `server.probe_allowed_hosts`** (B1, review
@@ -42,6 +53,8 @@ en operadores.
 - **P2-7**: desempate determinista de RRF (`score DESC, updated_at DESC, id`).
 - **R4**: la allowlist de probe matchea IPv4-mapeada por su forma dotted
   (`[::ffff:10.0.0.5]` con `["10.0.0.5"]`).
+- **R7/N1**: `probe_allowed_hosts` rechaza en config los rangos SIEMPRE
+  bloqueados (también en formas IPv6 expandidas e IPv4-mapeadas).
 
 ### Deuda aceptada (documentada)
 

@@ -17,16 +17,11 @@ import { readCapped } from "../http/read-capped.js";
 import { lookup } from "node:dns/promises";
 import {
   isBlockedIPv4,
-  isBlockedProbeHost,
   isIPv4,
   isLoopbackIPv4,
   isPrivateIPv4,
   mappedIPv4Dotted,
 } from "../net/probe-guard.js";
-
-// Re-export de isBlockedProbeHost: consumers existentes (config.ts) lo
-// siguen importando de acá; el home real es src/net/probe-guard.ts (N3).
-export { isBlockedProbeHost };
 
 // Re-export para consumidores existentes (tests): el helper vive en un
 // módulo neutro para que `curator/providers.ts` lo use sin ciclo.
