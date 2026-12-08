@@ -83,6 +83,8 @@ RECHAZA http://[::ffff:10.0.0.5]/ → privado mapeado (sin cambios)
 
 ## Residuales pendientes (sin cambios desde el review anterior)
 
+> **Actualización (ver `docs/qa/review-residuals.md`):** R4, R5 y R7 **resueltos**; R2 y R3 **aceptados como deuda documentada**. La tabla de abajo queda como historial del estado en este review.
+
 | # | Sev | Estado | Detalle |
 |---|---|---|---|
 | **R2** | P3 | Abierto (documentado) | TOCTOU DNS en `assertProbeUrl`: se valida la IP resuelta y `fetch` re-resuelve. Comentario en el código lo acepta. Cerrar con pinning (undici `connect.lookup`). |
