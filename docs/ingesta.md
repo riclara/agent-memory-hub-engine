@@ -7,8 +7,10 @@ se rompen en cada upgrade) y trae algo que los hooks no dan: **el historial
 que ya existe**.
 
 Estado: implementado **detección + medición + plan**, todo de solo lectura
-(`amh ingest`, `amh ingest --scan`). La escritura (`--backfill`), la
-redacción efectiva y la retención son el paso siguiente.
+(`amh ingest`, `amh ingest --scan`, y lo mismo en el dashboard:
+[/ui/estado](ui-spec.md#estado--puesta-en-marcha-uiestado) con `?scan=1`).
+La escritura (`--backfill`), la redacción efectiva y la retención son el paso
+siguiente.
 
 ---
 

@@ -24,6 +24,7 @@ import {
   SEARCH_MAX_LIMITE,
   RECORD_TYPES,
   type FeedbackNote,
+  type MemoryStats,
   type ProfileView,
   type RawEntryRow,
   type RecordDetail,
@@ -529,6 +530,15 @@ export class MemoryService {
         `destino inválido: ${String(input.destino)}. Válidos: profile, track`,
       );
     });
+  }
+
+  /**
+   * Contadores de la pirámide, en UNA lectura. Los usa `/ui/estado` (el
+   * onboarding necesita saber si el hub está vacío y desde cuándo hay
+   * actividad, sin listar tablas enteras).
+   */
+  async stats(): Promise<MemoryStats> {
+    return this.guard(async () => this.repo.getStats());
   }
 
   /** `list_tracks`: navegación de la capa 3. */

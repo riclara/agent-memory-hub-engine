@@ -90,6 +90,20 @@ export interface McpHttpHandler {
   handle(req: Request): Promise<Response>;
   /** Cierra todas las sesiones y el timer de limpieza. */
   close(): Promise<void>;
+  /**
+   * Estado de conexión para el dashboard (`/ui/estado`). Es la única forma
+   * de responder "¿algún agente se conectó alguna vez?" sin adivinar: el
+   * hub solo ve una sesión cuando un cliente MCP hace `initialize`.
+   */
+  stats(): McpStats;
+}
+
+export interface McpStats {
+  activeSessions: number;
+  /** true si alguna sesión se abrió desde que arrancó el proceso. */
+  everConnected: boolean;
+  /** Epoch ms de la última request MCP atendida. */
+  lastActivity: number | null;
 }
 
 export function createMcpHandler(deps: McpDeps): McpHttpHandler {
@@ -105,6 +119,10 @@ export function createMcpHandler(deps: McpDeps): McpHttpHandler {
   // `sessions.size` (la sesión solo se registra tras el await de
   // server.connect) y se superaba maxSessions (race — P2 re-review H8).
   let initializing = 0;
+  // Telemetría de conexión para el onboarding: `sessions.size` no alcanza
+  // (una sesión se poda a los 30 min y parecería que nunca hubo nadie).
+  let everConnected = false;
+  let lastActivity: number | null = null;
 
   // Poda de sesiones inactivas. `unref` para no mantener vivo el proceso.
   // Una sesión con requests en vuelo (inFlight > 0, p.ej. un run_curator
@@ -162,6 +180,8 @@ export function createMcpHandler(deps: McpDeps): McpHttpHandler {
       } finally {
         session.inFlight -= 1;
         session.lastActive = Date.now();
+        everConnected = true;
+        lastActivity = session.lastActive;
       }
     }
 
@@ -206,6 +226,10 @@ export function createMcpHandler(deps: McpDeps): McpHttpHandler {
               inFlight: 0,
             });
           }
+          // Un `initialize` es la prueba de que un agente se conectó: es lo
+          // que el onboarding reporta (aunque la sesión se pode después).
+          everConnected = true;
+          lastActivity = Date.now();
           // Hand-off a `sessions`: el `finally` no debe cerrar estos recursos.
           transport = null;
           server = null;
@@ -223,5 +247,13 @@ export function createMcpHandler(deps: McpDeps): McpHttpHandler {
     }
   };
 
-  return { handle, close };
+  return {
+    handle,
+    close,
+    stats: () => ({
+      activeSessions: sessions.size,
+      everConnected,
+      lastActivity,
+    }),
+  };
 }

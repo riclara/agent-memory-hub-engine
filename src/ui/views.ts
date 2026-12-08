@@ -3,8 +3,11 @@
 // valor dinámico pasa por esc() o renderMarkdown() (html:false).
 
 import type { ReviewQueueItemDTO } from "../memory/reviews.js";
+import type { McpStats } from "../mcp/server.js";
+import type { IngestPlan } from "../ingest/index.js";
 import type {
   FeedbackNote,
+  MemoryStats,
   ProfileView,
   RawEntryRow,
   RecordDetail,
@@ -61,6 +64,8 @@ function recordLine(r: RecordRow, opts?: { showDate?: boolean }): string {
 export interface HomeData {
   pendientesTotal: number;
   reviewItems: ReviewQueueItemDTO[];
+  /** Contadores: la portada avisa cuando el hub está vacío. */
+  stats?: MemoryStats;
   profile: ProfileView | null;
   tracks: TrackSummary[];
   recent: RecordRow[];
@@ -68,6 +73,12 @@ export interface HomeData {
 
 export function homeView(d: HomeData): string {
   const countClass = d.pendientesTotal === 0 ? "count-pill cero" : "count-pill";
+  // Hub recién instalado: lo primero que necesita el usuario no es la cola
+  // de revisión (vacía) sino saber qué hacer. El dashboard lo guía.
+  const empty =
+    d.stats !== undefined && d.stats.raws + d.stats.records === 0
+      ? `<p class="banner">El hub está vacío. <a href="/ui/estado">Ver la puesta en marcha</a> para conectarlo y darle memoria.</p>`
+      : "";
   const reviewSection =
     d.pendientesTotal === 0
       ? `<p class="muted">Nada pendiente de revisión.</p>`
@@ -111,6 +122,7 @@ export function homeView(d: HomeData): string {
 
   return layout(
     `<h1>Inicio</h1>
+    ${empty}
     <section class="block">
       <h2>Pendiente de revisión <span class="${countClass}">${d.pendientesTotal}</span></h2>
       ${reviewSection}
@@ -804,4 +816,232 @@ export function settingsView(
     </section>`,
     { title: "Configuración — Agent Memory Hub", active: "/ui/config" },
   );
+}
+
+// --- Estado / puesta en marcha (onboarding en el dashboard) -------------
+//
+// El CLI sirve para un operador; el que instala la app necesita ver en un
+// solo lugar: qué falta, cuál es el siguiente paso y qué comando copiar.
+// Además el dashboard puede mostrar cosas que ningún comando puede saber:
+// si algún agente se conectó al MCP (`initialize`), el modelo cacheado y el
+// resultado de la medición de transcripts.
+
+export interface EstadoProviders {
+  curator: { configured: boolean; url: string; model: string };
+  decision: { configured: boolean; url: string; provider: string };
+  schedule: { enabled: boolean; cron: string };
+}
+
+export interface EstadoData {
+  version: string;
+  dataDir: string;
+  model: { id: string; cached: boolean };
+  migrationsApplied: number;
+  providers: EstadoProviders;
+  stats: MemoryStats;
+  lastJob: LastCuratorJob | null;
+  bind: { host: string; port: number; hasToken: boolean };
+  mcp: McpStats;
+  /** Resultado de la medición de transcripts, si se pidió (?scan=1). */
+  plan: IngestPlan | null;
+  /** Si la escritura de la ingesta está implementada. Hoy: no. */
+  ingestWritable: boolean;
+}
+
+type StepStatus = "done" | "todo" | "optional" | "blocked";
+
+const CHIP: Record<StepStatus, { label: string; cls: string }> = {
+  done: { label: "listo", cls: "chip chip-done" },
+  todo: { label: "pendiente", cls: "chip chip-todo" },
+  optional: { label: "opcional", cls: "chip chip-optional" },
+  blocked: { label: "no disponible aún", cls: "chip chip-blocked" },
+};
+
+function step(
+  n: number,
+  title: string,
+  status: StepStatus,
+  body: string,
+): string {
+  const chip = CHIP[status];
+  return `<article class="card step" id="paso-${n}" data-status="${status}">
+  <h3>${n}. ${esc(title)} <span class="${chip.cls}">${chip.label}</span></h3>
+  ${body}
+</article>`;
+}
+
+function code(text: string): string {
+  return `<pre><code>${esc(text)}</code></pre>`;
+}
+
+/** Snippets de conexión con los valores REALES del hub. */
+export function mcpSnippets(bind: {
+  host: string;
+  port: number;
+  hasToken: boolean;
+}): { url: string; pi: string; claude: string; json: string } {
+  const wildcard = bind.host === "0.0.0.0" || bind.host === "::" || bind.host === "[::]";
+  const host = wildcard ? "127.0.0.1" : bind.host;
+  const url = `http://${host}:${bind.port}/mcp`;
+  const auth = bind.hasToken
+    ? ` --bearer-token-env-var AMH_TOKEN`
+    : "";
+  const pi =
+    (bind.hasToken
+      ? `export AMH_TOKEN='<valor de config.server.token>'\n`
+      : "") + `pi mcp add amh --url ${url}${auth}`;
+  const claude =
+    (bind.hasToken
+      ? `export AMH_TOKEN='<valor de config.server.token>'\n`
+      : "") +
+    `claude mcp add --transport http amh ${url}` +
+    (bind.hasToken
+      ? ` --header "Authorization: Bearer $AMH_TOKEN"`
+      : "");
+  const headers = bind.hasToken
+    ? `, "headers": { "Authorization": "Bearer $AMH_TOKEN" }`
+    : "";
+  const json = `{\n  "mcpServers": {\n    "amh": {\n      "type": "http",\n      "url": "${url}"${headers}\n    }\n  }\n}`;
+  return { url, pi, claude, json };
+}
+
+export function estadoView(d: EstadoData): string {
+  const s = d.stats;
+  const hayMemoria = s.raws + s.records > 0;
+  const providersOk = d.providers.curator.configured && d.providers.decision.configured;
+  const snip = mcpSnippets(d.bind);
+
+  const statuses: { n: number; done: boolean; label: string }[] = [
+    { n: 1, done: d.model.cached, label: "hub y modelo" },
+    { n: 3, done: d.mcp.everConnected, label: "conectar tu agente" },
+    { n: 4, done: hayMemoria, label: "primera memoria" },
+    { n: 6, done: d.lastJob?.status === "done", label: "correr el curador" },
+  ];
+  const next = statuses.find((x) => !x.done);
+  const nextBanner =
+    next === undefined
+      ? `<p class="banner ok">Todo lo indispensable está listo. La memoria se llena y se destila sola.</p>`
+      : `<p class="banner">Siguiente paso: <a href="#paso-${next.n}">${esc(next.label)}</a></p>`;
+
+  const mcpLine = d.mcp.everConnected
+    ? `sí — ${d.mcp.activeSessions} sesión(es) activa(s)` +
+      (d.mcp.lastActivity
+        ? `, última actividad ${fmtDateTime(new Date(d.mcp.lastActivity))}`
+        : "")
+    : "nunca — ningún cliente MCP hizo `initialize` todavía";
+
+  const ingest =
+    d.plan === null
+      ? `<p class="muted">Todavía no se midió qué hay en disco.</p>
+<p><a href="/ui/estado?scan=1">Medir ahora</a> <span class="muted small">(lee los transcripts locales; no escribe nada)</span></p>`
+      : renderIngest(d.plan, d.ingestWritable);
+
+  return layout(
+    `<h1>Estado y puesta en marcha</h1>
+  ${nextBanner}
+
+  <section class="block">
+    <h2>Resumen</h2>
+    <p class="meta">
+      <span>raws <strong>${s.raws}</strong></span>
+      <span>records <strong>${s.records}</strong></span>
+      <span>tracks <strong>${s.tracks}</strong></span>
+      <span>profile <strong>${s.profileVersion === null ? "—" : `v${s.profileVersion}`}</strong></span>
+      <span>revisión pendiente <strong>${s.reviewPending}</strong></span>
+    </p>
+    <p class="muted small">versión ${esc(d.version)} · data dir <code>${esc(d.dataDir)}</code> · modelo <code>${esc(d.model.id)}</code>${d.model.cached ? " (cacheado)" : " (sin cachear)"}</p>
+  </section>
+
+  <section class="block">
+    <h2>Pasos</h2>
+    ${step(
+      1,
+      "Hub y modelo de embeddings",
+      d.model.cached ? "done" : "todo",
+      `<p>El hub abre el data dir, aplica migraciones y deja el modelo de embeddings cacheado (sin él, ni recordar ni buscar funcionan).</p>
+       <p class="meta"><span>migraciones aplicadas <strong>${d.migrationsApplied}</strong></span><span>modelo <strong>${d.model.cached ? "cacheado" : "falta"}</strong></span></p>
+       ${d.model.cached ? "" : code("amh init")}`,
+    )}
+    ${step(
+      2,
+      "Modelos del curador (opcional)",
+      providersOk ? "done" : "optional",
+      `<p>Sin esto la memoria <strong>funciona igual</strong>: se pueden guardar y buscar records. Lo que no corre es el destilado (tracks, profile, dedupe por juicio).</p>
+       <p class="meta"><span>LLM <strong>${d.providers.curator.configured ? esc(d.providers.curator.model || d.providers.curator.url) : "sin configurar"}</strong></span><span>decisiones <strong>${d.providers.decision.configured ? esc(d.providers.decision.provider || d.providers.decision.url) : "sin configurar"}</strong></span><span>schedule <strong>${d.providers.schedule.enabled ? esc(d.providers.schedule.cron) : "desactivado"}</strong></span></p>
+       <p><a href="/ui/config">Configurar en /ui/config</a> (hay botón «Probar conexión»).</p>`,
+    )}
+    ${step(
+      3,
+      "Conectar tu agente",
+      d.mcp.everConnected ? "done" : "todo",
+      `<p>El harness no se conecta solo: hay que agregarle la entrada MCP una vez. Conecta al iniciar cada sesión.</p>
+       <p class="meta"><span>conexiones <strong>${esc(mcpLine)}</strong></span><span>endpoint <strong>${esc(snip.url)}</strong></span></p>
+       ${d.bind.hasToken ? `<p class="muted small">Hay token configurado: no se muestra acá. Copialo de <code>config.server.token</code> (<a href="/ui/config">/ui/config</a>).</p>` : ""}
+       <h4>pi</h4>${code(snip.pi)}
+       <h4>Claude Code</h4>${code(snip.claude)}
+       <h4>Cualquier otro cliente MCP</h4>${code(snip.json)}
+       <p class="muted small">Verificación rápida: <code>curl -fsS ${esc(snip.url.replace("/mcp", "/ui"))} -o /dev/null &amp;&amp; echo OK</code></p>`,
+    )}
+    ${step(
+      4,
+      "Primera memoria",
+      hayMemoria ? "done" : "todo",
+      `<p>Pedile al agente que guarde algo, o creá el primer record desde la API.</p>
+       ${hayMemoria
+         ? `<p class="meta"><span>último raw <strong>${s.lastRawAt ? fmtDateTime(s.lastRawAt) : "—"}</strong></span><span>último record <strong>${s.lastRecordAt ? fmtDateTime(s.lastRecordAt) : "—"}</strong></span></p>
+            <p><a href="/ui/records">Ver records</a> · <a href="/ui/search">Buscar</a></p>`
+         : `<p>Regla para el agente: <code>remember</code> para conclusiones, <code>capture</code> para material crudo, <code>search</code> antes de afirmar.</p>`}`,
+    )}
+    ${step(
+      5,
+      "Captura automática de transcripts",
+      d.ingestWritable ? "todo" : "blocked",
+      `<p>El hub puede leer los <code>.jsonl</code> que los agentes ya escriben en disco (sin hooks), para llenar la memoria con tu historial.</p>
+       ${ingest}`,
+    )}
+    ${step(
+      6,
+      "Correr el curador",
+      d.lastJob?.status === "done" ? "done" : "todo",
+      `<p>Destila los raws en records, y actualiza tracks y profile.</p>
+       ${d.lastJob ? `<p class="meta"><span>última corrida <strong>${esc(d.lastJob.status)}</strong></span><span>${d.lastJob.finished_at ? fmtDateTime(d.lastJob.finished_at) : "en curso"}</span>${d.lastJob.error ? `<span>error: ${esc(truncate(d.lastJob.error, 120))}</span>` : ""}</p>` : `<p class="muted">Todavía no corrió nunca.</p>`}
+       ${code("amh curate --tareas destilar,reconciliar")}
+       <p class="muted small">El schedule se configura en <a href="/ui/config">/ui/config</a>; si está desactivado, solo corre manualmente.</p>`,
+    )}
+  </section>`,
+    { title: "Estado — Agent Memory Hub", active: "/ui/estado" },
+  );
+}
+
+function renderIngest(plan: IngestPlan, writable: boolean): string {
+  const fuentes = plan.sources.length
+    ? `<ul class="plain">${plan.sources
+        .map(
+          (s) =>
+            `<li><strong>${esc(s.label)}</strong> <span class="muted small">${esc(s.dir)}</span><br>
+        ${s.files} archivos (${s.filesWithTurns} con turnos) · ${s.turns} turnos · ${Math.round(s.cappedChars / 1024)} KB</li>`,
+        )
+        .join("")}</ul>`
+    : `<p class="banner">No se detectó ningún harness conocido. Si usás uno distinto, apuntá su directorio: <code>amh ingest --dir &lt;path&gt;</code>.</p>`;
+
+  const warnings = plan.warnings.length
+    ? `<ul class="plain">${plan.warnings.map((w) => `<li>! ${esc(w)}</li>`).join("")}</ul>`
+    : "";
+
+  const estado = writable
+    ? `<p><span class="chip chip-todo">pendiente</span> Confirmá el plan para ingestar.</p>`
+    : `<p><span class="chip chip-blocked">no disponible aún</span> Falta <code>--backfill</code>: hoy solo se mide. Nada de esto se escribe.</p>`;
+
+  return `<p class="meta">
+      <span>proyectos <strong>${plan.origins}</strong></span>
+      <span>raws <strong>${plan.turns}</strong></span>
+      <span>tamaño <strong>${plan.kbCapped} KB</strong></span>
+      <span>ventana <strong>${plan.windowDays === null ? "todo" : `${plan.windowDays} días`}</strong></span>
+      <span>secretos <strong>${plan.secretHits}</strong></span>
+    </p>
+    ${fuentes}
+    <p class="muted small">excluido: ${plan.excludedTemp.turns} turnos en directorios temporales del SO · ${plan.filesWithoutTurns} archivos sin turnos · costo estimado: ${plan.batches} lotes de destilado</p>
+    ${warnings}
+    ${estado}
+    <p><a href="/ui/estado?scan=1">Volver a medir</a></p>`;
 }

@@ -197,4 +197,26 @@ form.stack .acciones button[formaction] {
 footer.site { border-top: 1px solid var(--line); color: var(--muted); font-size: 0.8rem; padding: 1rem 1.25rem; text-align: center; }
 .kw { color: var(--muted); font-size: 0.8rem; }
 .score { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 0.8rem; }
+
+/* Puesta en marcha (/ui/estado): checklist de pasos */
+.step { border-left: 4px solid var(--line); }
+.step h3 { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.step h4 { margin: 0.75rem 0 0.25rem; font-size: 0.9rem; color: var(--muted); }
+.step[data-status="done"] { border-left-color: #047857; }
+.step[data-status="todo"] { border-left-color: #d97706; }
+.step[data-status="blocked"] { border-left-color: var(--muted); opacity: 0.9; }
+.chip {
+  font-size: 0.75rem; font-weight: 600; padding: 0.05rem 0.5rem;
+  border-radius: 999px; border: 1px solid var(--line);
+}
+.chip-done { background: #d1fae5; color: #065f46; border-color: #6ee7b7; }
+.chip-todo { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+.chip-optional { background: var(--card); color: var(--muted); }
+.chip-blocked { background: var(--card); color: var(--muted); font-style: italic; }
+@media (prefers-color-scheme: dark) {
+  .chip-done { background: #14352b; color: #a7f3d0; border-color: #065f46; }
+  .chip-todo { background: #3a2a10; color: #fcd34d; border-color: #92400e; }
+}
+.step pre { background: var(--code-bg); padding: 0.75rem; border-radius: 6px; overflow-x: auto; }
+.step pre code { padding: 0; }
 `;

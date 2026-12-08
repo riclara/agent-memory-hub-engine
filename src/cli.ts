@@ -285,12 +285,52 @@ program
       });
       const repo = PgMemoryRepository.fromStore(store.pg);
       const uiService = new MemoryService(repo, provider, "ui");
+      // Dashboard de puesta en marcha (/ui/estado). El MCP handler se crea
+      // después, así que `mcpStats` es un thunk: en la primera carga ya está.
+      let mcpHandler: ReturnType<typeof createMcpHandler> | null = null;
+      const modelsDirUi = path.join(opts.dataDir, "models");
+      const modelCached =
+        existsSync(modelsDirUi) && readdirSync(modelsDirUi).length > 0;
+      const migRes = await store.pg.query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM schema_migrations",
+      );
       const uiApp = createUiApp(uiService, {
         token: bind.token,
         allowedHosts: allow.allowedHosts,
         allowedOrigins: allow.allowedOrigins,
         // H9: /ui/config (modelos del curador + schedule).
         settings: new SettingsService(store.pg),
+        estado: {
+          dataDir: opts.dataDir,
+          version: VERSION,
+          bind: {
+            host: bind.host,
+            port: bind.port,
+            hasToken: bind.token !== null,
+          },
+          model: { id: embedding.model_id, cached: modelCached },
+          migrationsApplied: Number(migRes.rows[0]?.n ?? 0),
+          mcpStats: () =>
+            mcpHandler?.stats() ?? {
+              activeSessions: 0,
+              everConnected: false,
+              lastActivity: null,
+            },
+          // Medición de transcripts: solo se ejecuta si el usuario la pide
+          // (`/ui/estado?scan=1`). No escribe nada.
+          plan: async () => {
+            const scan = await scanTranscripts({
+              since: Date.now() - DEFAULT_WINDOW_DAYS * 86_400_000,
+            });
+            const missingCwd = scan.origins.filter(
+              (o) => o.cwd !== "" && !dirExists(o.cwd),
+            ).length;
+            return buildPlan(
+              { scan, missingCwd },
+              { windowDays: DEFAULT_WINDOW_DAYS, writable: false },
+            );
+          },
+        },
       });
       const mcp = createMcpHandler({
         pg: store.pg,
@@ -302,6 +342,8 @@ program
         // Opcional en config (`server.maxSessions`); ausente = default 100.
         maxSessions: (serverRaw as { maxSessions?: number } | null)?.maxSessions,
       });
+      mcpHandler = mcp;
+
       // Dispatch por pathname: /mcp → transporte MCP; el resto → UI.
       const nodeServer = serve({
         fetch: async (req: Request): Promise<Response> => {

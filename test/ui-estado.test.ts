@@ -1,0 +1,231 @@
+// Dashboard de puesta en marcha (`/ui/estado`).
+//
+// El CLI sirve a un operador; el que instala la app necesita el dashboard:
+// qué falta, cuál es el siguiente paso y qué comando copiar. Además el
+// dashboard muestra cosas que ningún comando puede saber (si un agente se
+// conectó al MCP, si el modelo está cacheado).
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { openStore, type Store } from "../src/db/store.js";
+import { ensureDefaults, setConfig } from "../src/config.js";
+import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
+import { createUiApp, type UiAppOptions } from "../src/ui/index.js";
+import { SettingsService } from "../src/settings/index.js";
+import type { IngestPlan } from "../src/ingest/index.js";
+import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
+
+let dataDir: string;
+let store: Store;
+let service: MemoryService;
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(path.join(tmpdir(), "amh-estado-"));
+  store = await openStore(dataDir);
+  await ensureDefaults(store.pg);
+  await setConfig(store.pg, "embedding", { model_id: "fake-model", dim: 384 });
+  service = new MemoryService(
+    PgMemoryRepository.fromStore(store.pg),
+    new FakeEmbeddingProvider("fake-model", 384),
+  );
+});
+
+afterEach(async () => {
+  await store.close();
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+const PLAN: IngestPlan = {
+  sources: [
+    {
+      adapterId: "pi",
+      label: "pi",
+      dir: "/home/u/.pi/agent/sessions",
+      explicit: false,
+      files: 12,
+      filesWithTurns: 11,
+      turns: 340,
+      chars: 900_000,
+      cappedChars: 700_000,
+      firstTs: null,
+      lastTs: null,
+      skippedByWindow: 5,
+      secrets: {},
+      origins: [],
+    },
+  ],
+  origins: 7,
+  turns: 340,
+  kbCapped: 684,
+  kbRaw: 879,
+  firstTs: null,
+  lastTs: null,
+  windowDays: 90,
+  excludedTemp: { origins: 1, turns: 3, cappedChars: 1024 },
+  secretHits: 2,
+  secrets: { "env-assign": 2 },
+  filesWithoutTurns: 1,
+  filesScanned: 12,
+  batches: 17,
+  missingCwdOrigins: 0,
+  warnings: ["1 de 12 archivos no aportaron turnos: vacíos o con un formato que cambió."],
+  hasSomething: true,
+  writable: false,
+};
+
+function makeApp(opts: {
+  mcp?: { everConnected: boolean; activeSessions: number; lastActivity: number | null };
+  planFn?: () => Promise<IngestPlan>;
+  hasToken?: boolean;
+  withEstado?: boolean;
+  token?: string | null;
+} = {}) {
+  const planFn = opts.planFn ?? (async () => PLAN);
+  const options: UiAppOptions = {
+    token: opts.token ?? null,
+    settings: new SettingsService(store.pg),
+  };
+  if (opts.withEstado !== false) {
+    options.estado = {
+      dataDir,
+      version: "0.2.1",
+      bind: { host: "127.0.0.1", port: 8787, hasToken: Boolean(opts.hasToken) },
+      model: { id: "fake-model", cached: true },
+      migrationsApplied: 7,
+      mcpStats: () =>
+        opts.mcp ?? { everConnected: false, activeSessions: 0, lastActivity: null },
+      plan: planFn,
+    };
+  }
+  return createUiApp(service, options);
+}
+
+const get = (app: ReturnType<typeof createUiApp>, p: string) =>
+  app.fetch(new Request(`http://localhost${p}`));
+
+describe("sin datos de estado → la UI v1 queda igual", () => {
+  it("/ui/estado responde 404 y el home no muestra el banner", async () => {
+    const app = makeApp({ withEstado: false });
+    expect((await get(app, "/ui/estado")).status).toBe(404);
+    const html = await (await get(app, "/ui")).text();
+    expect(html).not.toContain("Ver la puesta en marcha");
+  });
+});
+
+describe("estado: hub recién instalado", () => {
+  it("muestra el plan de pasos con los pendientes y el siguiente paso", async () => {
+    const html = await (await get(makeApp(), "/ui/estado")).text();
+
+    expect(html).toContain("Estado y puesta en marcha");
+    // Paso 1 listo (modelo cacheado + migraciones aplicadas).
+    expect(html).toContain("1. Hub y modelo de embeddings");
+    // Sin agentes conectados: paso 3 pendiente y es el "siguiente".
+    expect(html).toContain('href="#paso-3"');
+    expect(html).toContain("nunca — ningún cliente MCP hizo");
+    // Sin proveedores: el curador es OPCIONAL, no pendiente.
+    expect(html).toContain("2. Modelos del curador (opcional)");
+    expect(html).toContain("chip-optional");
+    // Hub vacío → primera memoria pendiente.
+    expect(html).toContain("4. Primera memoria");
+  });
+
+  it("los snippets usan el host y puerto reales, y no exponen el token", async () => {
+    const html = await (
+      await get(makeApp({ hasToken: true }), "/ui/estado")
+    ).text();
+
+    expect(html).toContain("http://127.0.0.1:8787/mcp");
+    expect(html).toContain("pi mcp add amh --url http://127.0.0.1:8787/mcp");
+    expect(html).toContain("--bearer-token-env-var AMH_TOKEN");
+    expect(html).toContain("claude mcp add --transport http amh");
+    // El valor del token nunca se renderiza.
+    expect(html).toContain("config.server.token");
+    expect(html).not.toMatch(/Authorization: Bearer [A-Za-z0-9_-]{16,}/);
+  });
+
+  it("un bind wildcard no se propone como host de conexión", async () => {
+    const app = createUiApp(service, {
+      token: "t",
+      settings: new SettingsService(store.pg),
+      estado: {
+        dataDir,
+        version: "0.2.1",
+        bind: { host: "0.0.0.0", port: 9000, hasToken: true },
+        model: { id: "fake-model", cached: true },
+        migrationsApplied: 7,
+        mcpStats: () => ({ everConnected: false, activeSessions: 0, lastActivity: null }),
+        plan: async () => PLAN,
+      },
+    });
+    // Con token, /ui exige auth: se pasa por query.
+    const html = await (
+      await app.fetch(new Request("http://localhost/ui/estado?token=t"))
+    ).text();
+    expect(html).toContain("http://127.0.0.1:9000/mcp");
+    expect(html).not.toContain("http://0.0.0.0:9000/mcp");
+  });
+});
+
+describe("estado: hub con memoria y agente conectado", () => {
+  it("marca listos los pasos 3 y 4, y muestra los contadores", async () => {
+    await service.remember({ texto: "usamos pglite", tipo: "decision" });
+    const app = makeApp({
+      mcp: { everConnected: true, activeSessions: 2, lastActivity: Date.now() },
+    });
+    const html = await (await get(app, "/ui/estado")).text();
+
+    expect(html).toContain("2 sesión(es) activa(s)");
+    expect(html).toContain('id="paso-3" data-status="done"');
+    expect(html).toContain('id="paso-4" data-status="done"');
+    expect(html).toContain("records <strong>1</strong>");
+    // El siguiente paso ya no es conectar el agente.
+    expect(html).not.toContain('href="#paso-3"');
+  });
+
+  it("el home avisa cuando el hub está vacío (y deja de hacerlo con memoria)", async () => {
+    const vacio = await (await get(makeApp(), "/ui")).text();
+    expect(vacio).toContain("El hub está vacío");
+    expect(vacio).toContain('href="/ui/estado"');
+
+    await service.remember({ texto: "algo", tipo: "fact" });
+    const conMemoria = await (await get(makeApp(), "/ui")).text();
+    expect(conMemoria).not.toContain("El hub está vacío");
+  });
+});
+
+describe("estado: medición de transcripts", () => {
+  it("sin ?scan=1 no mide (la página no recorre el disco)", async () => {
+    const planFn = vi.fn(async () => PLAN);
+    const html = await (await get(makeApp({ planFn }), "/ui/estado")).text();
+    expect(planFn).not.toHaveBeenCalled();
+    expect(html).toContain("Medir ahora");
+  });
+
+  it("con ?scan=1 mide y muestra fuentes, números y advertencias", async () => {
+    const planFn = vi.fn(async () => PLAN);
+    const html = await (
+      await get(makeApp({ planFn }), "/ui/estado?scan=1")
+    ).text();
+    expect(planFn).toHaveBeenCalledTimes(1);
+    expect(html).toContain("pi");
+    expect(html).toContain("340 turnos");
+    expect(html).toContain("684 KB");
+    expect(html).toContain("proyectos <strong>7</strong>");
+    expect(html).toContain("1 de 12 archivos no aportaron turnos");
+    // La escritura no está implementada: tiene que decirlo.
+    expect(html).toContain("no disponible aún");
+    expect(html).toContain("--backfill");
+  });
+});
+
+describe("estado: auth", () => {
+  it("con token configurado exige credencial", async () => {
+    const app = makeApp({ token: "s3cr3t" });
+    expect((await get(app, "/ui/estado")).status).toBe(401);
+    const ok = await app.fetch(
+      new Request("http://localhost/ui/estado?token=s3cr3t"),
+    );
+    expect(ok.status).toBe(200);
+  });
+});

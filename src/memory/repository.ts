@@ -6,6 +6,7 @@ import {
   type EvidenceItem,
   type FeedbackNote,
   type FeedbackSummary,
+  type MemoryStats,
   type FeedbackVerdict,
   type RawEntryRow,
   type RecordRow,
@@ -91,6 +92,12 @@ export interface MemoryRepository {
   getReviewItem(id: string): Promise<ReviewItemRow | null>;
   listReviewItems(status: ReviewStatus, limit: number): Promise<ReviewItemRow[]>;
   countReviewItems(status: ReviewStatus): Promise<number>;
+  /**
+   * Foto de los contadores de la pirámide, en UNA query. La usa el
+   * dashboard (`/ui/estado`) para el onboarding: sin esto habría que
+   * listar tablas enteras solo para mostrar "todavía no hay nada".
+   */
+  getStats(): Promise<MemoryStats>;
   /**
    * UPDATE condicional atómico (review H5, P0-2): solo actualiza si el
    * item sigue `pending`; devuelve si encontró fila.
@@ -1078,6 +1085,37 @@ export class PgMemoryRepository implements MemoryRepository {
       [status],
     );
     return Number(res.rows[0].n);
+  }
+
+  async getStats(): Promise<MemoryStats> {
+    const res = await this.exec.query<{
+      raws: number;
+      records: number;
+      tracks: number;
+      review_pending: number;
+      profile_version: number | null;
+      last_raw: Date | null;
+      last_record: Date | null;
+    }>(
+      `SELECT
+         (SELECT count(*) FROM raw_entries)::int AS raws,
+         (SELECT count(*) FROM records)::int AS records,
+         (SELECT count(*) FROM topic_tracks)::int AS tracks,
+         (SELECT count(*) FROM review_items WHERE status = 'pending')::int AS review_pending,
+         (SELECT version FROM profile WHERE id = 1) AS profile_version,
+         (SELECT max(created_at) FROM raw_entries) AS last_raw,
+         (SELECT max(updated_at) FROM records) AS last_record`,
+    );
+    const r = res.rows[0];
+    return {
+      raws: Number(r.raws),
+      records: Number(r.records),
+      tracks: Number(r.tracks),
+      reviewPending: Number(r.review_pending),
+      profileVersion: r.profile_version === null ? null : Number(r.profile_version),
+      lastRawAt: r.last_raw,
+      lastRecordAt: r.last_record,
+    };
   }
 
   async hasPendingReviewItem(

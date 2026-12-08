@@ -100,6 +100,7 @@ export interface LayoutOptions {
 
 const NAV: { href: string; label: string }[] = [
   { href: "/ui", label: "Inicio" },
+  { href: "/ui/estado", label: "Estado" },
   { href: "/ui/records", label: "Records" },
   { href: "/ui/tracks", label: "Tracks" },
   { href: "/ui/profile", label: "Profile" },

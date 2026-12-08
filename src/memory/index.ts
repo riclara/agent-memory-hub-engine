@@ -27,6 +27,7 @@ export {
   type StateChangeItem,
   type FeedbackSummary,
   type FeedbackNote,
+  type MemoryStats,
   type TrackSummary,
   type TrackDetail,
   type TrackEvidenceItem,

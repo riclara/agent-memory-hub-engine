@@ -209,6 +209,17 @@ export interface FeedbackSummary {
   contradicts: number;
 }
 
+/** Contadores de la pirámide (dashboard `/ui/estado` y onboarding). */
+export interface MemoryStats {
+  raws: number;
+  records: number;
+  tracks: number;
+  reviewPending: number;
+  profileVersion: number | null;
+  lastRawAt: Date | null;
+  lastRecordAt: Date | null;
+}
+
 /** Nota de feedback reciente (ui-spec: “últimas notas” del record). */
 export interface FeedbackNote {
   fecha: Date;

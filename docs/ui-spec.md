@@ -22,6 +22,8 @@
 | `GET /ui/profile` | Profile renderizado |
 | `GET /ui/search?q=...` | Resultados del search híbrido |
 | `GET /ui/review` | Cola de revisión (D13) |
+| `GET /ui/estado` | **Puesta en marcha** (onboarding): checklist, snippets MCP, contadores |
+| `GET /ui/estado?scan=1` | Igual + medición de transcripts (lee disco, no escribe) |
 | `GET /ui/config` | Configuración: modelos del curador + horario (H9) |
 | `POST /ui/config/curator` | Guarda LLM del curador (url/model/api_key/timeout) |
 | `POST /ui/config/decision` | Guarda decision provider + umbrales |
@@ -39,6 +41,44 @@ Filtros siempre por querystring (links, sin JS):
 2. **Profile**: render MD (colapsable si es largo).
 3. **Topic tracks**: tarjetas con título, resumen, links.
 4. **Records recientes**: últimas N records con badge de estado/tipo.
+
+### Estado / puesta en marcha (`/ui/estado`)
+
+El CLI sirve a un operador; el que **instala** la app necesita el dashboard.
+Esta vista es un checklist que refleja el estado real y dice cuál es el
+siguiente paso (banner arriba con ancla al paso pendiente):
+
+| # | Paso | Estado "listo" cuando | Chip |
+|---|---|---|---|
+| 1 | Hub y modelo de embeddings | el modelo está cacheado (si el hub sirve, las migraciones ya se aplicaron) | listo / pendiente |
+| 2 | Modelos del curador | `curator.url` y `decision.url` configuradas | listo / **opcional** |
+| 3 | Conectar tu agente | alguna sesión MCP hizo `initialize` desde que arrancó el proceso | listo / pendiente |
+| 4 | Primera memoria | `raws + records > 0` | listo / pendiente |
+| 5 | Captura automática de transcripts | (bloqueado: falta `--backfill`) | no disponible aún |
+| 6 | Correr el curador | hay un job `curate` en `done` | listo / pendiente |
+
+Cosas que solo el dashboard puede mostrar:
+
+- **Si algún agente se conectó**: `createMcpHandler().stats()` expone
+  `everConnected` / `activeSessions` / `lastActivity`. Es la única forma de
+  responderlo (una sesión se poda a los 30 min y parecería que nunca hubo
+  nadie).
+- **Snippets con los valores reales**: `pi mcp add amh --url
+  http://<host>:<port>/mcp`, `claude mcp add --transport http …` y el JSON de
+  `mcpServers`, generados con el bind resuelto. Si hay token, aparece
+  `$AMH_TOKEN` como placeholder: **el valor nunca se renderiza** (misma
+  política que las API keys en `/ui/config`). Un bind wildcard (`0.0.0.0`)
+  se propone como `127.0.0.1`, que es lo que el cliente necesita.
+- **La medición de transcripts** solo corre con `?scan=1` (recorre cientos de
+  MB): muestra por harness archivos/turnos/KB, excluidos, secretos detectados,
+  costo estimado del curador y advertencias (drift de formato, cwd
+  inexistente, claves privadas).
+- **Contadores**: raws, records, tracks, versión de profile, pendientes de
+  revisión, en una sola query (`MemoryService.stats()`).
+
+La portada (`/ui`) muestra un banner hacia esta vista cuando el hub está
+vacío (`raws + records === 0`), para que la primera pantalla no sea una cola
+de revisión vacía.
 
 ### Lista de records (`/ui/records`)
 - Filtros: `tipo`, `estado` (multi), `q` (texto), orden por

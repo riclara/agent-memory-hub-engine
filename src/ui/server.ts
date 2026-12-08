@@ -11,9 +11,12 @@ import { Hono, type Context, type Next } from "hono";
 import { ToolError } from "../memory/errors.js";
 import type { MemoryService } from "../memory/service.js";
 import type { SettingsService } from "../settings/service.js";
+import type { IngestPlan } from "../ingest/index.js";
+import type { McpStats } from "../mcp/server.js";
 import { REVIEW_STATUSES } from "../memory/types.js";
 import { errorPage, loginPage, parseCookie } from "./render.js";
 import {
+  estadoView,
   homeView,
   profileView,
   rawDetailView,
@@ -45,6 +48,26 @@ export interface UiAppOptions {
    * (solo lectura) y `/ui/config` responde 404.
    */
   settings?: SettingsService;
+  /**
+   * Datos del dashboard `/ui/estado` (puesta en marcha). Opcional: sin esto
+   * la ruta no existe y la UI queda como antes (los tests de H9 no cambian).
+   */
+  estado?: EstadoDeps;
+}
+
+/**
+ * Lo que el dashboard necesita para el onboarding. `plan` es una función
+ * porque medir transcripts cuesta segundos: se ejecuta solo si el usuario
+ * lo pide (`?scan=1`), nunca al abrir la página.
+ */
+export interface EstadoDeps {
+  dataDir: string;
+  version: string;
+  bind: { host: string; port: number; hasToken: boolean };
+  model: { id: string; cached: boolean };
+  migrationsApplied: number;
+  mcpStats: () => McpStats;
+  plan: () => Promise<IngestPlan>;
 }
 
 const TOKEN_COOKIE = "amh_token";
@@ -314,6 +337,9 @@ export function createUiApp(
         profile,
         tracks,
         recent,
+        // Solo si el dashboard de estado existe: si no, el banner del home
+        // apuntaría a un 404.
+        stats: opts.estado ? await service.stats() : undefined,
       });
     }),
   );
@@ -540,6 +566,49 @@ export function createUiApp(
         400,
       );
     };
+
+    // El dashboard de puesta en marcha se registra solo si el CLI pasó sus
+    // datos (`estado`) y hay SettingsService (de donde salen providers y
+    // última corrida del curador).
+    if (opts.estado) {
+      const estado = opts.estado;
+      app.get("/ui/estado", auth, (c) =>
+        renderPage(c, async () => {
+        const snapshot = await settings.snapshot();
+        // La medición de transcripts es explícita (?scan=1): recorre cientos
+        // de MB y no puede estar en el camino de una carga de página.
+        const plan = c.req.query("scan") === "1" ? await estado.plan() : null;
+        return estadoView({
+          version: estado.version,
+          dataDir: estado.dataDir,
+          model: estado.model,
+          migrationsApplied: estado.migrationsApplied,
+          providers: {
+            curator: {
+              configured: Boolean((snapshot.curator.url ?? "").trim()),
+              url: snapshot.curator.url ?? "",
+              model: snapshot.curator.model ?? "",
+            },
+            decision: {
+              configured: Boolean((snapshot.decision.url ?? "").trim()),
+              url: snapshot.decision.url ?? "",
+              provider: snapshot.decision.provider ?? "",
+            },
+            schedule: {
+              enabled: Boolean(snapshot.schedule.enabled),
+              cron: snapshot.schedule.cron ?? "",
+            },
+          },
+          stats: await service.stats(),
+          lastJob: snapshot.lastJob,
+          bind: estado.bind,
+          mcp: estado.mcpStats(),
+          plan,
+            ingestWritable: plan?.writable ?? false,
+          });
+        }),
+      );
+    }
 
     app.get("/ui/config", auth, (c) =>
       renderPage(c, async () => {
