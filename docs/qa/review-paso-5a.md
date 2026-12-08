@@ -1,6 +1,6 @@
 # Review — Paso 5a (auditoría de dictámenes, P2‑8)
 
-- **Rama**: `feat/curator-decisions-audit` @ `243bf34` (5 commits + review, rebaseada sobre `main` @ `8483cbd`), árbol limpio.
+- **Rama**: `feat/curator-decisions-audit` @ `243bf34` (rebaseada sobre `main` @ `8483cbd`); **merge final**: `main` @ `4445394` (= `origin/main`), rama pusheada.
 - **Gates**: `typecheck` OK · `lint` OK · `build` OK · `npm test` **337/337**.
 - **Migración**: aplicada sobre una copia del data dir real: `schema_migrations` = 001–005, `curator_decisions` = 0 filas, datos intactos (42 records / 9 raw / 27 jobs), 001–004 sin tocar.
 
@@ -102,7 +102,7 @@ Una fila por dictamen con `a`/`b` (texto completo). Con curador periódico la ta
 
 ## Addendum — resolución post-review
 
-**Estado: A1/A3/A2/A4/A5 resueltos; queda T1 (higiene de tests).**
+**Estado: A1/A3/A2/A4/A5 y T1 resueltos. Merge en `4445394` (main == origin/main).**
 
 ### A1 — RESUELTO
 
@@ -127,7 +127,13 @@ Una fila por dictamen con `a`/`b` (texto completo). Con curador periódico la ta
   como deuda operativa.
 - Newline final en 005; sin `?? null` redundante.
 
-### T1 (P2, higiene de tests) — `pack-install` usa un data dir persistente
+### T1 — RESUELTO (`bf607c6`)
+
+Data dir por corrida + cache de modelos compartido por symlink; verificado con
+**2 corridas verdes** (25,8 s y 18,9 s, sin re-descarga). El dir legacy
+`<tmpdir>/amh-pack-install-data` quedó en disco sin uso (limpieza pendiente, P3).
+
+#### Contexto del hallazgo (histórico)
 
 `test/pack-install.test.ts` L35:
 
@@ -146,6 +152,24 @@ iteración de review que toque una migración (5b/006-007 incluidas).
 compartido, p. ej. symlink `<tmp>/hub-data/models` → `<tmp>/amh-pack-install-models`
 (o `fs.cp` una vez). Alternativa: incluir un hash de `src/db/migrations` en el
 nombre del dir. No borrar el cache de modelos (evita la descarga).
+
+## Cierre — verificación final
+
+- `main` = `origin/main` = `4445394`; `feat/curator-decisions-audit` pusheada.
+- Data dir real: `schema_migrations` 001–005, `curator_decisions` existe con **0 filas**,
+  `records` 42 y `raw_entries` 9 (sin cambios); `doctor`: 17 tablas, migraciones al día.
+- Gates: `typecheck`/`lint`/`build` OK · `npm test` **337/337** · `pack-install` 2× verde.
+- La verificación de “skip real deja fila” se hizo sobre copia (script ya borrado);
+  los tests de `h6` cubren los 4 kinds y el rollback.
+
+### T2 (P2, operativo) — El hub no persistió: está caído otra vez
+
+Al cerrar esta revisión: **sin proceso y sin listener en :8787**; `hub.lock`
+**no existe** (⇒ cierre graceful, SIGTERM/SIGINT, no crash). El reporte decía
+“hub vivo” y era cierto al momento, pero `setsid` no alcanza en este entorno:
+el proceso muere al terminar la sesión. Para un hub realmente persistente:
+`amh install-service` (systemd user) o un runner que no dependa de la sesión.
+No lo reinicié (rol reviewer). El data dir quedó libre y migrado.
 
 ## Commits revisados (post-rebase)
 
