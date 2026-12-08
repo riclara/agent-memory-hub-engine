@@ -30,8 +30,8 @@ detectar → medir → proponer → confirmar (1 vez) → ingerir → automatiza
    advertencias. **No escribe nada.**
 4. **Confirmar** — una vez. Después de eso la política queda aprobada.
 5. **Ingerir** — idempotente por `(archivo, inode, offset)` + `origin_event_id`.
-6. **Automatizar** — al arrancar `amh start` y al inicio de cada corrida del
-   curador. Cero interacción.
+6. **Automatizar** — al arrancar `amh start` y **antes de cada corrida
+   programada del curador** (`config.ingest.enabled`). Cero interacción.
 7. **Retener** — a los 180 días el texto sale de la base y se mueve a un
    **archivo restaurable** (`<dataDir>/archive/raw-AAAA-MM.jsonl.gz`). La fila,
    la provenance y el embedding quedan; `amh raw restore <id>` o el botón de
@@ -142,7 +142,31 @@ Efecto de una corrida: los raws entran a la capa 1 con
 archivo. El curador los destila en la próxima corrida sin hacer nada especial
 (consume desde el watermark).
 
-## 7. Retención: tiering con archivo restaurable (nada se borra)
+## 7. La política: `config.ingest`
+
+Todo lo anterior se maneja desde una sola clave persistida, así el
+dashboard, el CLI y la automatización usan los mismos valores:
+
+```json
+{
+  "enabled": true,          // captura automática al arrancar y antes de curar
+  "window_days": 90,        // ventana temporal (0 = todo el historial)
+  "retention_days": 180,    // edad para archivar el texto (0 = nunca)
+  "archive_dir": "",        // "" = <dataDir>/archive; o /mnt/nas/...
+  "dirs": [],               // directorios extra (harness sin adapter)
+  "cap_chars": 6000         // tope por turno
+}
+```
+
+```sh
+amh config set ingest '{"retention_days": 365, "archive_dir": "/mnt/nas/amh"}'
+amh doctor            # línea de estado de ingesta y de retención
+```
+
+`retention_days: 0` desactiva el archivado; `enabled: false` apaga la captura
+automática (el botón del dashboard sigue disponible).
+
+## 8. Retención: tiering con archivo restaurable (nada se borra)
 
 `amh raw archive --older-than 180` (o `--dry-run`) mueve el **texto** de los
 raws viejos a un archivo y lo vacía en la base. No borra la fila:
@@ -188,7 +212,7 @@ Detalles de implementación que importan:
   `tsv` se genera desde `text`) y ver el texto en la UI. Recuperable en un
   click, y el vector sigue ahí.
 
-## 8. Lo que falta (en orden)
+## 9. Lo que falta (en orden)
 
 1. **Persistir la política** — clave `config.ingest` (ventana, dirs extra,
    retención) para que `--dir` y `--since` no se repitan en cada corrida.

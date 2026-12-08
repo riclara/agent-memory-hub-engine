@@ -51,3 +51,10 @@ export {
   type IngestStateRow,
 } from "./backfill.js";
 export { codexAdapter } from "./adapters/codex.js";
+export {
+  readIngestPolicy,
+  runAutoIngest,
+  type AutoIngestDeps,
+  type AutoIngestResult,
+  type IngestPolicy,
+} from "./auto.js";

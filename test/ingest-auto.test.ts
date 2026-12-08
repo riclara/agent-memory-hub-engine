@@ -1,0 +1,210 @@
+// Automatización: política persistida (`config.ingest`) + pasada de
+// ingesta+retención que corre al arrancar y antes de curar.
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { openStore, type Store } from "../src/db/store.js";
+import { ensureDefaults, getConfig, setConfig, validateConfig } from "../src/config.js";
+import {
+  readIngestPolicy,
+  runAutoIngest,
+} from "../src/ingest/index.js";
+import { listArchiveFiles } from "../src/memory/archive.js";
+import { PgMemoryRepository, MemoryService } from "../src/memory/index.js";
+import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
+
+let home: string;
+let store: Store;
+let embeddings: FakeEmbeddingProvider;
+
+beforeEach(async () => {
+  home = await mkdtemp(path.join(tmpdir(), "amh-auto-"));
+  store = await openStore(path.join(home, "data"));
+  await ensureDefaults(store.pg);
+  await setConfig(store.pg, "embedding", { model_id: "fake-model", dim: 384 });
+  embeddings = new FakeEmbeddingProvider("fake-model", 384);
+});
+
+afterEach(async () => {
+  await store.close();
+  await rm(home, { recursive: true, force: true });
+});
+
+const j = (o: unknown) => JSON.stringify(o);
+
+async function seedPiSession(cwd: string, id: string, ts: string): Promise<void> {
+  const dir = path.join(home, ".pi", "agent", "sessions", "p");
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    path.join(dir, `${id}.jsonl`),
+    [
+      j({ type: "session", cwd, id }),
+      j({
+        type: "message",
+        id: `${id}-u`,
+        timestamp: ts,
+        message: { role: "user", content: [{ type: "text", text: "pregunta " + id }] },
+      }),
+      j({
+        type: "message",
+        id: `${id}-a`,
+        timestamp: ts,
+        message: { role: "assistant", content: [{ type: "text", text: "respuesta" }] },
+      }),
+    ].join("\n") + "\n",
+    "utf8",
+  );
+}
+
+const count = async (sql: string): Promise<number> => {
+  const r = await store.pg.query<{ n: number }>(sql);
+  return Number(r.rows[0].n);
+};
+
+describe("config.ingest: política persistida", () => {
+  it("se siembra con defaults válidos", async () => {
+    const c = (await getConfig(store.pg, "ingest")) as Record<string, unknown>;
+    expect(c).toMatchObject({ enabled: true, window_days: 90, retention_days: 180 });
+    const v = await validateConfig(store.pg);
+    expect(v.ok, v.errors.join("; ")).toBe(true);
+  });
+
+  it("readIngestPolicy mergea defaults y acepta overrides", async () => {
+    const def = await readIngestPolicy(store.pg);
+    expect(def.enabled).toBe(true);
+    expect(def.archiveDir).toBeNull();
+
+    await setConfig(store.pg, "ingest", {
+      window_days: 30,
+      retention_days: 0,
+      archive_dir: "/mnt/nas/amh",
+      dirs: ["/ruta/rara"],
+    });
+    const p = await readIngestPolicy(store.pg);
+    expect(p.windowDays).toBe(30);
+    expect(p.retentionDays).toBe(0);
+    expect(p.archiveDir).toBe("/mnt/nas/amh");
+    expect(p.dirs).toEqual(["/ruta/rara"]);
+    expect(p.capChars).toBe(6000); // default que faltaba
+  });
+
+  it("rechaza valores inválidos al validar", async () => {
+    await setConfig(store.pg, "ingest", { window_days: -1 });
+    const v = await validateConfig(store.pg);
+    expect(v.ok).toBe(false);
+    expect(v.errors.join(" ")).toContain("window_days");
+  });
+});
+
+describe("runAutoIngest: se mantiene solo", () => {
+  it("con enabled=false no hace nada", async () => {
+    await seedPiSession("/proj/a", "s1", "2026-12-01T10:00:00Z");
+    await setConfig(store.pg, "ingest", { enabled: false });
+    const r = await runAutoIngest({
+      pg: store.pg,
+      embeddings,
+      dataDir: path.join(home, "data"),
+      home,
+    });
+    expect(r.skipped).toBe(true);
+    expect(await count("SELECT count(*)::int AS n FROM raw_entries")).toBe(0);
+  });
+
+  it("con enabled=true ingiere los turnos nuevos", async () => {
+    await seedPiSession("/proj/a", "s1", "2026-12-01T10:00:00Z");
+    const r = await runAutoIngest({
+      pg: store.pg,
+      embeddings,
+      dataDir: path.join(home, "data"),
+      home,
+    });
+    expect(r.skipped).toBe(false);
+    expect(r.ingest?.ingested).toBe(1);
+    expect(await count("SELECT count(*)::int AS n FROM raw_entries")).toBe(1);
+    // Segunda pasada: idempotente.
+    const r2 = await runAutoIngest({
+      pg: store.pg,
+      embeddings,
+      dataDir: path.join(home, "data"),
+      home,
+    });
+    expect(r2.ingest?.ingested).toBe(0);
+  });
+
+  it("respeta la ventana: lo más viejo que window_days no entra", async () => {
+    await seedPiSession("/proj/a", "viejo", "2026-01-01T10:00:00Z");
+    await setConfig(store.pg, "ingest", { window_days: 30 });
+    const r = await runAutoIngest({
+      pg: store.pg,
+      embeddings,
+      dataDir: path.join(home, "data"),
+      home,
+    });
+    expect(r.ingest?.ingested).toBe(0);
+  });
+
+  it("archiva lo que supera retention_days (sin borrar)", async () => {
+    await seedPiSession("/proj/a", "s1", "2026-12-01T10:00:00Z");
+    await runAutoIngest({
+      pg: store.pg,
+      embeddings,
+      dataDir: path.join(home, "data"),
+      home,
+    });
+    // Envejece el raw y baja la retención a 1 día.
+    await store.pg.query(
+      "UPDATE raw_entries SET created_at = now() - interval '10 days'",
+    );
+    await setConfig(store.pg, "ingest", { retention_days: 1 });
+    const r = await runAutoIngest({
+      pg: store.pg,
+      embeddings,
+      dataDir: path.join(home, "data"),
+      home,
+    });
+    expect(r.retention?.archived).toBe(1);
+    const row = await store.pg.query<{ text: string; archived_at: Date | null }>(
+      "SELECT text, archived_at FROM raw_entries",
+    );
+    expect(row.rows[0].text).toBe("");
+    expect(row.rows[0].archived_at).not.toBeNull();
+    expect(await listArchiveFiles(path.join(home, "data", "archive"))).toHaveLength(1);
+
+    // Y se puede recuperar.
+    const svc = new MemoryService(
+      PgMemoryRepository.fromStore(store.pg),
+      embeddings,
+      "test",
+    );
+    const { text } = await svc.restoreArchivedRaw(
+      (
+        await store.pg.query<{ id: string }>("SELECT id FROM raw_entries")
+      ).rows[0].id,
+      path.join(home, "data", "archive"),
+    );
+    expect(text).toContain("pregunta s1");
+  });
+
+  it("retention_days=0 no archiva nada", async () => {
+    await seedPiSession("/proj/a", "s1", "2026-12-01T10:00:00Z");
+    await runAutoIngest({
+      pg: store.pg,
+      embeddings,
+      dataDir: path.join(home, "data"),
+      home,
+    });
+    await store.pg.query(
+      "UPDATE raw_entries SET created_at = now() - interval '400 days'",
+    );
+    await setConfig(store.pg, "ingest", { retention_days: 0 });
+    const r = await runAutoIngest({
+      pg: store.pg,
+      embeddings,
+      dataDir: path.join(home, "data"),
+      home,
+    });
+    expect(r.retention).toBeNull();
+    expect(await count("SELECT count(*)::int AS n FROM raw_entries WHERE archived_at IS NOT NULL")).toBe(0);
+  });
+});

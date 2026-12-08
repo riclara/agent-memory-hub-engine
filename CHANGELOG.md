@@ -39,6 +39,12 @@
   y reanudable por offset (`ingest_state`, migración 008); una transacción
   por turno con el embedding afuera. Admite `--dry-run`, `--limit` y ventana
   temporal; pedir una ventana más amplia reprocesa sin duplicar.
+- **Automatización + política**: `config.ingest` (enabled, window_days,
+  retention_days, archive_dir, dirs, cap_chars) persiste la política y la
+  usan el dashboard, el CLI y la automatización. El hub ingiere al arrancar y
+  **antes de cada corrida programada del curador**, y archiva lo vencido en la
+  misma pasada. `amh doctor` reporta estado de ingesta (fuentes, raws
+  ingeridos, última pasada) y de retención (archivados, archivos, MB).
 - **Retención como tiering (nada se borra)**: `amh raw archive --older-than
   <días>` mueve el texto de los raws viejos a
   `<dataDir>/archive/raw-AAAA-MM.jsonl.gz` (append-only, export completo de

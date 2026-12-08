@@ -12,6 +12,7 @@ export const CONFIG_KEYS = [
   "server",
   "dedupe",
   "search",
+  "ingest",
 ] as const;
 export type ConfigKey = (typeof CONFIG_KEYS)[number];
 
@@ -20,6 +21,24 @@ export type ConfigKey = (typeof CONFIG_KEYS)[number];
  * tanto por `DEFAULT_CONFIG` como por el fallback de `buildCuratorDeps`
  * (antes hardcodeaba 0.85 → el dedupe casi nunca disparaba sin config).
  */
+/**
+ * Defaults de la ingesta de transcripts (`config.ingest`). Son los que usa
+ * el dashboard, `amh ingest` y la automatización: un solo lugar.
+ *
+ * - `window_days`: ventana temporal (no por paths: un proyecto renombrado
+ *   tiene un cwd que ya no existe y esa es la memoria que más sirve).
+ * - `retention_days`: a los N días el texto se MUEVE al archivo (tiering);
+ *   nada se borra.
+ */
+export const DEFAULT_INGEST = {
+  enabled: true,
+  window_days: 90,
+  retention_days: 180,
+  archive_dir: "",
+  dirs: [] as string[],
+  cap_chars: 6000,
+};
+
 export const DEFAULT_DEDUPE = {
   remember_threshold: 0.5,
   candidate_threshold: 0.45,
@@ -85,6 +104,7 @@ export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
   dedupe: { ...DEFAULT_DEDUPE },
   // 5d (C3/C5): piso del search configurable + límite de hits solo-vector.
   search: { ...DEFAULT_SEARCH },
+  ingest: { ...DEFAULT_INGEST },
 };
 
 export async function getConfig(pg: PGlite, key: ConfigKey): Promise<unknown> {
@@ -268,6 +288,52 @@ export function validateScheduleValue(value: unknown): string[] {
     ];
   }
   return [];
+}
+
+/**
+ * `config.ingest`: política de captura y retención. Todo opcional (los
+ * defaults llenan lo que falte), pero lo que venga se valida.
+ */
+export function validateIngestValue(value: unknown): string[] {
+  const errors: string[] = [];
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return ["config.ingest inválido (objeto)"];
+  }
+  const c = value as {
+    enabled?: unknown;
+    window_days?: unknown;
+    retention_days?: unknown;
+    archive_dir?: unknown;
+    dirs?: unknown;
+    cap_chars?: unknown;
+  };
+  if (c.enabled !== undefined && typeof c.enabled !== "boolean") {
+    errors.push("config.ingest.enabled inválido (booleano)");
+  }
+  const intRange = (
+    v: unknown,
+    name: string,
+    min: number,
+    max: number,
+  ): void => {
+    if (v === undefined) return;
+    if (!isFiniteNumber(v) || !Number.isInteger(v) || v < min || v > max) {
+      errors.push(`config.ingest.${name} inválido (entero ${min}..${max})`);
+    }
+  };
+  intRange(c.window_days, "window_days", 1, 3650);
+  // 0 en retention_days = no archivar nunca.
+  intRange(c.retention_days, "retention_days", 0, 3650);
+  intRange(c.cap_chars, "cap_chars", 200, 200_000);
+  if (c.archive_dir !== undefined && typeof c.archive_dir !== "string") {
+    errors.push("config.ingest.archive_dir inválido (texto)");
+  }
+  if (c.dirs !== undefined) {
+    if (!Array.isArray(c.dirs) || c.dirs.some((d) => typeof d !== "string" || d.trim() === "")) {
+      errors.push("config.ingest.dirs inválido (lista de rutas)");
+    }
+  }
+  return errors;
 }
 
 export function validateDedupeValue(value: unknown): string[] {
@@ -697,6 +763,10 @@ export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
   // --- search (5d C3/C5: piso + límite solo-vector) ---
   const search = await getConfig(pg, "search");
   errors.push(...validateSearchValue(search));
+
+  // --- ingest (captura + retención) ---
+  const ingest = await getConfig(pg, "ingest");
+  errors.push(...validateIngestValue(ingest));
 
   // --- claves completas ---
   for (const key of CONFIG_KEYS) {

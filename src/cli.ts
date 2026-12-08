@@ -3,7 +3,7 @@ import { Command } from "commander";
 import { serve } from "@hono/node-server";
 import os from "node:os";
 import path from "node:path";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { writeFile, mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
@@ -50,6 +50,8 @@ import {
   dirExists,
   formatPlan,
   formatScan,
+  readIngestPolicy,
+  runAutoIngest,
   runBackfill,
   scanTranscripts,
 } from "./ingest/index.js";
@@ -242,6 +244,19 @@ program
           return s ?? { cron: "", enabled: false };
         },
         run: async () => {
+          // Antes de destilar: traer los transcripts nuevos y archivar lo
+          // viejo (config.ingest). Best-effort: si falla, la corrida sigue.
+          try {
+            await runAutoIngest({
+              pg: store.pg,
+              embeddings: provider,
+              dataDir: opts.dataDir,
+              agentId: "ingest",
+              log: (m) => console.log(m),
+            });
+          } catch (err) {
+            console.warn(`[amh] ingesta automática: ${String(err)}`);
+          }
           // Provider compartido (cierre de closure); las deps HTTP se
           // barajan por corrida (sin red en su construcción).
           const deps = await buildCuratorDeps(store.pg, provider);
@@ -400,6 +415,16 @@ program
     } catch (err) {
       console.warn(`Aviso: el servidor HTTP no arrancó (${String(err)}).`);
     }
+    // Pasada de ingesta al arrancar (config.ingest). En background: el hub
+    // ya está sirviendo y no queremos retrasar el primer request.
+    void runAutoIngest({
+      pg: store.pg,
+      embeddings: provider,
+      dataDir: opts.dataDir,
+      agentId: "ingest",
+      log: (m) => console.log(m),
+    }).catch((err) => console.warn(`[amh] ingesta automática: ${String(err)}`));
+
     console.log("Ctrl-C para salir.");
     const shutdown = async () => {
       await store.close();
@@ -669,6 +694,69 @@ program
           ? `✓ Schedule del curador activo: ${schedule.cron}`
           : `· Schedule del curador desactivado (cron: ${schedule?.cron ?? "?"}) — activalo en /ui/config`,
       );
+      // --- ingesta de transcripts + retención (config.ingest) ---
+      try {
+        const policy = await readIngestPolicy(store.pg);
+        const st = await store.pg.query<{
+          n: string;
+          turns: string;
+          last: Date | null;
+        }>(
+          `SELECT count(*)::text AS n, coalesce(sum(turns), 0)::text AS turns,
+                  max(updated_at) AS last
+           FROM ingest_state`,
+        );
+        const sources = detectSources(os.homedir(), policy.dirs);
+        const nSources = sources.length;
+        const ing = st.rows[0];
+        if (!policy.enabled) {
+          console.warn("· Ingesta de transcripts: desactivada (config.ingest.enabled=false)");
+        } else {
+          console.log(
+            `✓ Ingesta de transcripts: ${nSources} fuente(s) · ventana ${policy.windowDays} días · ` +
+              `${Number(ing.turns)} raws ingeridos` +
+              (ing.last ? ` · última ${ing.last.toISOString()}` : " · nunca corrió"),
+          );
+          if (nSources === 0) {
+            console.warn(
+              "  ! No se detectó ningún harness. Apuntá su directorio: `amh config set ingest '{\"dirs\":[\"/ruta\"]}'`",
+            );
+          }
+        }
+
+        const arch = await store.pg.query<{ total: string; archived: string }>(
+          `SELECT count(*)::text AS total,
+                  count(*) FILTER (WHERE archived_at IS NOT NULL)::text AS archived
+           FROM raw_entries`,
+        );
+        const dir = archiveDir(opts.dataDir, policy.archiveDir);
+        let files = 0;
+        let bytes = 0;
+        try {
+          for (const f of readdirSync(dir)) {
+            if (!f.endsWith(".jsonl.gz")) continue;
+            files += 1;
+            bytes += statSync(path.join(dir, f)).size;
+          }
+        } catch {
+          // Sin archivo todavía: normal.
+        }
+        const a = arch.rows[0];
+        console.log(
+          policy.retentionDays === 0
+            ? "· Retención: desactivada (los raws no se archivan)"
+            : `✓ Retención: ${policy.retentionDays} días · ` +
+                `${Number(a.archived)} de ${Number(a.total)} raws archivados · ` +
+                `${dir} (${files} archivos, ${(bytes / 1024 / 1024).toFixed(1)} MB)`,
+        );
+        if (Number(a.archived) > 0) {
+          console.log(
+            "  (el texto archivado se recupera con `amh raw restore <id>` o desde /ui/raw/<id>)",
+          );
+        }
+      } catch (err) {
+        console.warn(`· Ingesta/retención: no se pudo inspeccionar (${String(err)})`);
+      }
     } finally {
       await store.close();
     }
@@ -793,10 +881,17 @@ program
           const embedding = (await getConfig(store.pg, "embedding")) as EmbeddingConfig;
           const embeddings = createEmbeddingProvider(embedding, opts.dataDir);
           const limit = Number(opts.limit ?? 0);
+          // `--dir` explícito manda; si no, los dirs persistidos en la
+          // política (`config.ingest.dirs`) para harness desconocidos.
+          const policy = await readIngestPolicy(store.pg);
+          const sources = detectSources(
+            os.homedir(),
+            dirs.length > 0 ? dirs : policy.dirs,
+          );
           const summary = await runBackfill(
             { pg: store.pg, embeddings, agentId: "ingest" },
             {
-              sources: detectSources(os.homedir(), dirs),
+              sources,
               capChars,
               since: since ?? undefined,
               limit: Number.isInteger(limit) && limit > 0 ? limit : 0,
@@ -810,6 +905,19 @@ program
                 `${summary.redacted} secretos redactados · ${summary.files} archivos` +
                 (summary.errors > 0 ? ` · ${summary.errors} con error` : ""),
             );
+          }
+          // Retención con la misma pasada (tiering: el texto va al archivo).
+          if (policy.retentionDays > 0) {
+            const ret = await archiveOldRaws(store.pg as unknown as SqlExecutor, {
+              dataDir: opts.dataDir,
+              olderThanDays: policy.retentionDays,
+              archiveDir: policy.archiveDir,
+            });
+            if (!opts.json && ret.archived > 0) {
+              console.log(
+                `Retención: ${ret.archived} raws archivados (recuperables con \`amh raw restore <id>\`)`,
+              );
+            }
           }
         } finally {
           await store.close();
