@@ -113,8 +113,7 @@ ul, ol { margin: 0; padding-left: 1.25em; }
   display: flex; align-items: center; gap: var(--s5); min-height: 48px;
 }
 .brand { font-family: var(--mono); font-size: var(--fs-sm); font-weight: 600; color: var(--text); text-decoration: none; white-space: nowrap; display: flex; align-items: center; gap: var(--s2); }
-.brand__mark { color: var(--accent); }
-.brand svg.brand__mark { width: 1.15em; height: 1.15em; flex: none; }
+.brand svg.brand__mark { width: 1.5em; height: 1.5em; flex: none; }
 .nav { flex: 1; min-width: 0; overflow-x: auto; }
 .nav ul { list-style: none; margin: 0; padding: 0; display: flex; gap: var(--s1); }
 .nav a {
@@ -347,7 +346,7 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; margin:
 .auth { min-height: 100vh; display: grid; place-items: center; padding: var(--s5) var(--s4); }
 .auth__card { width: 100%; max-width: 400px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s5); display: flex; flex-direction: column; gap: var(--s5); }
 .auth__brand { font-family: var(--mono); font-size: var(--fs-sm); color: var(--text-2); display: flex; gap: var(--s2); }
-.auth__brand .brand__mark { color: var(--accent); }
+.auth__brand svg.brand__mark { width: 1.5em; height: 1.5em; flex: none; }
 .auth__head { display: flex; flex-direction: column; gap: var(--s2); }
 .auth__head p { color: var(--text-2); }
 .auth__foot { font-size: var(--fs-sm); color: var(--text-3); border-top: 1px solid var(--border); padding-top: var(--s4); }
