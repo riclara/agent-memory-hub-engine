@@ -1,0 +1,36 @@
+{"a":"El lock del data dir impide que dos procesos abran la misma base.","b":"PGlite solo admite un dueño por directorio: un segundo proceso falla por el lock.","label":"same"}
+{"a":"La búsqueda combina pgvector y full-text con RRF k=60.","b":"El ranking de search fusiona resultados vectoriales y FTS usando Reciprocal Rank Fusion con k igual a 60.","label":"same"}
+{"a":"Las capturas crudas viven en raw_entries hasta que el curador las destila.","b":"El curador destila las entradas de la capa raw y las convierte en records.","label":"same"}
+{"a":"La UI de configuración permite elegir el modelo del curador desde un dropdown.","b":"En /ui/config podés seleccionar el modelo del LLM con un menú desplegable.","label":"same"}
+{"a":"Los records en estado debunked se excluyen de la búsqueda.","b":"La búsqueda filtra los registros refutados, o sea los debunked.","label":"same"}
+{"a":"El hub usa PGlite como base de datos embebida.","b":"La base de datos del hub es PGlite, embebida en el proceso.","label":"same"}
+{"a":"La persistencia es PGlite embebida con la extensión pgvector.","b":"El hub guarda los datos en PGlite con pgvector para los vectores.","label":"same"}
+{"a":"El cron del curador es 0 3 * * *, corre todos los días a las 3 AM.","b":"El schedule del curador es cron 0 3 * * *.","label":"same"}
+{"a":"Si cambia el modelo de embeddings hace falta reindexar explícitamente.","b":"Cambiar el modelo de embedding obliga a reconstruir el índice (D4).","label":"same"}
+{"a":"Los vectores están normalizados, así que el coseno es el dot product.","b":"Como los embeddings se normalizan, la similitud coseno se calcula como producto punto.","label":"same"}
+{"a":"La api_key del curador es opcional en la config.","b":"En config.curator el campo api_key es opcional (Authorization Bearer).","label":"same"}
+{"a":"Desde la UI se pueden editar curator, decision y schedule.","b":"En /ui/config están editables el curator, las decisiones y el schedule (H9).","label":"same"}
+{"a":"El puerto del hub es 8787.","b":"El puerto de LiteLLM es 4000.","label":"diff","tag":"hard-negative"}
+{"a":"El hub usa el puerto 8787 en producción.","b":"El hub usa el puerto 3000 en desarrollo.","label":"diff","tag":"hard-negative"}
+{"a":"El timeout del curador es de 24 horas.","b":"El timeout del curador es de 60 segundos.","label":"diff","tag":"hard-negative"}
+{"a":"El record está en estado learning.","b":"El record está en estado verified.","label":"diff","tag":"hard-negative"}
+{"a":"El hub escucha en 127.0.0.1.","b":"El hub escucha en 0.0.0.0.","label":"diff","tag":"hard-negative"}
+{"a":"El cron del curador es 0 3 * * *.","b":"El cron del curador es 0 4 * * *.","label":"diff","tag":"hard-negative"}
+{"a":"El cron del curador es 0 3 * * *.","b":"El cron del curador es 30 3 * * *.","label":"diff","tag":"hard-negative"}
+{"a":"El timeout del curador es de 24 horas.","b":"El timeout del curador es de 12 horas.","label":"diff","tag":"hard-negative"}
+{"a":"La búsqueda vectorial exige similitud mínima 0.30.","b":"La búsqueda vectorial exige similitud mínima 0.40.","label":"diff","tag":"hard-negative"}
+{"a":"El modelo de embeddings default es MiniLM de 384 dimensiones.","b":"El modelo de embeddings default es MiniLM de 768 dimensiones.","label":"diff","tag":"hard-negative"}
+{"a":"El umbral de dedupe al escribir es 0.5.","b":"El umbral de dedupe al escribir es 0.55.","label":"diff","tag":"hard-negative"}
+{"a":"Las entradas crudas se guardan en raw_entries.","b":"Los records destilados se guardan en raw_entries.","label":"diff","tag":"hard-negative"}
+{"a":"El hub usa PGlite como base de datos embebida.","b":"La receta del pan lleva harina, agua y sal.","label":"diff","tag":"cross-domain"}
+{"a":"La búsqueda combina pgvector y full-text con RRF k=60.","b":"Los gatos duermen dieciséis horas por día.","label":"diff","tag":"cross-domain"}
+{"a":"El modelo de embeddings es MiniLM de 384 dimensiones.","b":"La capital de Australia es Canberra.","label":"diff","tag":"cross-domain"}
+{"a":"El puerto del hub es 8787.","b":"El agua hierve a 100 grados Celsius al nivel del mar.","label":"diff","tag":"cross-domain"}
+{"a":"PGlite es una base de datos embebida en el proceso.","b":"Barack Obama fue el 44 presidente de los Estados Unidos.","label":"diff","tag":"cross-domain"}
+{"a":"El search fusiona resultados con RRF k=60.","b":"La Torre Eiffel mide 330 metros de alto.","label":"diff","tag":"cross-domain"}
+{"a":"Los embeddings tienen 384 dimensiones.","b":"La fotosíntesis convierte la luz en energía química.","label":"diff","tag":"cross-domain"}
+{"a":"El hub escucha por defecto en 127.0.0.1.","b":"Mozart compuso 27 conciertos para piano.","label":"diff","tag":"cross-domain"}
+{"a":"Los estados de un record incluyen learning y verified.","b":"El Sahara es el desierto cálido más grande del mundo.","label":"diff","tag":"cross-domain"}
+{"a":"El data dir del hub se lockea para evitar acceso concurrente.","b":"Los Juegos Olímpicos se realizan cada cuatro años.","label":"diff","tag":"cross-domain"}
+{"a":"El curador destila raw_entries en records.","b":"El Océano Pacífico es el océano más grande de la Tierra.","label":"diff","tag":"cross-domain"}
+{"a":"El modelo del curador vive en config.curator.","b":"El banano es una baya desde el punto de vista botánico.","label":"diff","tag":"cross-domain"}

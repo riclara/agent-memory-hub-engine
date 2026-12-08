@@ -79,9 +79,14 @@ Crea un record curado directamente (estado inicial `learning`).
 - **Similitud pura, sin exigir keywords** (recalibrado dic 2026, dogfood):
   antes se exigía además solape exacto de keywords y umbral 0.92; con el
   modelo real (MiniLM multilingual) las paráfrasis equivalentes miden
-  ~0.6 y el dedupe nunca disparaba. Medición: mismo hecho ≥ 0.62,
-  hecho distinto ≤ 0.30 → default 0.5. Misma decisión que P0-4 en el
-  curador.
+  ~0.6 y el dedupe nunca disparaba. Medición (12 pares por clase,
+  reproducible con `npm run calibrate -- --samples docs/calibration-samples.jsonl`):
+  paráfrasis del mismo hecho **0.44–0.88** (mediana 0.69); hechos
+  distintos cross-domain **−0.14–0.11**; hechos distintos **del mismo
+  dominio** (hard negatives, p. ej. mismo texto con otro puerto/cron)
+  **0.42–0.95**. Por eso 0.5 es un **aviso advisory** (recall 8/12 en
+  esta muestra), no un clasificador: el record se crea siempre. Misma
+  decisión que P0-4 en el curador.
 - Umbrales configurables en `config.dedupe` (`remember_threshold` para
   la escritura, `candidate_threshold` para las candidatas del curador;
   defaults 0.5 / 0.45).
@@ -224,7 +229,7 @@ Búsqueda híbrida (pgvector + FTS, RRF k=60, D5).
       "capa": "records",
       "tipo": "decision",
       "estado": "disputed",
-      "score": 0.87,
+      "score": 0.0328,
       "texto": "...",                 // completo; el agente decide
       "keywords": ["..."],
       "provenance": ["uuid-raw", ...],
@@ -238,11 +243,13 @@ Búsqueda híbrida (pgvector + FTS, RRF k=60, D5).
 
 - `debunked` excluido salvo que se pida explícitamente en `estados`.
 - **Piso de relevancia** (dogfood dic 2026): la rama vectorial exige
-  similitud ≥ `SEARCH_MIN_SIMILARITY` (0.3, calibrado con MiniLM:
-  relevantes ≥ 0.44, fuera de dominio ≤ 0.14). Una consulta sin nada
-  relevante devuelve `hits: []` en vez de basura con score normal. El
-  piso NO aplica a la rama FTS: un match exacto de keywords (ej.
-  "405") entra igual.
+  similitud ≥ `SEARCH_MIN_SIMILARITY` (0.3). Medición real:
+  fuera de dominio 0.05–0.26 y relevantes 0.24–0.65, así que el margen es
+  ~0.04: el piso filtra la mayoría del ruido, pero puede ocultar
+  respuestas correctas (p. ej. una consulta relevante con coseno 0.24) y
+  alguna consulta fuera de dominio puede colarse (medido: 0.331). El piso
+  NO aplica a la rama FTS: un match exacto de keywords (ej. "405") entra
+  igual.
 - **FTS con tsquery OR construido en la app** (`buildFtsTsquery`):
   antes `plainto_tsquery` unía TODAS las palabras con `&`, así que una
   pregunta como "qué modelos puedo usar con litellm" no matcheaba nada

@@ -56,6 +56,28 @@ en operadores.
 - **R7/N1**: `probe_allowed_hosts` rechaza en config los rangos SIEMPRE
   bloqueados (también en formas IPv6 expandidas e IPv4-mapeadas).
 
+### Docs/calibración
+
+- **P2-6 corregido**: los números de calibración de dedupe y search en
+  `docs/mcp-contract.md`, `docs/schema.md` y el comentario de
+  `DEFAULT_CONFIG.dedupe` (`src/config.ts`) dejaron de decir
+  "paráfrasis ≥ 0.62; distintos ≤ 0.30" (no reproducible) y ahora
+  documentan los rangos medidos sobre `docs/calibration-samples.jsonl`
+  (paráfrasis 0.44–0.88; cross-domain −0.14–0.11; hard negatives
+  0.42–0.95; recall 8/12 con umbral 0.5). El ejemplo de `score` de search
+  pasa de 0.87 (imposible con RRF k=60) a 0.0328 (máximo teórico 2/61).
+  La vía reproducible es `npm run calibrate -- --samples
+  docs/calibration-samples.jsonl` (vectoriza con el modelo real sin abrir
+  la DB; no cambia ningún umbral). Nota de autoridad: los números de
+  `docs/qa/plan-fixes-qa.md §3.1` (0.43–0.89 / recall 11/12) son la
+  medición original del informe QA y quedan como registro de auditoría;
+  la muestra commiteada `docs/calibration-samples.jsonl` es la fuente
+  autoritativa de los números de los docs.
+- **Aviso de recalibración**: el error de `validateConfig` cuando el
+  `index_meta` no matchea la config ahora también recuerda recalibrar el
+  piso de search (`SEARCH_MIN_SIMILARITY`, hardcodeado) y `dedupe`
+  (`npm run calibrate`).
+
 ### Deuda aceptada (documentada)
 
 - **R2 (P3)**: ventana TOCTOU de DNS entre `assertProbeUrl` y el `fetch` del

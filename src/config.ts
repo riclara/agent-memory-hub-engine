@@ -52,11 +52,16 @@ export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
   server: { host: "127.0.0.1", port: 8787, token: null },
   // Contrato MCP (dedupe lite) + curador (candidatas).
   // Calibrado con paraphrase-multilingual-MiniLM-L12-v2 (medición real,
-  // dic 2026): paráfrasis del mismo hecho ≥ 0.62, hechos distintos
-  // ≤ 0.30, idénticos = 1.0. 0.92/0.85 (defaults originales) quedaban
-  // por encima de la similitud de cualquier paráfrasis real y el dedupe
-  // nunca disparaba. candidate_threshold más bajo a propósito: las
-  // candidatas del curador las dictamina el DecisionProvider (P0-4).
+  // dic 2026; reproducible con `npm run calibrate -- --samples
+  // docs/calibration-samples.jsonl`): paráfrasis del mismo hecho
+  // 0.44–0.88; distintos cross-domain −0.14–0.11; distintos del mismo
+  // dominio 0.42–0.95 (p. ej. mismo texto con otro puerto/cron). Por
+  // eso 0.5 es un aviso advisory (recall 8/12 en la muestra), no un
+  // clasificador: el record se crea siempre. 0.92/0.85 (defaults
+  // originales) quedaban por encima de la similitud de cualquier
+  // paráfrasis real y el dedupe nunca disparaba. candidate_threshold
+  // más bajo a propósito: las candidatas del curador las dictamina el
+  // DecisionProvider (P0-4).
   dedupe: { ...DEFAULT_DEDUPE },
 };
 
@@ -535,7 +540,9 @@ export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
       errors.push(
         `El índice fue construido con (${m.model_id}, ${m.dim}d) pero la ` +
           `config declara (${String(embedding.model_id)}, ` +
-          `${String(embedding.dim)}). Reindexación explícita requerida (D4).`,
+          `${String(embedding.dim)}). Reindexación explícita requerida (D4) ` +
+          "y recalibrar el piso de search (SEARCH_MIN_SIMILARITY, " +
+          "hardcodeado) y dedupe (ver npm run calibrate).",
       );
     }
   } else {
