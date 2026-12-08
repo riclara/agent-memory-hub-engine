@@ -1,8 +1,15 @@
 # Changelog
 
-## v0.1.2 (en curso)
+## v0.1.2 (dic 2026)
 
 ### Nuevo
+
+- **Rebuild narrativo del data dir real** (solo datos, sin código):
+  se regeneraron `topic_tracks`, `track_evidence` y `profile` con el
+  curador post-5c, extinguiendo del perfil vigente la entidad
+  debunked "Toby" y las 10 filas de evidencia apuntando a records
+  `disputed|debunked`. `profile_history` conserva las versiones
+  anteriores (auditoría); el profile vigente quedó en `version = 1`.
 
 - **P2-11: gate narrativo en el curador** (sin migración): la capa
   narrativa (etapas 7–8, `topic_tracks` + `profile`) recibe solo

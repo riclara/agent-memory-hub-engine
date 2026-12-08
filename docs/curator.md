@@ -162,7 +162,10 @@ de insertarse (misma ronda o la siguiente).
   conservar contenido derivado de `disputed` (se pasa como
   `profile_actual` al refresh y el LLM lo conserva, ahora marcado
   ⚠️); no se re-ingiere como evidencia (ni en records ni en
-  `track_evidence`). Se extingue regenerando/reseteando el profile.
+  `track_evidence`). Se extingue con un reset/rebuild del profile
+  (regenerar solo no basta: el `profile_actual` viejo se pasa al
+  refresh y el LLM conserva el contenido; evidencia: el rebuild de
+  dic 2026 en el data dir real).
 - **Tracks**: consolida records relacionados en ≤20 topic tracks
   (titulo, resumen, narrativa MD). Evidencia vía `track_evidence`.
   Actualiza existentes o crea; no borra tracks (archivo = fase 2).
