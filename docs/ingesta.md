@@ -158,6 +158,8 @@ dashboard, el CLI y la automatización usan los mismos valores:
 }
 ```
 
+Se edita desde **`/ui/config` → Ingesta y retención**, o por CLI:
+
 ```sh
 amh config set ingest '{"retention_days": 365, "archive_dir": "/mnt/nas/amh"}'
 amh doctor            # línea de estado de ingesta y de retención

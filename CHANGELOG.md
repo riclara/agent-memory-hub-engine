@@ -39,6 +39,10 @@
   y reanudable por offset (`ingest_state`, migración 008); una transacción
   por turno con el embedding afuera. Admite `--dry-run`, `--limit` y ventana
   temporal; pedir una ventana más amplia reprocesa sin duplicar.
+- **`config.ingest` editable desde `/ui/config`**: nueva sección «Ingesta y
+  retención» (activar captura, ventana, retención, tope por turno, directorio
+  del archivo y directorios extra). Valida antes de persistir (400 sin
+  escribir) y muestra el estado guardado.
 - **Automatización + política**: `config.ingest` (enabled, window_days,
   retention_days, archive_dir, dirs, cap_chars) persiste la política y la
   usan el dashboard, el CLI y la automatización. El hub ingiere al arrancar y

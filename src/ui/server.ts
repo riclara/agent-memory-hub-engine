@@ -951,6 +951,38 @@ export function createUiApp(
       );
     });
 
+    app.post("/ui/config/ingest", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      try {
+        await settings.updateIngest({
+          enabled: b.enabled,
+          windowDays: b.window_days,
+          retentionDays: b.retention_days,
+          capChars: b.cap_chars,
+          archiveDir: b.archive_dir,
+          dirs: b.dirs,
+        });
+        return c.redirect("/ui/config?saved=ingest", 303);
+      } catch (err) {
+        return renderWithError(c, err, {
+          ingest: {
+            enabled: b.enabled === "1",
+            window_days: b.window_days ?? "",
+            retention_days: b.retention_days ?? "",
+            cap_chars: b.cap_chars ?? "",
+            archive_dir: b.archive_dir ?? "",
+            dirs: b.dirs ?? "",
+          },
+        });
+      }
+    });
+
     app.post("/ui/config/schedule", auth, async (c) => {
       const b = await readForm(c);
       if (!validCsrf(b.csrf)) {

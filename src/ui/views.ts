@@ -574,6 +574,14 @@ export interface SettingsFormValues {
     low: string;
   };
   schedule?: { cron: string; enabled: boolean };
+  ingest?: {
+    enabled: boolean;
+    window_days: string;
+    retention_days: string;
+    cap_chars: string;
+    archive_dir: string;
+    dirs: string;
+  };
 }
 
 export interface SettingsFlash {
@@ -681,6 +689,14 @@ export function settingsView(
   const schedule = v.schedule ?? {
     cron: s.schedule.cron,
     enabled: s.schedule.enabled,
+  };
+  const ingest = v.ingest ?? {
+    enabled: s.ingest.enabled,
+    window_days: String(s.ingest.window_days),
+    retention_days: String(s.ingest.retention_days),
+    cap_chars: String(s.ingest.cap_chars),
+    archive_dir: s.ingest.archive_dir,
+    dirs: s.ingest.dirs.join("\n"),
   };
 
   const csrfField = opts.csrf
@@ -828,6 +844,58 @@ export function settingsView(
         ${lastJobBlock(s.lastJob)}
         <p class="muted small">Para forzar una corrida ahora:
           <code>amh curate</code> o la tool MCP <code>run_curator</code>.</p>
+      </div>
+    </section>
+
+    <section class="block">
+      <h2>Ingesta y retención</h2>
+      <p class="muted small">El hub lee los <code>.jsonl</code> que los agentes ya
+        escriben en disco (sin hooks). Corre al arrancar y antes de cada corrida
+        programada del curador.</p>
+      <form class="stack" method="POST" action="/ui/config/ingest">
+        ${csrfField}
+        <label class="check"><input type="checkbox" name="enabled" value="1"${ingest.enabled ? " checked" : ""}>
+          capturar transcripts automáticamente</label>
+        ${field("Ventana (días)", "window_days", ingest.window_days, {
+          type: "number",
+          min: 1,
+          max: 3650,
+          required: true,
+          hint: "Solo se ingieren turnos de los últimos N días. Es el único filtro por defecto (no se filtra por rutas: un proyecto renombrado tiene un cwd que ya no existe y esa es la memoria que más sirve).",
+        })}
+        ${field("Retención (días, 0 = nunca archivar)", "retention_days", ingest.retention_days, {
+          type: "number",
+          min: 0,
+          max: 3650,
+          required: true,
+          hint: "A los N días el texto sale de la base y se mueve a un archivo restaurable. Nada se borra: <code>amh raw restore &lt;id&gt;</code> o el botón de <code>/ui/raw/:id</code> lo repone.",
+        })}
+        ${field("Tope por turno (caracteres)", "cap_chars", ingest.cap_chars, {
+          type: "number",
+          min: 200,
+          max: 200000,
+          required: true,
+        })}
+        ${field("Directorio del archivo", "archive_dir", ingest.archive_dir, {
+          placeholder: "(default: <data-dir>/archive)",
+          hint: "Para mandar el archivo a otro disco o un NAS. Vacío = dentro del data dir.",
+        })}
+        <label>Directorios extra (un harness que no detectamos, una ruta por línea)
+          <textarea name="dirs" rows="3" placeholder="/ruta/a/sesiones">${esc(ingest.dirs)}</textarea>
+        </label>
+        <p class="muted small">Los harness conocidos (pi, Claude Code, Codex) se
+          detectan solos; acá solo van los que no.</p>
+        <button type="submit">Guardar ingesta</button>
+      </form>
+      <div class="card">
+        <h3>Estado guardado</h3>
+        <p class="muted small">
+          ${s.ingest.enabled ? "captura activa" : "captura desactivada"} ·
+          ventana ${s.ingest.window_days} días ·
+          retención ${s.ingest.retention_days === 0 ? "desactivada" : `${s.ingest.retention_days} días`} ·
+          archivo <code>${esc(s.ingest.archive_dir || "(data-dir)/archive")}</code>
+        </p>
+        <p class="muted small">Estado real y medición: <a href="/ui/estado">/ui/estado</a>.</p>
       </div>
     </section>`,
     { title: "Configuración — Agent Memory Hub", active: "/ui/config" },

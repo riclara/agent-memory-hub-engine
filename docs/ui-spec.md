@@ -30,6 +30,7 @@
 | `POST /ui/config/curator` | Guarda LLM del curador (url/model/api_key/timeout) |
 | `POST /ui/config/decision` | Guarda decision provider + umbrales |
 | `POST /ui/config/schedule` | Guarda cron + enabled |
+| `POST /ui/config/ingest` | Guarda la política de ingesta/retención (`config.ingest`) |
 
 Filtros siempre por querystring (links, sin JS):
 `/ui/records?tipo=decision&estado=learning&q=...&limite=50`.
@@ -112,6 +113,10 @@ de revisión vacía.
 ### Raw entry (`/ui/raw/:id`)
 - Texto tal cual (MD si aplica), metadatos (agente, sesión, fuente,
   fecha) y lista de records que lo citan como evidencia.
+- Si el texto está **archivado** (retención, ver `ingesta.md` §8): aviso con
+  la fecha + botón «Recuperar texto» (`POST /ui/raw/:id/restore`, CSRF).
+  La restauración verifica `sha256` y re-vectoriza; la fila y la provenance
+  nunca se borraron.
 
 ### Tracks (`/ui/tracks`, `/ui/tracks/:id`)
 - Lista: título, resumen, fecha, conteo de evidencia.

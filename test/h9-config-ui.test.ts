@@ -1275,3 +1275,84 @@ describe("H9-fix: key/URL + guard SSRF (P1-2)", () => {
     expect(await res.text()).toContain("destino");
   });
 });
+
+// --- H10: política de ingesta/retención desde /ui/config -----------------
+
+describe("H9: /ui/config — ingesta y retención", () => {
+  it("renderiza el formulario con los valores actuales", async () => {
+    const html = await (await req("/ui/config")).text();
+    expect(html).toContain("Ingesta y retención");
+    expect(html).toContain('action="/ui/config/ingest"');
+    expect(html).toContain('name="window_days"');
+    expect(html).toContain('name="retention_days"');
+    expect(html).toContain('name="archive_dir"');
+    expect(html).toContain('name="dirs"');
+    // Defaults sembrados por ensureDefaults.
+    expect(html).toContain("captura activa");
+    expect(html).toContain("ventana 90 días");
+  });
+
+  it("guarda una política válida y persiste", async () => {
+    const res = await post("/ui/config/ingest", {
+      enabled: "1",
+      window_days: "30",
+      retention_days: "365",
+      cap_chars: "4000",
+      archive_dir: "/mnt/nas/amh",
+      dirs: "/ruta/uno\n/ruta/dos",
+    });
+    expect(res.status).toBe(303);
+    const cfg = (await getConfig(store.pg, "ingest")) as Record<string, unknown>;
+    expect(cfg).toMatchObject({
+      enabled: true,
+      window_days: 30,
+      retention_days: 365,
+      cap_chars: 4000,
+      archive_dir: "/mnt/nas/amh",
+      dirs: ["/ruta/uno", "/ruta/dos"],
+    });
+    const v = await validateConfig(store.pg);
+    expect(v.ok, v.errors.join("; ")).toBe(true);
+  });
+
+  it("desactivar la captura persiste enabled=false", async () => {
+    // Sin el checkbox en el POST → false.
+    const res = await post("/ui/config/ingest", {
+      window_days: "90",
+      retention_days: "180",
+      cap_chars: "6000",
+    });
+    expect(res.status).toBe(303);
+    const cfg = (await getConfig(store.pg, "ingest")) as Record<string, unknown>;
+    expect(cfg.enabled).toBe(false);
+    // retention_days=0 es válido (nunca archivar).
+    await post("/ui/config/ingest", {
+      window_days: "90",
+      retention_days: "0",
+      cap_chars: "6000",
+    });
+    const cfg2 = (await getConfig(store.pg, "ingest")) as Record<string, unknown>;
+    expect(cfg2.retention_days).toBe(0);
+  });
+
+  it("valores inválidos → 400 y NO persiste", async () => {
+    const antes = await getConfig(store.pg, "ingest");
+    const res = await post("/ui/config/ingest", {
+      window_days: "-5",
+      retention_days: "180",
+      cap_chars: "6000",
+    });
+    expect(res.status).toBe(400);
+    const html = await res.text();
+    expect(html).toContain("window_days");
+    expect(await getConfig(store.pg, "ingest")).toEqual(antes);
+  });
+
+  it("exige CSRF", async () => {
+    const res = await req("/ui/config/ingest", {
+      method: "POST",
+      body: new URLSearchParams({ csrf: "malo", window_days: "90" }),
+    });
+    expect(res.status).toBe(403);
+  });
+});

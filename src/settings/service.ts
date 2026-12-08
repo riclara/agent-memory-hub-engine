@@ -19,6 +19,7 @@ import {
   systemOneUrl,
 } from "../curator/providers.js";
 import { ToolError } from "../memory/errors.js";
+import { DEFAULT_INGEST, validateIngestValue } from "../config.js";
 import {
   listModels,
   probeCurator as runCuratorProbe,
@@ -52,6 +53,26 @@ export interface ScheduleSettings {
   enabled: boolean;
 }
 
+/** Política de captura de transcripts + retención (`config.ingest`). */
+export interface IngestSettings {
+  enabled: boolean;
+  window_days: number;
+  retention_days: number;
+  archive_dir: string;
+  dirs: string[];
+  cap_chars: number;
+}
+
+export interface IngestUpdateInput {
+  enabled?: unknown;
+  windowDays?: unknown;
+  retentionDays?: unknown;
+  archiveDir?: unknown;
+  capChars?: unknown;
+  /** Directorios extra: textarea (una ruta por línea o separadas por coma). */
+  dirs?: unknown;
+}
+
 export interface LastCuratorJob {
   id: string;
   status: string;
@@ -65,6 +86,7 @@ export interface SettingsSnapshot {
   curator: CuratorSettings;
   decision: DecisionSettings;
   schedule: ScheduleSettings;
+  ingest: IngestSettings;
   dedupe: { remember_threshold: number; candidate_threshold: number };
   /** Última corrida del curador (para saber si el schedule está vivo). */
   lastJob: LastCuratorJob | null;
@@ -251,6 +273,9 @@ export class SettingsService {
     const dedupe = (await getConfig(this.pg, "dedupe")) as
       | { remember_threshold?: number; candidate_threshold?: number }
       | null;
+    const ingest = (await getConfig(this.pg, "ingest")) as
+      | Partial<IngestSettings>
+      | null;
 
     const job = await this.pg.query<LastCuratorJob>(
       `SELECT id::text AS id, status, scheduled_at, finished_at, error
@@ -284,6 +309,15 @@ export class SettingsService {
       schedule: {
         cron: schedule?.cron ?? "0 3 * * *",
         enabled: schedule?.enabled ?? false,
+      },
+      ingest: {
+        enabled: ingest?.enabled ?? DEFAULT_INGEST.enabled,
+        window_days: ingest?.window_days ?? DEFAULT_INGEST.window_days,
+        retention_days:
+          ingest?.retention_days ?? DEFAULT_INGEST.retention_days,
+        archive_dir: ingest?.archive_dir ?? "",
+        dirs: Array.isArray(ingest?.dirs) ? ingest.dirs : [],
+        cap_chars: ingest?.cap_chars ?? DEFAULT_INGEST.cap_chars,
       },
       dedupe: {
         remember_threshold: dedupe?.remember_threshold ?? 0.5,
@@ -526,5 +560,40 @@ export class SettingsService {
     const errors = validateScheduleValue(next);
     if (errors.length > 0) throw validationError(errors);
     await setConfig(this.pg, "schedule", next);
+  }
+
+  /**
+   * Guarda la política de ingesta/retención (`config.ingest`). Valida antes
+   * de persistir: un valor inválido no debe dejar la captura rota.
+   */
+  async updateIngest(input: IngestUpdateInput): Promise<void> {
+    const current =
+      ((await getConfig(this.pg, "ingest")) as Record<string, unknown> | null) ??
+      {};
+    const numOr = (v: unknown, fallback: unknown): unknown =>
+      v === undefined || v === "" ? fallback : Number(v);
+    const dirsRaw = input.dirs;
+    let dirs: unknown = current.dirs;
+    if (typeof dirsRaw === "string") {
+      dirs = dirsRaw
+        .split(/[\n,]/)
+        .map((d) => d.trim())
+        .filter((d) => d.length > 0);
+    }
+    const next = {
+      ...current,
+      // Semántica de formulario (igual que el schedule): el checkbox
+      // ausente = desmarcado = false.
+      enabled: truthy(input.enabled),
+      window_days: numOr(input.windowDays, current.window_days),
+      retention_days: numOr(input.retentionDays, current.retention_days),
+      cap_chars: numOr(input.capChars, current.cap_chars),
+      archive_dir:
+        input.archiveDir === undefined ? current.archive_dir : text(input.archiveDir),
+      dirs,
+    };
+    const errors = validateIngestValue(next);
+    if (errors.length > 0) throw validationError(errors);
+    await setConfig(this.pg, "ingest", next);
   }
 }
