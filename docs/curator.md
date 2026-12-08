@@ -88,6 +88,12 @@ Por cada par candidato, una pregunta tipada. Salidas esperadas:
 | ¿corroboration? | `{corroborates: bool, confidence}` | alto → suma corroboración (etapa 6) |
 | ¿tipo? | `{type: record_type, confidence}` | para records destilados sin tipo claro |
 
+**Auditoría (P2-8):** cada dictamen del DecisionProvider —incluido el
+`skip` de confianza alta— queda en `curator_decisions` (migración 005):
+la pregunta, la respuesta completa, la confianza y el contexto
+(job/raw_ids/record_ids), insertado dentro de la misma transacción que
+aplica la acción.
+
 **Umbrales de confianza** (`config.decision.thresholds`):
 - `confidence ≥ high` → acción autónoma (se aplica y se audita,
   actor=`curator:decision`). Incluye promoción de estado hasta

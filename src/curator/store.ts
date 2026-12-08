@@ -5,6 +5,7 @@
 // escribe dentro de la misma transacción que el repositorio de
 // memoria cuando el pipeline la abre.
 import type { SqlExecutor } from "../memory/repository.js";
+import type { CuratorDecisionRow } from "./types.js";
 import { vecToSql, type RawEntryRow, type RecordType } from "../memory/types.js";
 import { isUuid } from "../memory/uuid.js";
 
@@ -45,6 +46,35 @@ export class CuratorStore {
        ON CONFLICT (key) DO UPDATE
          SET value = EXCLUDED.value, updated_at = now()`,
       [key, JSON.stringify(value)],
+    );
+  }
+
+  // --- auditoría de dictámenes (P2-8, migración 005) ---
+
+  /**
+   * Registra un dictamen del DecisionProvider (incluido skip). Corre
+   * dentro de la tx que aplica la acción: si el insert falla, la tx
+   * revienta (no queremos decisiones sin auditoría).
+   */
+  async insertDecision(row: CuratorDecisionRow): Promise<void> {
+    await this.exec.query(
+      `INSERT INTO curator_decisions
+         (id, job_id, kind, a, b, answer, confidence, provider, thresholds,
+          record_ids, raw_ids)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::jsonb, $10::uuid[], $11::uuid[])`,
+      [
+        row.id,
+        row.jobId,
+        row.kind,
+        row.a,
+        row.b,
+        JSON.stringify(row.answer),
+        row.confidence,
+        row.provider,
+        JSON.stringify(row.thresholds ?? {}),
+        row.recordIds,
+        row.rawIds,
+      ],
     );
   }
 

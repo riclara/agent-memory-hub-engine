@@ -4,6 +4,8 @@ export {
   type DecisionQuestion,
   type Decision,
   type DuplicateAction,
+  type CuratorDecisionKind,
+  type CuratorDecisionRow,
   type DistilledRecord,
   type TrackProposal,
   type DecisionThresholds,

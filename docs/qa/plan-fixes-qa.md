@@ -20,7 +20,7 @@
 | P2-5 | Draft perdido en página de error 400 | P2 | Re-tipear key, draft huérfano | 2 |
 | P2-6 | Docs con números de calibración falsos y score 0.87 | P2 | Decisiones basadas en datos falsos | 3 |
 | P2-7 | Comentario contradictorio en test | P2 | Confusión | 3 |
-| P2-8 | `skip` del curador sin auditoría | P2 | Imposible explicar descartes | 4 |
+| P2-8 | `skip` del curador sin auditoría — **cerrado** (migración 005 `curator_decisions` + instrumentación en `79a1208`) | P2 | Imposible explicar descartes | 4 |
 | P2-9 | Stopword-only → vector-only basura | P2 | Resultados sin sentido | 2 |
 | P2-10 | FTS no pliega acentos | P2 | Falsos negativos ("pagina"/"página") | 4 |
 | P2-11 | Perfil/tracks ingieren `learning` no verificado | P2 | Datos QA en el perfil real | 0/4 |

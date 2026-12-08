@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.1.2 (en curso)
+
+### Nuevo
+
+- **P2-8: auditoría de dictámenes del curador** (migración
+  `005_curator_decisions.sql`): cada llamada al DecisionProvider deja
+  una fila en `curator_decisions` con la pregunta, la respuesta
+  completa, la confianza, el provider que dictaminó y los umbrales
+  vigentes al decidir. Incluye el `skip` de confianza alta, que antes
+  descartaba un record sin dejar rastro. Cero cambio de comportamiento: mismas decisiones,
+  mismos resúmenes; el insert corre dentro de la misma transacción que
+  aplica la acción. El data dir real se migra en el próximo `amh start`
+  (o `amh doctor`).
+
 ## v0.1.1 (dic 2026)
 
 ### Docs/calibración (P2-6)

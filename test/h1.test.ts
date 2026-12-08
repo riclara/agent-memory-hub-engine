@@ -50,6 +50,7 @@ describe("H1: store + migraciones", () => {
       "profile_history",
       "index_meta", // 3h: identidad del índice (A1)
       "curator_state", // 004: watermark del curador (H6)
+      "curator_decisions", // 005: auditoría de dictámenes (P2-8)
     ]) {
       expect(names, `tabla ${expected}`).toContain(expected);
     }
@@ -87,6 +88,8 @@ describe("H1: store + migraciones", () => {
       "fb_target_idx", // 003: feedback.target_record_id
       "rel_pair_kind_uniq", // 003: unicidad (from,to,kind)
       "rec_source_raw_idx", // 004: provenance inversa (raw → records)
+      "curator_decisions_job_idx", // 005: auditoría por job (P2-8)
+      "curator_decisions_kind_idx", // 005: auditoría por kind (P2-8)
     ]) {
       expect(idx, `índice ${expected}`).toContain(expected);
     }
