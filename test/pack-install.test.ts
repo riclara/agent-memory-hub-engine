@@ -20,7 +20,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, mkdir, readdir, symlink, cp } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { openStore } from "../src/db/store.js";
 import { setConfig } from "../src/config.js";
@@ -31,8 +31,28 @@ const repoRoot = path.resolve(
   "..",
 );
 
-/** Data dir persistente para `init`/`start`: el modelo se cachea entre corridas. */
-const PERSISTENT_DATA_DIR = path.join(os.tmpdir(), "amh-pack-install-data");
+/**
+ * T1: data dir POR CORRIDA (PGlite + schema_migrations no se reutilizan:
+ * un cambio en una migración ya aplicada tiraba MigrationChecksumError
+ * hasta borrar el dir a mano). El cache del modelo (~125 MB) sí se
+ * comparte entre corridas vía symlink a <tmpdir>/amh-pack-install-models,
+ * para no re-descargar.
+ */
+async function makeDataDir(tmp: string): Promise<string> {
+  const dataDir = path.join(tmp, "hub-data");
+  const modelCache = path.join(os.tmpdir(), "amh-pack-install-models");
+  await mkdir(dataDir, { recursive: true });
+  await mkdir(modelCache, { recursive: true });
+  // Seed one-shot del cache legacy (dir persistente pre-T1) si el
+  // compartido está vacío: evita la descarga la primera corrida.
+  const cached = await readdir(modelCache).catch(() => [] as string[]);
+  if (cached.length === 0) {
+    const legacy = path.join(os.tmpdir(), "amh-pack-install-data", "models");
+    await cp(legacy, modelCache, { recursive: true }).catch(() => {});
+  }
+  await symlink(modelCache, path.join(dataDir, "models"));
+  return dataDir;
+}
 
 /** Puerto TCP libre (el SO elige): evita colisiones con 8787 en CI/dev. */
 async function freePort(): Promise<number> {
@@ -119,10 +139,11 @@ describe("P2 re-review: el tarball instalado corre en ambiente limpio", () => {
       expect(docOut).not.toMatch(/Cannot read properties of null|TypeError/);
       expect(docOut).toMatch(/migracion|migración|tablas|Data dir/i);
 
-      // 5. init sobre data dir persistente (cache del modelo entre corridas;
-      // la primera baja el modelo — tolerante a fallos de red, pero aquí hay
-      // red y el timeout da margen).
-      const init = await run(amh, ["init", "--data-dir", PERSISTENT_DATA_DIR], {
+      // 5. init sobre el data dir de la corrida (T1); el cache del modelo
+      // se comparte vía symlink (la primera baja el modelo — tolerante a
+      // fallos de red, pero aquí hay red y el timeout da margen).
+      const dataDir = await makeDataDir(tmp);
+      const init = await run(amh, ["init", "--data-dir", dataDir], {
         cwd: proj,
         timeout: 600_000,
       });
@@ -134,7 +155,7 @@ describe("P2 re-review: el tarball instalado corre en ambiente limpio", () => {
       // test pasaría sin haber probado HTTP).
       const port = await freePort();
       {
-        const store = await openStore(PERSISTENT_DATA_DIR, { migrate: false });
+        const store = await openStore(dataDir, { migrate: false });
         try {
           await setConfig(store.pg, "server", {
             host: "127.0.0.1",
@@ -148,7 +169,7 @@ describe("P2 re-review: el tarball instalado corre en ambiente limpio", () => {
 
       // 7. start: el bin instalado arranca el hub y sirve HTTP de verdad.
       // Ahora "Hub HTTP en" es OBLIGATORIO: sin HTTP no se valida nada.
-      child = spawn(amh, ["start", "--data-dir", PERSISTENT_DATA_DIR], {
+      child = spawn(amh, ["start", "--data-dir", dataDir], {
         cwd: proj,
         stdio: ["ignore", "pipe", "pipe"],
       });
