@@ -629,7 +629,11 @@ configCmd
       if (sectionErrors.length > 0) {
         console.error(`✗ Config inválida, no se guardó:`);
         for (const e of sectionErrors) console.error(`  - ${e}`);
-        process.exit(1);
+        // D2-1: `return` (no process.exit) para que corra el finally y
+        // PGlite cierre limpio — un exit adentro del try dejaba hub.lock
+        // sucio con un pid muerto.
+        process.exitCode = 1;
+        return;
       }
 
       await setConfig(store.pg, configKey, merged);
@@ -640,7 +644,8 @@ configCmd
         await setConfig(store.pg, configKey, current);
         console.error(`✗ Config inválida en conjunto, se revirtió:`);
         for (const e of full.errors) console.error(`  - ${e}`);
-        process.exit(1);
+        process.exitCode = 1; // D2-1: idem, el finally cierra el store
+        return;
       }
       console.log(`✓ config.${configKey} actualizada.`);
       console.log(
