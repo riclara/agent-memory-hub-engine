@@ -13,9 +13,13 @@
   encuentra "página" y viceversa. Con las reglas default `ñ→n`:
   "año" y "ano" colisionan (documentado). El `buildFtsTsquery` no
   cambia (sin divergencia JS/Postgres); piso de similitud y RRF
-  intactos. Las columnas `tsv` y sus índices siguen para rollback;
-  el `DROP` va en la migración 007 (release siguiente). La extensión
-  se registra en `PGlite.create` (`openStore`).
+  intactos. Las columnas `tsv` y sus índices siguen para **lectura**
+  con binarios pre‑5b; el `DROP` va en la migración 007 (release
+  siguiente). Un binario pre‑5b **no puede escribir** en una DB con
+  006 (la columna generada `tsv_fold` requiere `unaccent`): el
+  rollback completo es restaurar el backup previo a 006 o parchear el
+  binario viejo para que registre `unaccent`. La extensión se registra
+  en `PGlite.create` (`openStore`).
 
 - **P2-8: auditoría de dictámenes del curador** (migración
   `005_curator_decisions.sql`): cada llamada al DecisionProvider deja

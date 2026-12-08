@@ -322,7 +322,7 @@ fix(search): stopword-only devuelve vacío y desempate determinista (P2-9, P2-7)
 - Test: `search("pagina")` encuentra un record con "página".
 - **Cuidado**: rebuild de índice en un data dir grande; documentar ventana.
 
-**Estado**: cerrado en `feat/fts-unaccent` (migración `006_unaccent_fts.sql`, commits `6e5cbec`/`377ab2b`/`8a35bd7`). Notas de implementación: la extensión `unaccent` se registra en `PGlite.create` (`store.ts`); `ADD COLUMN ... GENERATED ... STORED` reescribe la tabla (ventana + backup en data dirs grandes); `ñ→n` con el diccionario default (colisión año/ano documentada); `tsv`/`rec_tsv_idx`/`raw_tsv_idx` quedan para rollback hasta 007.
+**Estado**: cerrado en `feat/fts-unaccent` (migración `006_unaccent_fts.sql`, commits `6e5cbec`/`377ab2b`/`8a35bd7`). Notas de implementación: la extensión `unaccent` se registra en `PGlite.create` (`store.ts`); `ADD COLUMN ... GENERATED ... STORED` reescribe la tabla (ventana + backup en data dirs grandes); `ñ→n` con el diccionario default (colisión año/ano documentada); `tsv`/`rec_tsv_idx`/`raw_tsv_idx` quedan hasta 007 para **lectura** con binarios pre‑5b y como red de seguridad — un binario pre‑5b **no puede escribir** en una DB con 006 (`tsv_fold` generada requiere `unaccent`, no registrada por el binario viejo; review 5b B1): el rollback completo es restaurar el backup previo a 006 o parchear el binario. Herramientas externas deben abrir el dir con `{ extensions: { vector, unaccent } }` (B2); tras un upgrade del diccionario `unaccent` recomputar las generadas (`UPDATE ... SET text = text`, B3).
 
 ### 5c. Gate narrativo (P2‑11)
 

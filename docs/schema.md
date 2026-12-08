@@ -192,7 +192,8 @@ CREATE TABLE records (
                to_tsvector('simple'::regconfig, text || ' ' || amh_join_keywords(keywords))
              ) STORED,
   -- 006 (P2-10): FTS sin acentos (texto + keywords plegados);
-  -- `tsv` queda hasta la migración 007 (rollback).
+  -- `tsv` queda para lectura con binarios pre-5b hasta la migración 007
+  -- (un binario pre-5b NO puede escribir: ver Nota 006 más abajo).
   tsv_fold   tsvector GENERATED ALWAYS AS (
                to_tsvector('simple'::regconfig,
                            amh_unaccent(text || ' ' || amh_join_keywords(keywords)))
@@ -221,8 +222,27 @@ Notas:
   `unaccent` se registra en `PGlite.create` (`src/db/store.ts`).
   `ADD COLUMN ... GENERATED ... STORED` reescribe la tabla: en un data
   dir grande, aplicar en ventana (hub detenido) y con backup.
-  `tsv` y sus índices `rec_tsv_idx`/`raw_tsv_idx` siguen existiendo
-  para rollback; el `DROP` va en la migración 007 (release siguiente).
+- **Rollback con 006 (review B1/B2)**: `tsv` y sus índices
+  `rec_tsv_idx`/`raw_tsv_idx` siguen existiendo y permiten **leer** la
+  DB con binarios pre‑5b, y sirven de red de seguridad hasta 007. Pero
+  un binario pre‑5b **no puede escribir** en una DB con 006: cualquier
+  `INSERT`/`UPDATE` evalúa la columna generada `tsv_fold`, que requiere
+  la extensión `unaccent` no registrada por el binario viejo
+  (`could not access file "unaccent"`). El rollback *completo* es
+  restaurar el backup previo a 006 o publicar un parche del binario
+  viejo que registre `unaccent` en `PGlite.create`. El `DROP` de `tsv`
+  va en la migración 007 (release siguiente).
+- **Herramientas externas (B2)**: abrir el data dir 006 con PGlite
+  directo exige registrar las mismas contribs (`{ extensions: { vector,
+  unaccent } }`); un `new PGlite(dir)` “pelado” solo sirve para
+  `SELECT` de columnas almacenadas, no para escribir ni llamar
+  `amh_unaccent`. Usar `openStore` de `src/db/store.ts`.
+- **Upgrade del diccionario (B3)**: `amh_unaccent` es IMMUTABLE pero
+  depende de `unaccent.rules`. Si una actualización de PGlite cambia el
+  diccionario, los `tsv_fold` ya escritos quedan con el plegado viejo y
+  las queries usan el nuevo (mismatch índice/query): recomputar con
+  `UPDATE records SET text = text;` / `UPDATE raw_entries SET text =
+  text;` (reescribe las columnas generadas) tras el upgrade.
 - `disputed` se resuelve vía `record_relations` (below), no con un flag:
   las dos caras siguen siendo records independientes enlazados
   `contradicts`.
