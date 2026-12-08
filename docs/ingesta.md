@@ -32,8 +32,10 @@ detectar → medir → proponer → confirmar (1 vez) → ingerir → automatiza
 5. **Ingerir** — idempotente por `(archivo, inode, offset)` + `origin_event_id`.
 6. **Automatizar** — al arrancar `amh start` y al inicio de cada corrida del
    curador. Cero interacción.
-7. **Retener** — a los 180 días se vacía el texto del raw y se guarda un
-   digest: la provenance (`record_sources`) sobrevive, las claves no.
+7. **Retener** — a los 180 días el texto sale de la base y se mueve a un
+   **archivo restaurable** (`<dataDir>/archive/raw-AAAA-MM.jsonl.gz`). La fila,
+   la provenance y el embedding quedan; `amh raw restore <id>` o el botón de
+   `/ui/raw/:id` lo repone. Ver §8.
 
 ## 2. Qué se ingesta (y qué no)
 
@@ -140,13 +142,59 @@ Efecto de una corrida: los raws entran a la capa 1 con
 archivo. El curador los destila en la próxima corrida sin hacer nada especial
 (consume desde el watermark).
 
-## 7. Lo que falta (en orden)
+## 7. Retención: tiering con archivo restaurable (nada se borra)
 
-1. **Retención** — truncado con digest a los 180 días (la provenance queda).
-2. **Persistir la política** — clave `config.ingest` (ventana, dirs extra,
+`amh raw archive --older-than 180` (o `--dry-run`) mueve el **texto** de los
+raws viejos a un archivo y lo vacía en la base. No borra la fila:
+
+| qué | dónde queda |
+|---|---|
+| `text` | **archivo** `raw-AAAA-MM.jsonl.gz` (append-only, un miembro gzip por tanda) |
+| `id`, `agent_id`, `session_id`, `source`, `origin`, `origin_event_id`, `created_at` | base (y también en el archivo: es un **export completo**) |
+| `embedding` | base → la búsqueda vectorial sigue encontrando el raw |
+| `text_sha256` | base → integridad al restaurar |
+| `archive_ref` | base → de qué archivo recuperarlo |
+| provenance (`record_sources`), relaciones, estados | intactos (la fila nunca se borra) |
+
+**Recuperar** (dos vías, la misma lógica):
+
+```sh
+amh raw restore <id>            # CLI (hub parado)
+```
+o el botón **«Recuperar texto»** en `/ui/raw/:id` (corre dentro del hub).
+
+La restauración verifica `sha256(text)` contra `raw_entries.text_sha256`: si el
+archivo fue manipulado o está corrupto, **falla** en vez de devolver texto
+dudoso. Después re-vectoriza con el provider actual.
+
+Dónde vive el archivo: por defecto `<dataDir>/archive/`, y es **configurable**
+para apuntarlo a otro disco/NAS:
+
+```sh
+amh raw archive --older-than 365 --dir /mnt/nas/amh-archive
+amh raw restore <id> --dir /mnt/nas/amh-archive
+```
+
+Detalles de implementación que importan:
+
+- **fsync antes de truncar**: si escribir el archivo falla, la base **no se
+  toca** (nunca se pierde texto por un error de I/O).
+- **Idempotente**: una segunda corrida no archiva nada; y si el proceso muere
+  entre el archivo y el UPDATE, la próxima corrida rearchiva (línea repetida,
+  inofensiva: la restauración busca por `id` + sha).
+- **Gzip multi-miembro**: appendear no reescribe el histórico (verificado con
+  `gunzip`/`zcat`).
+- **Lo que se pierde mientras está archivado**: el FTS del raw (la columna
+  `tsv` se genera desde `text`) y ver el texto en la UI. Recuperable en un
+  click, y el vector sigue ahí.
+
+## 8. Lo que falta (en orden)
+
+1. **Persistir la política** — clave `config.ingest` (ventana, dirs extra,
    retención) para que `--dir` y `--since` no se repitan en cada corrida.
-3. **Ganchos** — ingesta al arrancar `amh start` y al inicio de `runCurator`.
-4. **`doctor`** — línea de estado de la ingesta (fuentes, último offset,
+2. **Ganchos** — ingesta y retención al arrancar `amh start` y al final de
+   cada `runCurator` (hoy: `amh raw archive` y el botón del dashboard).
+3. **`doctor`** — línea de estado de la ingesta (fuentes, último offset,
    archivos con drift).
 
 ## 7. Costo

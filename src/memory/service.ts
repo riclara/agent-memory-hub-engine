@@ -37,6 +37,7 @@ import {
 } from "./types.js";
 import { DEFAULT_SEARCH } from "../config.js";
 import { isUuid } from "./uuid.js";
+import { findArchivedText } from "./archive.js";
 
 /**
  * Servicio de memoria (P2): reglas de negocio, identidad, validaciones
@@ -529,6 +530,40 @@ export class MemoryService {
         "validation",
         `destino inválido: ${String(input.destino)}. Válidos: profile, track`,
       );
+    });
+  }
+
+  /**
+   * Repone el texto de un raw archivado (retención como tiering). El
+   * archivo se verifica por sha256: si no está o está corrupto, falla en
+   * vez de devolver texto dudoso.
+   */
+  async restoreArchivedRaw(
+    id: string,
+    archiveDirPath: string,
+  ): Promise<{ id: string; text: string }> {
+    return this.guard(async () => {
+      const info = await this.repo.getRawArchiveInfo(id);
+      if (info === null) {
+        throw new ToolError("not_found", `raw no encontrado: ${id}`);
+      }
+      if (info.text !== "") return { id, text: info.text };
+      const found = await findArchivedText(
+        archiveDirPath,
+        id,
+        info.textSha256,
+        info.archiveRef,
+      );
+      if (found === null) {
+        throw new ToolError(
+          "not_found",
+          "el texto no está en el archivo (movido, corrupto o la fila no está archivada)",
+        );
+      }
+      await this.assertEmbedding();
+      const [vec] = await this.provider.embed([found.text]);
+      await this.repo.setRawText(id, found.text, vec);
+      return { id, text: found.text };
     });
   }
 

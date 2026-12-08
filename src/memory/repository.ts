@@ -8,6 +8,7 @@ import {
   type FeedbackSummary,
   type MemoryStats,
   type FeedbackVerdict,
+  type RawArchiveInfo,
   type RawEntryRow,
   type RecordRow,
   type RecordState,
@@ -98,6 +99,10 @@ export interface MemoryRepository {
    * listar tablas enteras solo para mostrar "todavía no hay nada".
    */
   getStats(): Promise<MemoryStats>;
+  /** Estado de archivo de un raw (retención como tiering). */
+  getRawArchiveInfo(id: string): Promise<RawArchiveInfo | null>;
+  /** Repone texto archivado + re-vectoriza. */
+  setRawText(id: string, text: string, embedding: Float32Array): Promise<void>;
   /**
    * UPDATE condicional atómico (review H5, P0-2): solo actualiza si el
    * item sigue `pending`; devuelve si encontró fila.
@@ -324,7 +329,7 @@ export class PgMemoryRepository implements MemoryRepository {
 
   async getRawEntry(id: string): Promise<RawEntryRow | null> {
     const res = await this.exec.query<Record<string, unknown>>(
-      `SELECT id, agent_id, session_id, source, origin, text, created_at
+      `SELECT id, agent_id, session_id, source, origin, text, created_at, archived_at
        FROM raw_entries WHERE id = $1`,
       [id],
     );
@@ -338,7 +343,45 @@ export class PgMemoryRepository implements MemoryRepository {
       origin: row.origin as string | null,
       text: row.text as string,
       createdAt: row.created_at as Date,
+      archivedAt: (row.archived_at as Date | null) ?? null,
     };
+  }
+
+  async getRawArchiveInfo(id: string): Promise<RawArchiveInfo | null> {
+    const res = await this.exec.query<{
+      id: string;
+      text: string;
+      text_sha256: string | null;
+      archive_ref: string | null;
+      archived_at: Date | null;
+    }>(
+      `SELECT id, text, text_sha256, archive_ref, archived_at
+       FROM raw_entries WHERE id = $1`,
+      [id],
+    );
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      id: r.id,
+      text: r.text,
+      textSha256: r.text_sha256,
+      archiveRef: r.archive_ref,
+      archivedAt: r.archived_at,
+    };
+  }
+
+  /** Repone el texto de un raw archivado y re-vectoriza la búsqueda. */
+  async setRawText(
+    id: string,
+    text: string,
+    embedding: Float32Array,
+  ): Promise<void> {
+    await this.exec.query(
+      `UPDATE raw_entries
+       SET text = $2, embedding = $3::vector, archived_at = NULL
+       WHERE id = $1`,
+      [id, text, vecToSql(embedding)],
+    );
   }
 
   async insertRecord(row: InsertRecordRow): Promise<void> {

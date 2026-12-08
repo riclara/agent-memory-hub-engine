@@ -141,8 +141,20 @@ export interface RawEntryRow {
   sessionId: string | null;
   source: string | null;
   origin: string | null;
+  /** Vacío si el texto está archivado (`archivedAt` no nulo). */
   text: string;
   createdAt: Date;
+  /** Fecha en la que el texto se movió al archivo (null = presente). */
+  archivedAt: Date | null;
+}
+
+/** Estado de archivo de un raw (para restaurarlo). */
+export interface RawArchiveInfo {
+  id: string;
+  text: string;
+  textSha256: string | null;
+  archiveRef: string | null;
+  archivedAt: Date | null;
 }
 
 /** Serializa un vector a literal pgvector. */

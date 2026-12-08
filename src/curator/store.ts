@@ -409,6 +409,7 @@ interface CuratorDbRow {
   origin: string | null;
   text: string;
   created_at: Date;
+  archived_at?: Date | null;
 }
 
 function mapRaw(row: CuratorDbRow): CuratorRawRow {
@@ -420,5 +421,6 @@ function mapRaw(row: CuratorDbRow): CuratorRawRow {
     origin: row.origin,
     text: row.text,
     createdAt: row.created_at,
+    archivedAt: row.archived_at ?? null,
   };
 }

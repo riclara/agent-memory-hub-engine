@@ -13,6 +13,7 @@ import type { MemoryService } from "../memory/service.js";
 import type { SettingsService } from "../settings/service.js";
 import type { IngestPlan } from "../ingest/index.js";
 import type { McpStats } from "../mcp/server.js";
+import { archiveDir as resolveArchiveDir } from "../memory/archive.js";
 import { REVIEW_STATUSES } from "../memory/types.js";
 import { errorPage, loginPage, parseCookie } from "./render.js";
 import {
@@ -53,6 +54,9 @@ export interface UiAppOptions {
    * la ruta no existe y la UI queda como antes (los tests de H9 no cambian).
    */
   estado?: EstadoDeps;
+  /** Data dir y (opcional) override del archivo de raws: habilita «Recuperar». */
+  dataDir?: string;
+  archiveDir?: string | null;
 }
 
 /**
@@ -392,12 +396,36 @@ export function createUiApp(
   );
 
   // 4. Raw entry (evidencia cruda + records que la citan).
+  const archDir =
+    opts.dataDir !== undefined
+      ? resolveArchiveDir(opts.dataDir, opts.archiveDir ?? null)
+      : null;
+
   app.get("/ui/raw/:id", auth, (c) =>
     renderPage(c, async () => {
       const { raw, citando } = await service.getRaw(reqParam(c, "id"));
-      return rawDetailView(raw, citando);
+      return rawDetailView(raw, citando, {
+        csrf: csrfToken,
+        canRestore: archDir !== null,
+      });
     }),
   );
+
+  // Repone el texto de un raw archivado. Corre DENTRO del hub (que es dueño
+  // del data dir), así que no hace falta pararlo.
+  app.post("/ui/raw/:id/restore", auth, async (c) => {
+    const body = await c.req.parseBody();
+    if (!validCsrf(typeof body.csrf === "string" ? body.csrf : undefined)) {
+      return c.text("CSRF inválido", 403);
+    }
+    if (archDir === null) return c.text("Archivo no configurado", 400);
+    const id = reqParam(c, "id");
+    await service.restoreArchivedRaw(id, archDir);
+    const { raw, citando } = await service.getRaw(id);
+    return c.html(
+      rawDetailView(raw, citando, { csrf: csrfToken, canRestore: true }),
+    );
+  });
 
   // 5. Lista de topic tracks.
   app.get("/ui/tracks", auth, (c) =>

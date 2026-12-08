@@ -39,6 +39,15 @@
   y reanudable por offset (`ingest_state`, migración 008); una transacción
   por turno con el embedding afuera. Admite `--dry-run`, `--limit` y ventana
   temporal; pedir una ventana más amplia reprocesa sin duplicar.
+- **Retención como tiering (nada se borra)**: `amh raw archive --older-than
+  <días>` mueve el texto de los raws viejos a
+  `<dataDir>/archive/raw-AAAA-MM.jsonl.gz` (append-only, export completo de
+  la fila) y lo vacía en la base. La fila, la provenance y el embedding
+  quedan; `amh raw restore <id>` o el botón «Recuperar texto» de
+  `/ui/raw/:id` lo reponen, verificando `sha256` (un archivo manipulado NO
+  restaura). El directorio del archivo es configurable (otro disco/NAS) y
+  `--dry-run` cuenta sin escribir. fsync antes de truncar: si falla el
+  archivo, la base no se toca.
 - **Adapter de Codex CLI** (`~/.codex/sessions`), junto a pi, Claude Code y
   el fallback genérico: un harness nuevo es una opción desde el primer
   arranque.

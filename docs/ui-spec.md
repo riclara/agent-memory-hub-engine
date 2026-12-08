@@ -16,7 +16,8 @@
 | `GET /ui` | Inicio (below) |
 | `GET /ui/records` | Lista de records, filtrable |
 | `GET /ui/records/:id` | Record completo + provenance |
-| `GET /ui/raw/:id` | Raw entry (evidencia cruda) |
+| `GET /ui/raw/:id` | Raw entry (evidencia cruda); si está archivado, avisa y ofrece recuperarlo |
+| `POST /ui/raw/:id/restore` | Repone el texto archivado (CSRF; verifica sha256) |
 | `GET /ui/tracks` | Lista de topic tracks |
 | `GET /ui/tracks/:id` | Track: narrativa MD + evidencia |
 | `GET /ui/profile` | Profile renderizado |

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { openStore, StoreLockedError } from "./db/store.js";
 import { MemoryService, PgMemoryRepository } from "./memory/index.js";
+import { archiveDir, archiveOldRaws } from "./memory/archive.js";
 import type { SqlExecutor } from "./memory/repository.js";
 import { createUiApp } from "./ui/index.js";
 import {
@@ -318,6 +319,8 @@ program
         allowedOrigins: allow.allowedOrigins,
         // H9: /ui/config (modelos del curador + schedule).
         settings: new SettingsService(store.pg),
+        // Recuperar un raw archivado desde /ui/raw/:id.
+        dataDir: opts.dataDir,
         estado: {
           dataDir: opts.dataDir,
           version: VERSION,
@@ -824,6 +827,102 @@ program
     } catch (err) {
       console.error(`✗ ${String(err)}`);
       process.exitCode = 1;
+    }
+  });
+
+// Capa raw: retención como TIERING (el texto se mueve a un archivo
+// restaurable, no se borra) y restauración puntual.
+const rawCmd = program
+  .command("raw")
+  .description("Capa raw: archivo por antigüedad y restauración del texto");
+
+rawCmd
+  .command("archive")
+  .description(
+    "Mueve el texto de los raws viejos a <data-dir>/archive (no borra nada)",
+  )
+  .option("--older-than <dias>", "antigüedad mínima en días", "180")
+  .option("--dir <dir>", "directorio del archivo (otro disco/NAS)")
+  .option("--dry-run", "contar sin escribir")
+  .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
+  .action(async (opts) => {
+    const days = Number(opts.olderThan);
+    if (!Number.isInteger(days) || days < 1) {
+      console.error(`✗ --older-than inválido: ${String(opts.olderThan)}`);
+      process.exitCode = 1;
+      return;
+    }
+    let store;
+    try {
+      store = await openStore(opts.dataDir);
+    } catch (err) {
+      if (err instanceof StoreLockedError) {
+        console.error(
+          "✗ El hub está corriendo con ese data dir: la retención escribe en la base.\n" +
+            "  Paralo primero (o programala con el curador, que corre dentro del hub).",
+        );
+        process.exitCode = 1;
+        return;
+      }
+      throw err;
+    }
+    try {
+      const r = await archiveOldRaws(store.pg as unknown as SqlExecutor, {
+        dataDir: opts.dataDir,
+        olderThanDays: days,
+        archiveDir: typeof opts.dir === "string" ? opts.dir : null,
+        dryRun: Boolean(opts.dryRun),
+      });
+      const dir = archiveDir(opts.dataDir, typeof opts.dir === "string" ? opts.dir : null);
+      console.log(
+        `${r.dryRun ? "Archivaría" : "Archivados"}: ${r.archived} raws ` +
+          `en ${dir}` + (r.files.length > 0 ? ` (${r.files.join(", ")})` : ""),
+      );
+      if (!r.dryRun && r.archived > 0) {
+        console.log(
+          "El texto quedó en el archivo; `amh raw restore <id>` o /ui/raw/<id> lo repone.",
+        );
+      }
+    } finally {
+      await store.close();
+    }
+  });
+
+rawCmd
+  .command("restore <id>")
+  .description("Repone el texto de un raw archivado (verifica el sha256)")
+  .option("--dir <dir>", "directorio del archivo (otro disco/NAS)")
+  .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
+  .action(async (id: string, opts) => {
+    let store;
+    try {
+      store = await openStore(opts.dataDir);
+    } catch (err) {
+      if (err instanceof StoreLockedError) {
+        console.error(
+          "✗ El hub está corriendo: usá el botón «Recuperar» de /ui/raw/<id>.",
+        );
+        process.exitCode = 1;
+        return;
+      }
+      throw err;
+    }
+    try {
+      const embedding = (await getConfig(store.pg, "embedding")) as EmbeddingConfig;
+      const provider = createEmbeddingProvider(embedding, opts.dataDir);
+      const service = new MemoryService(
+        PgMemoryRepository.fromStore(store.pg),
+        provider,
+        "cli",
+      );
+      const dir = archiveDir(
+        opts.dataDir,
+        typeof opts.dir === "string" ? opts.dir : null,
+      );
+      const { text } = await service.restoreArchivedRaw(id, dir);
+      console.log(`✓ Restaurado (${text.length} chars). Re-vectorizado.`);
+    } finally {
+      await store.close();
     }
   });
 

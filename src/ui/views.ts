@@ -318,7 +318,11 @@ export function recordDetailView(
 
 // --- Raw entry ---------------------------------------------------------
 
-export function rawDetailView(raw: RawEntryRow, citando: RecordRow[]): string {
+export function rawDetailView(
+  raw: RawEntryRow,
+  citando: RecordRow[],
+  opts: { csrf?: string; canRestore?: boolean } = {},
+): string {
   const list =
     citando.length === 0
       ? `<p class="muted">Ningún record cita esta evidencia todavía.</p>`
@@ -332,7 +336,19 @@ export function rawDetailView(raw: RawEntryRow, citando: RecordRow[]): string {
       ${raw.origin ? `<span class="muted small">origen ${esc(raw.origin)}</span>` : ""}
       <span class="muted small">${fmtDateTime(raw.createdAt)}</span>
     </div>
-    <div class="prose">${renderMarkdown(raw.text)}</div>
+    ${
+      raw.archivedAt !== null && raw.text === ""
+        ? `<p class="banner">Texto archivado el ${fmtDateTime(raw.archivedAt)} para no crecer sin límite. <strong>Es recuperable</strong>: el archivo se verifica por sha256 al reponerlo.</p>
+           ${
+             opts.canRestore === true
+               ? `<form method="post" action="/ui/raw/${esc(raw.id)}/restore">
+                    ${opts.csrf ? `<input type="hidden" name="csrf" value="${esc(opts.csrf)}">` : ""}
+                    <p><button type="submit">Recuperar texto</button></p>
+                  </form>`
+               : ""
+           }`
+        : `<div class="prose">${renderMarkdown(raw.text)}</div>`
+    }
     <h2>Records que lo citan</h2>
     ${list}
     <p><a href="/ui">← volver al inicio</a></p>`,
