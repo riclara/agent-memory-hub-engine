@@ -234,6 +234,30 @@ el resto.
   (optional deps de npm). Sin single-binary portable en v1; Bun
   compile / Node SEA = fase 2, no bloqueante.
 
+### D15. Interfaz: componentes atómicos con Hono JSX (+ htmx en fase 2)
+- **Sin framework de cliente.** El dashboard es CRUD server-rendered con
+  validación en servidor (D11/D14): un SPA agregaría build step, estado
+  cliente duplicado y rompería la restricción de un solo proceso offline.
+- **Sistema de componentes atómico** (tokens → átomos → moléculas →
+  organismos → templates) extraído del prototipo «Pantallas HTML».
+  Taxonomía y reglas de uso: `docs/atomic-design.md`.
+- **Hono JSX (`hono/jsx`, ya en las dependencias)** como motor de las
+  vistas: componentes TS tipados que devuelven HTML escapado, compilados
+  por el `tsc` existente — cero build step de frontend. CSS único
+  embebido, offline-safe (sin CDNs ni fuentes web), claro/oscuro por
+  `prefers-color-scheme`.
+- **Interactividad progresiva, sin JS donde se pueda**: `<details>`,
+  `:target`, `:has()` y formularios POST clásicos (igual que el
+  prototipo). Tablas apiladas en móvil vía `data-label`.
+- **Fase 2 (implementada)**: `htmx` 2.0.4 vendorizado en `src/ui/static/`
+  (se sirve same-origin en `/ui/static/htmx.js`, sin CDN). Con el header
+  `HX-Request` el servidor responde solo el fragmento actualizable
+  (`#review-main`, `#records-main`, `#search-main`): la cola de revisión
+  se resuelve sin recargar la página y los filtros actualizan en vivo.
+  Sin JS / sin htmx todo sigue operando igual (forms POST/GET clásicos).
+  Pendiente: SSE para el estado del curador; `Alpine.js` solo si aparece
+  una necesidad de estado cliente real.
+
 ## Fuera de alcance v1
 - Sincronización multi-máquina (data dir local).
 - Creación de records desde la interfaz web (la UI **sí** edita: config,

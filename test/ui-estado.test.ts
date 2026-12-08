@@ -128,7 +128,7 @@ describe("estado: hub recién instalado", () => {
     expect(html).toContain("nunca — ningún cliente MCP hizo");
     // Sin proveedores: el curador es OPCIONAL, no pendiente.
     expect(html).toContain("2. Modelos del curador (opcional)");
-    expect(html).toContain("chip-optional");
+    expect(html).toContain(">opcional</span>");
     // Hub vacío → primera memoria pendiente.
     expect(html).toContain("4. Primera memoria");
   });
@@ -181,7 +181,7 @@ describe("estado: hub con memoria y agente conectado", () => {
     expect(html).toContain("2 sesión(es) activa(s)");
     expect(html).toContain('id="paso-3" data-status="done"');
     expect(html).toContain('id="paso-4" data-status="done"');
-    expect(html).toContain("records <strong>1</strong>");
+    expect(html).toContain(">1</dd>");
     // El siguiente paso ya no es conectar el agente.
     expect(html).not.toContain('href="#paso-3"');
   });
@@ -212,9 +212,10 @@ describe("estado: medición de transcripts", () => {
     ).text();
     expect(planFn).toHaveBeenCalledTimes(1);
     expect(html).toContain("pi");
-    expect(html).toContain("340 turnos");
+    expect(html).toContain(">340</td>");
     expect(html).toContain("684 KB");
-    expect(html).toContain("proyectos <strong>7</strong>");
+    expect(html).toContain("proyectos");
+    expect(html).toContain(">7</span>");
     expect(html).toContain("1 de 12 archivos no aportaron turnos");
     // Sin la ingesta cableada, el plan se muestra pero avisa que no escribe.
     expect(html).toContain("sin escritura");
@@ -354,14 +355,16 @@ describe("estado: el paso 5 refleja la disponibilidad real, no el scan", () => {
     // Y dice que es automática, no que falte implementarla.
     expect(html).not.toContain("no disponible aún");
     expect(html).toContain("Corre <strong>sola</strong>");
-    expect(html).toContain("raws ingeridos <strong>0</strong>");
+    expect(html).toContain("raws ingeridos");
+    expect(html).toContain(">0</span>");
   });
 
   it("con raws ingeridos el paso 5 está LISTO y muestra la última pasada", async () => {
     const lastAt = new Date("2026-12-08T19:21:00Z");
     const html = await (await get(appConIngesta({ turns: 340, lastAt }), "/ui/estado")).text();
     expect(html).toContain('id="paso-5" data-status="done"');
-    expect(html).toContain("raws ingeridos <strong>340</strong>");
+    expect(html).toContain("raws ingeridos");
+    expect(html).toContain(">340</span>");
     expect(html).toContain("2026");
   });
 

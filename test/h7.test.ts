@@ -13,7 +13,7 @@ import { type Store } from "../src/db/store.js";
 import { openTestStore } from "./helpers/store-template.js";
 import { ensureDefaults, setConfig, resolveUiBind } from "../src/config.js";
 import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
-import { createUiApp, estadoBadge } from "../src/ui/index.js";
+import { createUiApp, estadoTag } from "../src/ui/index.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
 
 let dataDir: string;
@@ -163,19 +163,27 @@ describe("H7: render y seguridad", () => {
     expect(html).not.toMatch(/<script>alert/);
   });
 
-  it("estadoBadge aplica los 5 colores del spec", () => {
-    for (const e of ["learning", "backed", "verified", "disputed", "debunked"]) {
-      expect(estadoBadge(e as never)).toBe(
-        `<span class="badge badge-estado-${e}">${e}</span>`,
-      );
+  it("estadoTag aplica los 5 tonos del spec (forma+glifo+color+texto)", () => {
+    const esperado: Record<string, string> = {
+      learning: "tag tag--muted",
+      backed: "tag tag--info",
+      verified: "tag tag--ok",
+      disputed: "tag tag--warn",
+      debunked: "tag tag--danger tag--strike",
+    };
+    for (const e of Object.keys(esperado)) {
+      const html = estadoTag(e as never);
+      expect(html).toContain(esperado[e]);
+      expect(html).toContain(`>${e}</span>`);
+      expect(html).toContain("tag__glyph");
     }
   });
 
-  it("el CSS embebido define los 5 colores de estado", async () => {
+  it("el CSS embebido define los 5 tonos de estado", async () => {
     const res = await get("/ui");
     const html = await res.text();
-    for (const e of ["learning", "backed", "verified", "disputed", "debunked"]) {
-      expect(html).toContain(`.badge-estado-${e}`);
+    for (const tono of ["ok", "info", "warn", "danger", "muted"]) {
+      expect(html).toContain(`.tag--${tono}`);
     }
   });
 
@@ -183,9 +191,7 @@ describe("H7: render y seguridad", () => {
     const s = await seed();
     const res = await get(`/ui/records/${s.r1}`);
     const html = await res.text();
-    expect(html).toContain(
-      '<span class="badge badge-estado-learning">learning</span>',
-    );
+    expect(html).toContain(estadoTag("learning" as never));
   });
 
   it("no referencia recursos externos (funciona offline)", async () => {
@@ -205,7 +211,7 @@ describe("H7: inicio y revisión (D13)", () => {
     const res = await get("/ui");
     const html = await res.text();
     expect(html).toContain("Pendiente de revisión");
-    expect(html).toContain('count-pill">1</span>');
+    expect(html).toContain('section__count">1</span>');
   });
 
   it("el conteo refleje varios items pendientes", async () => {
@@ -220,7 +226,7 @@ describe("H7: inicio y revisión (D13)", () => {
     }
     const res = await get("/ui");
     const html = await res.text();
-    expect(html).toContain('count-pill">3</span>');
+    expect(html).toContain('section__count">3</span>');
   });
 
   it("con 0 pendientes muestra 'nada pendiente'", async () => {

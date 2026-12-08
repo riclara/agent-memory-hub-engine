@@ -6,8 +6,7 @@ export { UI_CSS } from "./css.js";
 export {
   esc,
   renderMarkdown,
-  estadoBadge,
-  tipoBadge,
   layout,
 } from "./render.js";
+export { estadoTag, tipoChip, chip, tag, btn } from "./components.js";
 export * as views from "./views.js";

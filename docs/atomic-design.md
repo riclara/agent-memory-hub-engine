@@ -119,16 +119,15 @@ Secciones con layout propio.
 
 ---
 
-## 5. Mapeo al repo actual
+## 5. Mapeo al repo (Fase 1 implementada)
 
-| Actual (`src/ui/`) | Destino |
+| Archivo | Estado |
 |---|---|
-| `css.ts` (`UI_CSS`, hex sueltos, `form.stack`, `.badge-*`) | Sección 0 (tokens) + secciones 2–19 del `styles.css` del prototipo, adaptadas. Los `badge-estado-*` se reconvierten en `.tag--*` (learning→muted, backed→info, verified→ok, disputed→warn, debunked→danger+strike). |
-| `render.ts` `layout()` | Organismos `.topbar` + `.page` (NAV actual: Inicio, Estado, Records, Tracks, Profile, Buscar, Revisión, Configuración). `errorPage()`/`loginPage()` → templates Auth/Resultado. |
-| `render.ts` `estadoBadge()`/`tipoBadge()` | `tag()` (estado, con glifo) y `chip()` (tipo). |
-| `views.ts` (`.block`, `.plain`, `.filtros`, `.banner`, `.chip-*`, `.count-pill`, `.step`) | Cada vista se recompone con los componentes de arriba: banners→`.note`, count-pill→`.counts`/`section__count`, filtros→`.form--row`+`.segmented`, acciones de revisión→`.rowmenu`+`.confirm-form`, checklist de `/ui/estado`→`.fold`/`.steps`+tags. |
-| (nuevo) `components.ts` | Funciones puras por componente: `topbar(active)`, `pageHead()`, `section()`, `panel()`, `field()`, `check()`, `btn()`, `tag()`, `chip()`, `tableStack()`, `rowmenu()`, `confirmForm()`, `note()`, `help()`, `fold()`, `facts()`, `stats()`, `empty()`, `kvList()`, `codeBlock()`, `dangerZone()`, `authCard()`, `result()`. |
-| (nuevo) `sistema.css`→ dev | Página muestrario tipo `sistema.html` tras `/ui/sistema` (solo si no hay token o con flag), para validar tokens y variantes sin levantar datos. |
+| `src/ui/css.ts` (`UI_CSS`) | ✅ Port del `styles.css` del prototipo: tokens + secciones 2–20 adaptadas (sin muestrario). Los `badge-estado-*` se reconvirtieron en `.tag--*` (learning→muted, backed→info, verified→ok, disputed→warn, debunked→danger+strike). |
+| `src/ui/components.tsx` | ✅ Componentes del atomic design (Hono JSX) que devuelven strings escapados: átomos (`btn`, `tag`/`estadoTag`, `chip`/`tipoChip`, `field`, `check`, `checksGroup`, `glyph`, `brand`), moléculas (`note`, `flash`, `help`, `fold`, `facts`, `stats`, `kvList`, `empty`, `codeBlock`), organismos (`form`, `formRow`, `section`, `panel`, `tableStack`, `td`). |
+| `src/ui/render.ts` | ✅ `layout()` con `.topbar` + `.page`; `layoutAuth()` para fuera de sesión; `errorPage()`/`loginPage()` con `.note`/`.auth__card`. |
+| `src/ui/views.ts` | ✅ Todas las vistas recompuestas con los componentes (banners→`.note`, count-pill→`section__count`/`stats`, filtros→`.form--row`, revisión→paneles+`btn`, config→`field`/`check`/`fold`, estado→`step` con tags). |
+| Fase 2 (implementada) | htmx 2.0.4 vendorizado (`src/ui/static/htmx.js`, servido en `/ui/static/`) + fragmentos `HX-Request` para revisión/filtros/búsqueda. Pendiente: SSE del curador; muestrario `/ui/sistema`; Alpine solo si hace falta. |
 
 ## 6. Reglas de uso (heredadas del prototipo)
 

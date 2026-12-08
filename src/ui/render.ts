@@ -1,10 +1,12 @@
-// Render HTML server-side (ui-spec.md §Render y estilo). Sin framework
+// Render HTML server-side (D15 + docs/atomic-design.md). Sin framework
 // frontend: funciones puras que devuelven strings de HTML ya escapado.
 // El contenido lo escriben agentes → markdown-it con `html:false` y
 // `esc()` en todo valor que va a texto/atributo.
+//
+// El layout usa los componentes del sistema de diseño (components.tsx).
 
 import MarkdownIt from "markdown-it";
-import type { RecordState, RecordType } from "../memory/types.js";
+import { brand, btn } from "./components.js";
 import { UI_CSS } from "./css.js";
 
 /** markdown-it con HTML embebido deshabilitado (sanitize por diseño). */
@@ -24,17 +26,6 @@ export function esc(value: string | null | undefined): string {
 /** Renderiza markdown a HTML (ya sanitizado: html:false). */
 export function renderMarkdown(text: string): string {
   return md.render(text ?? "");
-}
-
-/** Badge de estado con uno de los 5 colores del spec (D9). */
-export function estadoBadge(estado: RecordState): string {
-  return `<span class="badge badge-estado-${esc(estado)}">${esc(estado)}</span>`;
-}
-
-/** Badge de tipo en tono neutro. */
-export function tipoBadge(tipo: RecordType | string | null): string {
-  if (!tipo) return "";
-  return `<span class="badge badge-tipo">${esc(tipo)}</span>`;
 }
 
 /** Fecha corta (YYYY-MM-DD) a partir de un Date o string ISO. */
@@ -68,6 +59,15 @@ export function truncate(text: string, max = 160): string {
 }
 
 /** Construye un querystring omitiendo valores vacíos/undefined. */
+export function qs(params: Record<string, string | number | undefined>): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== "") sp.set(k, String(v));
+  }
+  const s = sp.toString();
+  return s === "" ? "" : `?${s}`;
+}
+
 /**
  * Parsea una cabecera Cookie simple a un objeto clave→valor. Un valor
  * malformado (p. ej. `amh_token=%`) se descarta en vez de propagar un
@@ -96,6 +96,12 @@ export interface LayoutOptions {
   active?: string;
   /** Título del documento. */
   title: string;
+  /**
+   * Carga htmx (vendorizado, same-origin) para actualización parcial de
+   * secciones (D15 fase 2). Solo en las vistas que emiten hx-*; sin él,
+   * los forms POST/GET clásicos siguen operativos (degradación elegante).
+   */
+  hx?: boolean;
 }
 
 const NAV: { href: string; label: string }[] = [
@@ -109,32 +115,63 @@ const NAV: { href: string; label: string }[] = [
   { href: "/ui/config", label: "Configuración" },
 ];
 
-/** Página completa: head + CSS embebido + nav + contenido + footer. */
-export function layout(content: string, opts: LayoutOptions): string {
+function topbar(active: string | undefined): string {
   const nav = NAV.map(
     (n) =>
-      `<a href="${n.href}"${opts.active === n.href ? ' aria-current="page"' : ""}>${n.label}</a>`,
-  ).join("\n      ");
+      `<li><a href="${n.href}"${active === n.href ? ' aria-current="page"' : ""}>${n.label}</a></li>`,
+  ).join("\n        ");
+  return `<header class="topbar">
+  <div class="topbar__inner">
+    ${brand("/ui")}
+    <nav class="nav" aria-label="Principal">
+      <ul>
+        ${nav}
+      </ul>
+    </nav>
+    <div class="session">
+      <span class="hint">operador</span>
+    </div>
+  </div>
+</header>`;
+}
+
+/** Página completa con chrome de consola: topbar + main. */
+export function layout(content: string, opts: LayoutOptions): string {
   return `<!doctype html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
 <title>${esc(opts.title)}</title>
 <style>${UI_CSS}</style>
 </head>
 <body>
-<header class="site">
-  <span class="brand">Agent Memory Hub</span>
-  <nav>
-      ${nav}
-  </nav>
-</header>
-<main>
+<a class="skip" href="#contenido">Saltar al contenido</a>
+${topbar(opts.active)}
+<main class="page" id="contenido">
 ${content}
 </main>
-<footer class="site">Agent Memory Hub — la memoria se escribe vía MCP; desde acá se resuelve la
-  <a href="/ui/review">revisión</a>, se recupera el texto archivado y se <a href="/ui/config">configura</a> el curador y la ingesta.</footer>
+${opts.hx ? '<script src="/ui/static/htmx.js" defer></script>' : ""}
+</body>
+</html>`;
+}
+
+/** Página fuera de sesión (login): sin chrome, card centrada. */
+export function layoutAuth(content: string, opts: LayoutOptions): string {
+  return `<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>${esc(opts.title)}</title>
+<style>${UI_CSS}</style>
+</head>
+<body>
+<main class="auth">
+${content}
+</main>
 </body>
 </html>`;
 }
@@ -142,24 +179,36 @@ ${content}
 /** Página de error amigable (ToolError del contrato MCP). */
 export function errorPage(code: string, message: string): string {
   return layout(
-    `<h1>Error</h1>
-<p class="banner"><strong>${esc(code)}</strong>: ${esc(message)}</p>
-<p><a href="/ui">Volver al inicio</a></p>`,
+    `<div class="result">
+  <div class="page-head"><div class="page-head__title"><h1>Error</h1></div></div>
+  <div class="note note--danger" role="note">
+    <span class="note__glyph" aria-hidden="true">!</span>
+    <div class="note__body"><p class="note__title">${esc(code)}</p><p>${esc(message)}</p></div>
+  </div>
+  <div class="result__links">${btn({ href: "/ui", variant: "primary", children: "Volver al inicio" })}</div>
+</div>`,
     { title: `Error ${code}`, active: "" },
   );
 }
 
 /** Página de login cuando hay token configurado y falta credencial. */
 export function loginPage(): string {
-  return layout(
-    `<h1>Acceso restringido</h1>
-<p>Este hub tiene un token configurado. Ingresalo para continuar.</p>
-<form class="filtros" method="GET" action="">
-  <label for="token">Token</label>
-  <input id="token" name="token" type="password" autocomplete="off" required>
-  <button type="submit">Entrar</button>
-</form>
-<p class="small muted">El token se recuerda en una cookie HttpOnly. También podés usar el header <code>Authorization: Bearer &lt;token&gt;</code>.</p>`,
+  return layoutAuth(
+    `<div class="auth__card">
+  <div class="auth__brand">${brand("")}</div>
+  <div class="auth__head">
+    <h1>Acceso restringido</h1>
+    <p>Este hub tiene un token configurado. Ingresalo para continuar.</p>
+  </div>
+  <form class="form" method="GET" action="">
+    <div class="field">
+      <label for="token">Token</label>
+      <input id="token" name="token" type="password" autocomplete="off" required>
+    </div>
+    ${btn({ variant: "primary", children: "Entrar" })}
+  </form>
+  <p class="auth__foot">El token se recuerda en una cookie HttpOnly. También podés usar el header <code>Authorization: Bearer &lt;token&gt;</code>.</p>
+</div>`,
     { title: "Acceso", active: "" },
   );
 }

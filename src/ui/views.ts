@@ -1,6 +1,8 @@
-// Vistas de la UI MD (ui-spec.md). Funciones puras: reciben datos del
-// servicio y devuelven la página completa (layout + contenido). Todo
-// valor dinámico pasa por esc() o renderMarkdown() (html:false).
+// Vistas de la UI MD (ui-spec.md + D15 + docs/atomic-design.md).
+// Funciones puras: reciben datos del servicio y devuelven la página
+// completa (layout + contenido), compuesta con los componentes del
+// sistema de diseño (components.tsx). Todo valor dinámico pasa por
+// esc()/h() o renderMarkdown() (html:false).
 
 import type { ReviewQueueItemDTO } from "../memory/reviews.js";
 import type { McpStats } from "../mcp/server.js";
@@ -25,14 +27,37 @@ import { nextRuns, parseCron } from "../curator/schedule.js";
 import { RECORD_TYPES, STATE_TRANSITIONS } from "../memory/types.js";
 import { CURATOR_MAX_TIMEOUT_MS } from "../curator/types.js";
 import {
-  estadoBadge,
+  btn,
+  check,
+  chip,
+  checksGroup,
+  codeBlock,
+  empty,
+  estadoTag,
+  facts,
+  field,
+  flash as flashNote,
+  fold,
+  form,
+  formRow,
+  kvList,
+  note,
+  panel,
+  section,
+  selectField,
+  stats,
+  tableStack,
+  td,
+  textareaField,
+  tipoChip,
+} from "./components.js";
+import {
   esc,
   fmtDate,
   fmtDateTime,
   fmtLocalDateTime,
   layout,
   renderMarkdown,
-  tipoBadge,
   truncate,
 } from "./render.js";
 
@@ -45,6 +70,27 @@ export interface RecordsFilters {
   limite: number;
 }
 
+const TIPOS = ["fact", "event", "instruction", "preference", "decision", "link"];
+const ESTADOS = ["learning", "backed", "verified", "disputed", "debunked"];
+
+/** Cabecera de página: h1 (+ tags en línea) + subtítulo + acciones. */
+function pageHead(opts: {
+  title: string;
+  line?: string;
+  sub?: string;
+  actions?: string;
+  stats?: string;
+}): string {
+  return `<div class="page-head">
+  <div class="page-head__title">
+    <div class="page-head__line"><h1>${opts.title}</h1>${opts.line ?? ""}</div>
+    ${opts.sub ? `<p class="page-head__sub">${opts.sub}</p>` : ""}
+  </div>
+  ${opts.stats ?? ""}
+  ${opts.actions ? `<div class="page-head__actions">${opts.actions}</div>` : ""}
+</div>`;
+}
+
 function keywordsLine(keywords: string[]): string {
   if (!keywords || keywords.length === 0) return "";
   return `<span class="kw">${keywords.map((k) => esc(k)).join(", ")}</span>`;
@@ -53,12 +99,20 @@ function keywordsLine(keywords: string[]): string {
 /** Fila compacta de un record (listado / inicio). */
 function recordLine(r: RecordRow, opts?: { showDate?: boolean }): string {
   const date =
-    opts?.showDate === false ? "" : ` <span class="muted small">${fmtDate(r.updatedAt)}</span>`;
+    opts?.showDate === false
+      ? ""
+      : ` <span class="score">${fmtDate(r.updatedAt)}</span>`;
   return `<li>
-  ${tipoBadge(r.type)} ${estadoBadge(r.state)}
+  ${tipoChip(r.type)} ${estadoTag(r.state)}
   <a href="/ui/records/${esc(r.id)}">${esc(truncate(r.text))}</a>${date}
   ${keywordsLine(r.keywords)}
 </li>`;
+}
+
+function recordList(rows: RecordRow[], opts?: { showDate?: boolean }): string {
+  return `<ul class="record-list">${rows
+    .map((r) => recordLine(r, opts))
+    .join("\n  ")}</ul>`;
 }
 
 // --- Inicio -----------------------------------------------------------
@@ -74,73 +128,84 @@ export interface HomeData {
 }
 
 export function homeView(d: HomeData): string {
-  const countClass = d.pendientesTotal === 0 ? "count-pill cero" : "count-pill";
   // Hub recién instalado: lo primero que necesita el usuario no es la cola
   // de revisión (vacía) sino saber qué hacer. El dashboard lo guía.
-  const empty =
+  const emptyHub =
     d.stats !== undefined && d.stats.raws + d.stats.records === 0
-      ? `<p class="banner">El hub está vacío. <a href="/ui/estado">Ver la puesta en marcha</a> para conectarlo y darle memoria.</p>`
+      ? note({
+          kind: "warn",
+          children:
+            'El hub está vacío. <a href="/ui/estado">Ver la puesta en marcha</a> para conectarlo y darle memoria.',
+        })
       : "";
+
   const reviewSection =
     d.pendientesTotal === 0
-      ? `<p class="muted">Nada pendiente de revisión.</p>`
-      : `<p><span class="${countClass}">${d.pendientesTotal}</span>
-         <a href="/ui/review">ver cola de revisión</a></p>
-        <ul class="plain">
-          ${d.reviewItems
-            .map(
-              (it) => `<li>
-            <span class="badge badge-tipo">${esc(it.kind)}</span>
-            ${esc(truncate(it.resumen, 120))}
-            ${it.confidence !== null ? `<span class="score small"> conf ${it.confidence.toFixed(2)}</span>` : ""}
-          </li>`,
-            )
-            .join("\n          ")}
-        </ul>`;
+      ? `<p class="hint">Nada pendiente de revisión.</p>`
+      : `<ul class="record-list">
+  ${d.reviewItems
+    .map(
+      (it) => `<li>
+    ${chip(it.kind, { mono: true })}
+    ${esc(truncate(it.resumen, 120))}
+    ${it.confidence !== null ? `<span class="score">conf ${it.confidence.toFixed(2)}</span>` : ""}
+  </li>`,
+    )
+    .join("\n  ")}
+</ul>`;
 
   const profileSection = d.profile
-    ? `<details${d.profile.contenido.length > 600 ? "" : " open"}>
-        <summary><strong>Profile</strong> <span class="muted small">v${d.profile.version} · ${fmtDate(d.profile.actualizadoEn)}</span></summary>
-        <div class="prose">${renderMarkdown(d.profile.contenido)}</div>
-      </details>`
-    : `<p class="muted">Profile aún no existe (se crea con la primera corrida del curador).</p>`;
+    ? fold({
+        summary: "Profile",
+        meta: `v${d.profile.version} · ${fmtDate(d.profile.actualizadoEn)}`,
+        open: d.profile.contenido.length <= 600,
+        children: `<div class="prose">${renderMarkdown(d.profile.contenido)}</div>`,
+      })
+    : `<p class="hint">Profile aún no existe (se crea con la primera corrida del curador).</p>`;
 
   const tracksSection =
     d.tracks.length === 0
-      ? `<p class="muted">Sin topic tracks todavía.</p>`
-      : d.tracks
-          .map(
-            (t) => `<div class="card">
-        <h3><a href="/ui/tracks/${esc(t.id)}">${esc(t.titulo)}</a></h3>
-        <div class="muted small">${esc(truncate(t.resumen, 160))}</div>
-      </div>`,
-          )
-          .join("\n      ");
+      ? `<p class="hint">Sin topic tracks todavía.</p>`
+      : tableStack({
+          columns: ["Track", "Resumen", "Actualizado", "Evidencias"],
+          children: d.tracks
+            .map(
+              (t) =>
+                `<tr>${td(
+                  "Track",
+                  `<a href="/ui/tracks/${esc(t.id)}">${esc(t.titulo)}</a>`,
+                )}${td("Resumen", esc(truncate(t.resumen, 160)))}${td(
+                  "Actualizado",
+                  fmtDate(t.actualizadoEn),
+                  { cls: "nowrap" },
+                )}${td("Evidencias", String(t.evidenciaCount), { cls: "num" })}</tr>`,
+            )
+            .join("\n"),
+        });
 
   const recentSection =
     d.recent.length === 0
-      ? `<p class="muted">Sin records todavía.</p>`
-      : `<ul class="plain">${d.recent.map((r) => recordLine(r)).join("\n        ")}</ul>`;
+      ? `<p class="hint">Sin records todavía.</p>`
+      : recordList(d.recent);
 
   return layout(
-    `<h1>Inicio</h1>
-    ${empty}
-    <section class="block">
-      <h2>Pendiente de revisión <span class="${countClass}">${d.pendientesTotal}</span></h2>
-      ${reviewSection}
-    </section>
-    <section class="block">
-      <h2>Profile</h2>
-      ${profileSection}
-    </section>
-    <section class="block">
-      <h2>Topic tracks</h2>
-      ${tracksSection}
-    </section>
-    <section class="block">
-      <h2>Records recientes</h2>
-      ${recentSection}
-    </section>`,
+    `${pageHead({ title: "Inicio" })}
+${emptyHub}
+<div class="layout layout--single"><div class="layout__main">
+  ${section({
+    id: "t-revision",
+    title: "Pendiente de revisión",
+    count: d.pendientesTotal,
+    actions:
+      d.pendientesTotal > 0
+        ? `<a href="/ui/review">ver cola de revisión</a>`
+        : undefined,
+    children: reviewSection,
+  })}
+  ${section({ id: "t-profile", title: "Profile", children: profileSection })}
+  ${section({ id: "t-tracks", title: "Topic tracks", children: tracksSection })}
+  ${section({ id: "t-recientes", title: "Records recientes", children: recentSection })}
+</div></div>`,
     { title: "Inicio — Agent Memory Hub", active: "/ui" },
   );
 }
@@ -148,55 +213,72 @@ export function homeView(d: HomeData): string {
 // --- Lista de records --------------------------------------------------
 
 function recordsForm(f: RecordsFilters): string {
-  return `<form class="filtros" method="GET" action="/ui/records">
-    <label>tipo
-      <select name="tipo">
-        <option value="">(todos)</option>
-        ${["fact", "event", "instruction", "preference", "decision", "link"]
-          .map(
-            (t) =>
-              `<option value="${t}"${f.tipo === t ? " selected" : ""}>${t}</option>`,
-          )
-          .join("")}
-      </select>
-    </label>
-    <label>q <input type="search" name="q" value="${esc(f.q)}" placeholder="texto…"></label>
-    <label>orden
-      <select name="orden">
-        <option value="actualizado"${f.orden === "actualizado" ? " selected" : ""}>actualizado</option>
-        <option value="creado"${f.orden === "creado" ? " selected" : ""}>creado</option>
-      </select>
-    </label>
-    <label>límite
-      <select name="limite">
-        ${[20, 50, 100, 200]
-          .map((n) => `<option value="${n}"${f.limite === n ? " selected" : ""}>${n}</option>`)
-          .join("")}
-      </select>
-    </label>
-    <fieldset style="border:none;margin:0;padding:0;display:flex;gap:0.5rem;align-items:center;">
-      ${["learning", "backed", "verified", "disputed", "debunked"]
-        .map(
-          (e) =>
-            `<label class="small"><input type="checkbox" name="estado" value="${e}"${f.estado.includes(e) ? " checked" : ""}> ${e}</label>`,
-        )
-        .join("")}
-    </fieldset>
-    <button type="submit">Filtrar</button>
-  </form>`;
+  return formRow({
+    action: "/ui/records",
+    attrs:
+      'hx-get="/ui/records" hx-trigger="change, submit" hx-target="#records-main" hx-swap="outerHTML" hx-push-url="true"',
+    children: `
+    ${selectField({
+      label: "tipo",
+      name: "tipo",
+      options: [
+        { value: "", label: "(todos)" },
+        ...TIPOS.map((t) => ({ value: t, selected: f.tipo === t })),
+      ],
+    })}
+    ${field({ label: "q", name: "q", value: f.q, type: "search", placeholder: "texto…" })}
+    ${selectField({
+      label: "orden",
+      name: "orden",
+      options: [
+        { value: "actualizado", selected: f.orden === "actualizado" },
+        { value: "creado", selected: f.orden === "creado" },
+      ],
+    })}
+    ${selectField({
+      label: "límite",
+      name: "limite",
+      options: [20, 50, 100, 200].map((n) => ({
+        value: String(n),
+        selected: f.limite === n,
+      })),
+    })}
+    ${checksGroup({
+      legend: "estados",
+      name: "estado",
+      items: ESTADOS.map((e) => ({ value: e, checked: f.estado.includes(e) })),
+    })}
+    ${btn({ variant: "primary", children: "Filtrar" })}`,
+  });
 }
 
-export function recordsListView(records: RecordRow[], f: RecordsFilters): string {
+export function recordsListView(
+  records: RecordRow[],
+  f: RecordsFilters,
+  opts: { fragment?: boolean } = {},
+): string {
   const list =
     records.length === 0
-      ? `<p class="muted">Sin records para estos filtros.</p>`
-      : `<ul class="plain">${records.map((r) => recordLine(r)).join("\n        ")}</ul>`;
+      ? empty({
+          glyph: "▢",
+          title: "Sin records para estos filtros",
+          text: "Ajustá los filtros o escribí la primera memoria desde un agente.",
+        })
+      : recordList(records);
+  const main = `<div id="records-main">
+  ${recordsForm(f)}
+  ${section({ id: "t-list", title: "Listado", count: records.length, children: list })}
+</div>`;
+  if (opts.fragment === true) return main;
   return layout(
-    `<h1>Records</h1>
-    ${recordsForm(f)}
-    <p class="muted small">${records.length} resultado(s). <code>debunked</code> solo aparece con filtro explícito.</p>
-    ${list}`,
-    { title: "Records — Agent Memory Hub", active: "/ui/records" },
+    `${pageHead({
+      title: "Records",
+      sub: `${records.length} resultado(s) · <code>debunked</code> solo aparece con filtro explícito`,
+    })}
+<div class="layout layout--single"><div class="layout__main">
+  ${main}
+</div></div>`,
+    { title: "Records — Agent Memory Hub", active: "/ui/records", hx: true },
   );
 }
 
@@ -214,60 +296,72 @@ function accionesRecord(
   opts: { csrf?: string; flash?: { ok?: string; errors?: string[] } },
 ): string {
   if (opts.csrf === undefined) return "";
-  const csrfField = `<input type="hidden" name="csrf" value="${esc(opts.csrf)}">`;
-  const flash =
-    opts.flash?.ok !== undefined
-      ? `<p class="banner ok">${esc(opts.flash.ok)}</p>`
-      : (opts.flash?.errors ?? [])
-          .map((e) => `<p class="banner">${esc(e)}</p>`)
-          .join("");
   // Transiciones válidas desde el estado actual (matriz D9), sin el propio.
   const destinos = STATE_TRANSITIONS[d.estado].filter((e) => e !== d.estado);
-  return `<h2>Acciones</h2>
-    ${flash}
-    <section class="block">
-      <h3>Editar contenido</h3>
-      <form class="stack" method="post" action="/ui/records/${esc(d.id)}/edit">
-        ${csrfField}
-        <label>Texto
-          <textarea name="texto" rows="5" required>${esc(d.texto)}</textarea>
-        </label>
-        <label>Tipo
-          <select name="tipo">
-            ${RECORD_TYPES.map(
-              (t) =>
-                `<option value="${t}"${t === d.tipo ? " selected" : ""}>${t}</option>`,
-            ).join("")}
-          </select>
-        </label>
-        <label>Keywords (separadas por coma)
-          <input name="keywords" value="${esc(d.keywords.join(", "))}">
-        </label>
-        <p class="muted small">Si el texto cambia, se re-vectoriza (la búsqueda semántica queda al día).</p>
-        <button type="submit">Guardar cambios</button>
-      </form>
-    </section>
-    <section class="block">
-      <h3>Cambiar estado</h3>
-      ${d.estado === "debunked" ? `<p class="muted small">Este record está <code>debunked</code>. Reactivarlo exige justificación: queda auditado en el historial.</p>` : ""}
-      <form class="stack" method="post" action="/ui/records/${esc(d.id)}/state">
-        ${csrfField}
-        <label>Estado destino
-          <select name="estado">
-            ${destinos
-              .map((e) => `<option value="${e}">${e}</option>`)
-              .join("")}
-          </select>
-        </label>
-        <label>Justificación (obligatoria, queda auditada)
-          <input name="justificacion" required placeholder="por qué cambia de estado">
-        </label>
-        <p class="muted small">Transiciones válidas desde <code>${esc(d.estado)}</code>: ${destinos
+  const debunkedNota =
+    d.estado === "debunked"
+      ? note({
+          kind: "warn",
+          children:
+            'Este record está <code>debunked</code>. Reactivarlo exige justificación: queda auditado en el historial.',
+        })
+      : "";
+  return `<div class="layout__side">
+    ${flashNote(opts.flash ?? {})}
+    ${panel({
+      id: "editar",
+      title: "Editar contenido",
+      children: form({
+        action: `/ui/records/${esc(d.id)}/edit`,
+        csrf: opts.csrf,
+        children: `
+        ${textareaField({
+          label: "Texto",
+          name: "texto",
+          value: esc(d.texto),
+          rows: 5,
+          required: true,
+        })}
+        ${selectField({
+          label: "Tipo",
+          name: "tipo",
+          options: RECORD_TYPES.map((t) => ({ value: t, selected: t === d.tipo })),
+        })}
+        ${field({
+          label: "Keywords (separadas por coma)",
+          name: "keywords",
+          value: esc(d.keywords.join(", ")),
+        })}
+        <p class="hint">Si el texto cambia, se re-vectoriza (la búsqueda semántica queda al día).</p>
+        <div class="form__actions">${btn({ variant: "primary", children: "Guardar cambios" })}</div>`,
+      }),
+    })}
+    ${panel({
+      id: "estado",
+      title: "Cambiar estado",
+      children: form({
+        action: `/ui/records/${esc(d.id)}/state`,
+        csrf: opts.csrf,
+        children: `
+        ${debunkedNota}
+        ${selectField({
+          label: "Estado destino",
+          name: "estado",
+          options: destinos.map((e) => ({ value: e })),
+        })}
+        ${field({
+          label: "Justificación (obligatoria, queda auditada)",
+          name: "justificacion",
+          required: true,
+          placeholder: "por qué cambia de estado",
+        })}
+        <p class="hint">Transiciones válidas desde <code>${esc(d.estado)}</code>: ${destinos
           .map((e) => `<code>${e}</code>`)
           .join(", ")} (matriz D9).</p>
-        <button type="submit">Aplicar transición</button>
-      </form>
-    </section>`;
+        <div class="form__actions">${btn({ variant: "primary", children: "Aplicar transición" })}</div>`,
+      }),
+    })}
+  </div>`;
 }
 
 export function recordDetailView(
@@ -278,112 +372,131 @@ export function recordDetailView(
 ): string {
   const disputedBanner =
     d.estado === "disputed"
-      ? `<div class="banner"><strong>Estado disputed (D9):</strong> este record tiene una contradicción abierta. Las dos caras se muestran juntas, sin elegir bando:
-        ${d.relaciones
-          .filter((r) => r.kind === "contradicts")
-          .map(
-            (r) =>
-              ` <a href="/ui/records/${esc(r.id)}">${esc(r.id.slice(0, 8))}… ${estadoBadge(r.estado)}</a>`,
-          )
-          .join("") || " (sin relation contradicts registrada)"}
-      </div>`
+      ? note({
+          kind: "warn",
+          title: "Estado disputed (D9)",
+          children: `Este record tiene una contradicción abierta. Las dos caras se muestran juntas, sin elegir bando:
+          ${d.relaciones
+            .filter((r) => r.kind === "contradicts")
+            .map(
+              (r) =>
+                `<a href="/ui/records/${esc(r.id)}">${esc(r.id.slice(0, 8))}… ${estadoTag(r.estado)}</a>`,
+            )
+            .join(" ") || "(sin relation contradicts registrada)"}`,
+        })
       : "";
 
   const evidencia =
     d.evidencia.length === 0
-      ? `<p class="muted">Sin evidencia raw.</p>`
-      : `<ul class="plain">${d.evidencia
+      ? `<p class="hint">Sin evidencia raw.</p>`
+      : `<ul class="record-list">${d.evidencia
           .map(
             (e) => `<li>
           <a href="/ui/raw/${esc(e.rawId)}">raw ${esc(e.rawId.slice(0, 8))}…</a>
-          <span class="muted small">${esc(truncate(e.texto, 100))}</span>
+          <span class="hint">${esc(truncate(e.texto, 100))}</span>
           ${e.fuente ? `<span class="kw">${esc(e.fuente)}</span>` : ""}
-          <span class="muted small">${fmtDate(e.fecha)}</span>
+          <span class="score">${fmtDate(e.fecha)}</span>
         </li>`,
           )
-          .join("\n        ")}</ul>`;
+          .join("\n  ")}</ul>`;
 
   const relaciones =
     d.relaciones.length === 0
-      ? `<p class="muted">Sin relaciones.</p>`
-      : `<ul class="plain">${d.relaciones
+      ? `<p class="hint">Sin relaciones.</p>`
+      : `<ul class="record-list">${d.relaciones
           .map(
             (r) => `<li>
-          <span class="badge badge-tipo">${esc(r.kind)}</span>
+          ${chip(r.kind, { mono: true })}
           <a href="/ui/records/${esc(r.id)}">${esc(r.id.slice(0, 8))}…</a>
-          ${tipoBadge(r.tipo)} ${estadoBadge(r.estado)}
+          ${tipoChip(r.tipo)} ${estadoTag(r.estado)}
         </li>`,
           )
-          .join("\n        ")}</ul>`;
+          .join("\n  ")}</ul>`;
 
   const historial =
     d.historialEstados.length === 0
-      ? `<p class="muted">Sin cambios de estado.</p>`
-      : `<table class="data"><thead><tr><th>de</th><th>a</th><th>actor</th><th>fecha</th><th>justificación</th></tr></thead><tbody>
-        ${d.historialEstados
-          .map(
-            (h) => `<tr>
-          <td>${h.de ? estadoBadge(h.de) : "<span class='muted'>(nuevo)</span>"}</td>
-          <td>${estadoBadge(h.a)}</td>
-          <td>${esc(h.actor)}</td>
-          <td class="small">${fmtDateTime(h.fecha)}</td>
-          <td class="small">${h.justificacion ? esc(h.justificacion) : "<span class='muted'>—</span>"}</td>
-        </tr>`,
-          )
-          .join("")}
-        </tbody></table>`;
+      ? `<p class="hint">Sin cambios de estado.</p>`
+      : tableStack({
+          columns: ["de", "a", "actor", "fecha", "justificación"],
+          children: d.historialEstados
+            .map(
+              (h) => `<tr>${td(
+                "de",
+                h.de ? estadoTag(h.de) : '<span class="hint">(nuevo)</span>',
+              )}${td("a", estadoTag(h.a))}${td("actor", esc(h.actor))}${td(
+                "fecha",
+                fmtDateTime(h.fecha),
+                { cls: "nowrap" },
+              )}${td(
+                "justificación",
+                h.justificacion ? esc(h.justificacion) : '<span class="hint">—</span>',
+              )}</tr>`,
+            )
+            .join("\n"),
+        });
 
   // ui-spec: “conteo useful/contradicts + últimas notas” (P2 review H7).
   const notas =
     feedback.length === 0
-      ? `<p class="muted small">Sin notas de feedback todavía.</p>`
-      : `<ul class="plain">${feedback
+      ? `<p class="hint">Sin notas de feedback todavía.</p>`
+      : `<ul class="record-list">${feedback
           .map(
             (f) => `<li>
-          <span class="badge badge-estado-${f.veredicto === "useful" ? "verified" : "disputed"}">${esc(f.veredicto)}</span>
-          <span class="muted small">${esc(f.agente)}</span>
-          <span class="muted small">${fmtDateTime(f.fecha)}</span>
-          ${f.nota ? `<div class="small">${esc(f.nota)}</div>` : ""}
+          ${estadoTag(f.veredicto === "useful" ? "verified" : "disputed")}
+          <span class="hint">${esc(f.agente)}</span>
+          <span class="score">${fmtDateTime(f.fecha)}</span>
+          ${f.nota ? `<span class="kw">${esc(f.nota)}</span>` : ""}
         </li>`,
           )
-          .join("\n        ")}</ul>`;
+          .join("\n  ")}</ul>`;
 
   const tracksSection =
     tracks.length === 0
       ? ""
-      : `<h2>Tracks que lo citan</h2>
-        <ul class="plain">${tracks
-          .map(
-            (t) =>
-              `<li><a href="/ui/tracks/${esc(t.id)}">${esc(t.titulo)}</a></li>`,
-          )
-          .join("")}</ul>`;
+      : section({
+          id: "t-tracks",
+          title: "Tracks que lo citan",
+          children: `<ul class="record-list">${tracks
+            .map(
+              (t) =>
+                `<li><a href="/ui/tracks/${esc(t.id)}">${esc(t.titulo)}</a></li>`,
+            )
+            .join("\n  ")}</ul>`,
+        });
 
   return layout(
-    `<h1>Record</h1>
+    `${pageHead({
+      title: "Record",
+      line: estadoTag(d.estado),
+      sub: `creado por <span class="mono">${esc(d.creadoPor ?? "?")}</span> · ${fmtDateTime(
+        d.creadoEn,
+      )} · actualizado ${fmtDateTime(d.actualizadoEn)}`,
+      stats: stats([
+        { label: "useful", value: d.feedbackResumen.useful },
+        { label: "contradicts", value: d.feedbackResumen.contradicts },
+      ]),
+    })}
     ${disputedBanner}
-    <div class="meta">
-      ${tipoBadge(d.tipo)} ${estadoBadge(d.estado)}
-      <span class="muted small">creado por ${esc(d.creadoPor ?? "?")}</span>
-      <span class="muted small">${fmtDateTime(d.creadoEn)}</span>
-      <span class="muted small">actualizado ${fmtDateTime(d.actualizadoEn)}</span>
+    <p>${tipoChip(d.tipo)} ${d.keywords.length > 0 ? keywordsLine(d.keywords) : ""}</p>
+    <div class="layout"><div class="layout__main">
+      ${section({
+        id: "t-contenido",
+        title: "Contenido",
+        children: `<div class="prose">${renderMarkdown(d.texto)}</div>`,
+      })}
+      ${section({ id: "t-feedback", title: "Últimas notas de feedback", children: notas })}
+      ${section({ id: "t-evidencia", title: "Evidencia (provenance)", children: evidencia })}
+      ${section({ id: "t-relaciones", title: "Relaciones", children: relaciones })}
+      ${tracksSection}
+      ${section({
+        id: "t-historial",
+        title: "Historial de estados",
+        children: historial,
+      })}
+      <p><a href="/ui/records">← volver al listado</a></p>
     </div>
-    ${d.keywords.length > 0 ? `<p class="kw">${d.keywords.map((k) => esc(k)).join(", ")}</p>` : ""}
-    <div class="prose">${renderMarkdown(d.texto)}</div>
-    <h2>Feedback</h2>
-    <p><span class="badge badge-estado-verified">useful ${d.feedbackResumen.useful}</span>
-       <span class="badge badge-estado-disputed">contradicts ${d.feedbackResumen.contradicts}</span></p>
-    <h3>Últimas notas</h3>
-    ${notas}
-    <h2>Evidencia (provenance)</h2>
-    ${evidencia}
-    <h2>Relaciones</h2>
-    ${relaciones}
-    ${tracksSection}
     ${accionesRecord(d, opts)}
-    <h2>Historial de estados</h2>
-    ${historial}
-    <p><a href="/ui/records">← volver al listado</a></p>`,
+    </div>`,
     { title: `Record ${d.id.slice(0, 8)}… — Agent Memory Hub`, active: "/ui/records" },
   );
 }
@@ -397,33 +510,47 @@ export function rawDetailView(
 ): string {
   const list =
     citando.length === 0
-      ? `<p class="muted">Ningún record cita esta evidencia todavía.</p>`
-      : `<ul class="plain">${citando.map((r) => recordLine(r)).join("\n        ")}</ul>`;
+      ? `<p class="hint">Ningún record cita esta evidencia todavía.</p>`
+      : recordList(citando);
+  const meta = kvList(
+    [
+      raw.agentId ? (["agente", esc(raw.agentId)] as [string, string]) : null,
+      raw.sessionId ? (["sesión", esc(raw.sessionId)] as [string, string]) : null,
+      raw.source ? (["fuente", chip(raw.source, { mono: true })] as [string, string]) : null,
+      raw.origin ? (["origen", esc(raw.origin)] as [string, string]) : null,
+      ["creado", fmtDateTime(raw.createdAt)] as [string, string],
+    ].filter((x): x is [string, string] => x !== null),
+  );
+  const cuerpo =
+    raw.archivedAt !== null && raw.text === ""
+      ? `${note({
+          kind: "warn",
+          title: "Texto archivado",
+          children: `Archivado el ${fmtDateTime(
+            raw.archivedAt,
+          )} para no crecer sin límite. <strong>Es recuperable</strong>: el archivo se verifica por sha256 al reponerlo.`,
+        })}
+        ${
+          opts.canRestore === true
+            ? form({
+                action: `/ui/raw/${esc(raw.id)}/restore`,
+                csrf: opts.csrf,
+                children: `<div class="form__actions">${btn({
+                  variant: "primary",
+                  children: "Recuperar texto",
+                })}</div>`,
+              })
+            : ""
+        }`
+      : `<div class="prose">${renderMarkdown(raw.text)}</div>`;
   return layout(
-    `<h1>Raw entry</h1>
-    <div class="meta">
-      ${raw.agentId ? `<span class="muted small">agente ${esc(raw.agentId)}</span>` : ""}
-      ${raw.sessionId ? `<span class="muted small">sesión ${esc(raw.sessionId)}</span>` : ""}
-      ${raw.source ? `<span class="badge badge-tipo">${esc(raw.source)}</span>` : ""}
-      ${raw.origin ? `<span class="muted small">origen ${esc(raw.origin)}</span>` : ""}
-      <span class="muted small">${fmtDateTime(raw.createdAt)}</span>
-    </div>
-    ${
-      raw.archivedAt !== null && raw.text === ""
-        ? `<p class="banner">Texto archivado el ${fmtDateTime(raw.archivedAt)} para no crecer sin límite. <strong>Es recuperable</strong>: el archivo se verifica por sha256 al reponerlo.</p>
-           ${
-             opts.canRestore === true
-               ? `<form method="post" action="/ui/raw/${esc(raw.id)}/restore">
-                    ${opts.csrf ? `<input type="hidden" name="csrf" value="${esc(opts.csrf)}">` : ""}
-                    <p><button type="submit">Recuperar texto</button></p>
-                  </form>`
-               : ""
-           }`
-        : `<div class="prose">${renderMarkdown(raw.text)}</div>`
-    }
-    <h2>Records que lo citan</h2>
-    ${list}
-    <p><a href="/ui">← volver al inicio</a></p>`,
+    `${pageHead({ title: "Raw entry" })}
+<div class="layout layout--single"><div class="layout__main">
+  ${meta}
+  ${cuerpo}
+  ${section({ id: "t-citando", title: "Records que lo citan", children: list })}
+  <p><a href="/ui">← volver al inicio</a></p>
+</div></div>`,
     { title: "Raw entry — Agent Memory Hub", active: "" },
   );
 }
@@ -433,21 +560,35 @@ export function rawDetailView(
 export function tracksListView(tracks: TrackSummary[]): string {
   const list =
     tracks.length === 0
-      ? `<p class="muted">Sin topic tracks todavía (se crean con <code>amh curate --tareas tracks</code>).</p>`
-      : tracks
-          .map(
-            (t) => `<div class="card">
-        <h3><a href="/ui/tracks/${esc(t.id)}">${esc(t.titulo)}</a>
-          <span class="count-pill${t.evidenciaCount === 0 ? " cero" : ""}">${t.evidenciaCount}</span>
-        </h3>
-        <div class="muted small">${esc(truncate(t.resumen, 200))}</div>
-        <div class="muted small">actualizado ${fmtDate(t.actualizadoEn)} · ${t.evidenciaCount} evidencia(s)</div>
-      </div>`,
-          )
-          .join("\n      ");
+      ? empty({
+          glyph: "▢",
+          title: "Sin topic tracks todavía",
+          text: "Se crean con <code>amh curate --tareas tracks</code>.",
+        })
+      : tableStack({
+          columns: ["Track", "Resumen", "Actualizado", "Evidencias"],
+          children: tracks
+            .map(
+              (t) => `<tr>${td(
+                "Track",
+                `<a href="/ui/tracks/${esc(t.id)}">${esc(t.titulo)}</a>`,
+              )}${td("Resumen", esc(truncate(t.resumen, 200)))}${td(
+                "Actualizado",
+                fmtDate(t.actualizadoEn),
+                { cls: "nowrap" },
+              )}${td(
+                "Evidencias",
+                `${t.evidenciaCount} evidencia(s)`,
+                { cls: "num" },
+              )}</tr>`,
+            )
+            .join("\n"),
+        });
   return layout(
-    `<h1>Topic tracks</h1>
-    ${list}`,
+    `${pageHead({ title: "Topic tracks" })}
+<div class="layout layout--single"><div class="layout__main">
+  ${section({ id: "t-list", title: "Tracks", count: tracks.length, children: list })}
+</div></div>`,
     { title: "Tracks — Agent Memory Hub", active: "/ui/tracks" },
   );
 }
@@ -455,23 +596,30 @@ export function tracksListView(tracks: TrackSummary[]): string {
 export function trackDetailView(t: TrackDetail): string {
   const evidencia =
     t.evidencia.length === 0
-      ? `<p class="muted">Sin evidencia.</p>`
-      : `<ul class="plain">${t.evidencia
+      ? `<p class="hint">Sin evidencia.</p>`
+      : `<ul class="record-list">${t.evidencia
           .map(
             (e) => `<li>
           <a href="/ui/records/${esc(e.recordId)}">${esc(e.recordId.slice(0, 8))}…</a>
-          ${tipoBadge(e.tipo)} ${estadoBadge(e.estado)}
+          ${tipoChip(e.tipo)} ${estadoTag(e.estado)}
         </li>`,
           )
-          .join("\n        ")}</ul>`;
+          .join("\n  ")}</ul>`;
   return layout(
-    `<h1>${esc(t.titulo)}</h1>
-    <div class="meta"><span class="muted small">actualizado ${fmtDate(t.actualizadoEn)}</span></div>
-    <p class="muted">${esc(t.resumen)}</p>
-    <div class="prose">${renderMarkdown(t.narrativa)}</div>
-    <h2>Evidencia</h2>
-    ${evidencia}
-    <p><a href="/ui/tracks">← volver a tracks</a></p>`,
+    `${pageHead({
+      title: esc(t.titulo),
+      sub: `actualizado ${fmtDate(t.actualizadoEn)}`,
+    })}
+<div class="layout layout--single"><div class="layout__main">
+  <p class="section__lead">${esc(t.resumen)}</p>
+  ${section({
+    id: "t-narrativa",
+    title: "Narrativa",
+    children: `<div class="prose">${renderMarkdown(t.narrativa)}</div>`,
+  })}
+  ${section({ id: "t-evidencia", title: "Evidencia", children: evidencia })}
+  <p><a href="/ui/tracks">← volver a tracks</a></p>
+</div></div>`,
     { title: `${t.titulo} — Agent Memory Hub`, active: "/ui/tracks" },
   );
 }
@@ -480,9 +628,17 @@ export function trackDetailView(t: TrackDetail): string {
 
 export function profileView(p: ProfileView): string {
   return layout(
-    `<h1>Profile</h1>
-    <div class="meta"><span class="muted small">versión ${p.version} · ${fmtDateTime(p.actualizadoEn)}</span></div>
-    <div class="prose">${renderMarkdown(p.contenido)}</div>`,
+    `${pageHead({
+      title: "Profile",
+      sub: `versión ${p.version} · ${fmtDateTime(p.actualizadoEn)}`,
+    })}
+<div class="layout layout--single"><div class="layout__main">
+  ${section({
+    id: "t-profile",
+    title: "Contenido",
+    children: `<div class="prose">${renderMarkdown(p.contenido)}</div>`,
+  })}
+</div></div>`,
     { title: "Profile — Agent Memory Hub", active: "/ui/profile" },
   );
 }
@@ -497,68 +653,75 @@ export interface SearchFilters {
 }
 
 function searchForm(q: string, f: SearchFilters): string {
-  return `<form class="filtros" method="GET" action="/ui/search">
-    <label>q <input type="search" name="q" value="${esc(q)}" required></label>
-    <label>capa
-      <select name="capa">
-        ${["records", "raw", "all"].map((c) => `<option value="${c}"${f.capa === c ? " selected" : ""}>${c}</option>`).join("")}
-      </select>
-    </label>
-    <fieldset style="border:none;margin:0;padding:0;display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
-      <span class="small muted">tipos:</span>
-      ${["fact", "event", "instruction", "preference", "decision", "link"]
-        .map(
-          (t) =>
-            `<label class="small"><input type="checkbox" name="tipo" value="${t}"${f.tipos.includes(t) ? " checked" : ""}> ${t}</label>`,
-        )
-        .join("")}
-    </fieldset>
-    <fieldset style="border:none;margin:0;padding:0;display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
-      <span class="small muted">estados:</span>
-      ${["learning", "backed", "verified", "disputed", "debunked"]
-        .map(
-          (e) =>
-            `<label class="small"><input type="checkbox" name="estado" value="${e}"${f.estados.includes(e) ? " checked" : ""}> ${e}</label>`,
-        )
-        .join("")}
-    </fieldset>
-    <label>límite
-      <select name="limite">
-        ${[5, 10, 20, 50].map((n) => `<option value="${n}"${f.limite === n ? " selected" : ""}>${n}</option>`).join("")}
-      </select>
-    </label>
-    <button type="submit">Buscar</button>
-  </form>`;
+  return formRow({
+    action: "/ui/search",
+    attrs:
+      'hx-get="/ui/search" hx-trigger="change, submit" hx-target="#search-main" hx-swap="outerHTML" hx-push-url="true"',
+    children: `
+    ${field({ label: "q", name: "q", value: q, type: "search", required: true })}
+    ${selectField({
+      label: "capa",
+      name: "capa",
+      options: (["records", "raw", "all"] as const).map((c) => ({
+        value: c,
+        selected: f.capa === c,
+      })),
+    })}
+    ${checksGroup({
+      legend: "tipos",
+      name: "tipo",
+      items: TIPOS.map((t) => ({ value: t, checked: f.tipos.includes(t) })),
+    })}
+    ${checksGroup({
+      legend: "estados",
+      name: "estado",
+      items: ESTADOS.map((e) => ({ value: e, checked: f.estados.includes(e) })),
+    })}
+    ${selectField({
+      label: "límite",
+      name: "limite",
+      options: [5, 10, 20, 50].map((n) => ({
+        value: String(n),
+        selected: f.limite === n,
+      })),
+    })}
+    ${btn({ variant: "primary", children: "Buscar" })}`,
+  });
 }
 
 export function searchView(
   q: string,
   hits: SearchHit[],
   f: SearchFilters,
+  opts: { fragment?: boolean } = {},
 ): string {
   const results =
     hits.length === 0
       ? q
-        ? `<p class="muted">Sin resultados para «${esc(q)}».</p>`
-        : `<p class="muted">Escribí una consulta para buscar (RRF híbrido, D5).</p>`
-      : `<ul class="plain">${hits
+        ? empty({
+            glyph: "▢",
+            title: `Sin resultados para «${esc(q)}»`,
+            text: "Probá con otras palabras o ampliá los filtros.",
+          })
+        : `<p class="hint">Escribí una consulta para buscar (RRF híbrido, D5).</p>`
+      : `<ul class="record-list">${hits
           .map((h) => {
             const badge =
               h.capa === "records" && h.tipo && h.estado
-                ? `${tipoBadge(h.tipo)} ${estadoBadge(h.estado)}`
-                : `<span class="badge badge-tipo">raw</span>`;
+                ? `${tipoChip(h.tipo)} ${estadoTag(h.estado)}`
+                : chip("raw", { mono: true });
             const link =
               h.capa === "records"
                 ? `/ui/records/${esc(h.id)}`
                 : `/ui/raw/${esc(h.id)}`;
             const faces =
               h.estado === "disputed" && h.relaciones.length > 0
-                ? `<div class="small muted">caras disputed: ${h.relaciones
+                ? `<span class="kw">caras disputed: ${h.relaciones
                     .map(
                       (r) =>
-                        `<a href="/ui/records/${esc(r.id)}">${esc(r.id.slice(0, 8))}… ${estadoBadge(r.estado)}</a>`,
+                        `<a href="/ui/records/${esc(r.id)}">${esc(r.id.slice(0, 8))}… ${estadoTag(r.estado)}</a>`,
                     )
-                    .join(" ")}</div>`
+                    .join(" ")}</span>`
                 : "";
             return `<li>
           <span class="score">score ${h.score.toFixed(4)}</span>
@@ -568,13 +731,21 @@ export function searchView(
           ${faces}
         </li>`;
           })
-          .join("\n        ")}</ul>`;
+          .join("\n  ")}</ul>`;
+  const main = `<div id="search-main">
+  ${searchForm(q, f)}
+  ${section({ id: "t-resultados", title: "Resultados", count: q ? hits.length : undefined, children: results })}
+</div>`;
+  if (opts.fragment === true) return main;
   return layout(
-    `<h1>Buscar</h1>
-    ${searchForm(q, f)}
-    ${q ? `<p class="muted small">${hits.length} resultado(s) para «${esc(q)}».</p>` : ""}
-    ${results}`,
-    { title: "Buscar — Agent Memory Hub", active: "/ui/search" },
+    `${pageHead({
+      title: "Buscar",
+      sub: q ? `${hits.length} resultado(s) para «${esc(q)}»` : undefined,
+    })}
+<div class="layout layout--single"><div class="layout__main">
+  ${main}
+</div></div>`,
+    { title: "Buscar — Agent Memory Hub", active: "/ui/search", hx: true },
   );
 }
 
@@ -611,7 +782,7 @@ function accionLegible(it: ReviewQueueItemDTO): string {
   const fn = ACCION_LEGIBLE[a.tipo];
   if (fn === undefined) {
     // No puede pasar en compilación; defensa por datos viejos en la DB.
-    return "Acción desconocida en este item: aceptar solo lo marca como resuelto.";
+    return "tipo de acción desconocido en este item: aceptar solo lo marca como resuelto.";
   }
   return fn(a);
 }
@@ -641,12 +812,17 @@ function itemActions(
   csrf: string | undefined,
 ): string {
   if (estado !== "pending" || csrf === undefined) return "";
-  const csrfField = `<input type="hidden" name="csrf" value="${esc(csrf)}">`;
-  const descartar = `<form method="post" action="/ui/review/${esc(it.id)}/resolve" class="inline-form">
-        ${csrfField}
-        <input type="hidden" name="resolucion" value="dismissed">
-        <button type="submit" class="secundario">Descartar</button>
-      </form>`;
+  // htmx (D15 fase 2): el POST reemplaza solo #review-main. Sin JS el
+  // form POST clásico sigue funcionando (degradación elegante).
+  const hx = 'hx-target="#review-main" hx-swap="outerHTML"';
+  const descartar = form({
+    action: `/ui/review/${esc(it.id)}/resolve`,
+    csrf,
+    hidden: { resolucion: "dismissed" },
+    cls: "form__actions",
+    attrs: `hx-post="/ui/review/${esc(it.id)}/resolve" ${hx}`,
+    children: btn({ variant: "quiet", small: true, children: "Descartar" }),
+  });
 
   if (!esContradiccion(it)) {
     // En un duplicado con dos records, además de aceptar la sugerencia
@@ -656,47 +832,79 @@ function itemActions(
     const target = it.record_ids[1];
     const update =
       it.kind === "duplicate" && it.record_ids.length >= 2 && target !== undefined
-        ? ` <form method="post" action="/ui/review/${esc(it.id)}/action" class="inline-form">
-              ${csrfField}
-              <input type="hidden" name="accion" value="update">
-              <input type="hidden" name="record_id" value="${esc(target)}">
-              <button type="submit" class="secundario">Quedarme con el texto nuevo</button>
-            </form>`
+        ? form({
+            action: `/ui/review/${esc(it.id)}/action`,
+            csrf,
+            hidden: { accion: "update", record_id: target },
+            cls: "form__actions",
+            attrs: `hx-post="/ui/review/${esc(it.id)}/action" ${hx}`,
+            children: btn({
+              variant: "quiet",
+              small: true,
+              children: "Quedarme con el texto nuevo",
+            }),
+          })
         : "";
-    return `<form class="acciones" method="post" action="/ui/review/${esc(it.id)}/resolve">
-        ${csrfField}
-        <button type="submit" name="resolucion" value="accepted">Aceptar</button>
-        <button type="submit" name="resolucion" value="dismissed" class="secundario">Descartar</button>
-      </form>${update ? `<div class="acciones">${update}</div>` : ""}`;
+    return `<div class="form__actions">
+        ${form({
+          action: `/ui/review/${esc(it.id)}/resolve`,
+          csrf,
+          cls: "form__actions",
+          attrs: `hx-post="/ui/review/${esc(it.id)}/resolve" ${hx}`,
+          children:
+            btn({ variant: "primary", small: true, name: "resolucion", value: "accepted", children: "Aceptar" }) +
+            btn({ variant: "quiet", small: true, name: "resolucion", value: "dismissed", children: "Descartar" }),
+        })}
+        ${update}
+      </div>`;
   }
 
   const filas = it.record_ids
     .map(
-      (rid) => `<div class="acciones">
-        <span class="small muted">«${recLabel(rid)}</span>
-        <form method="post" action="/ui/review/${esc(it.id)}/contradiction" class="inline-form">
-          ${csrfField}
-          <input type="hidden" name="accion" value="keep">
-          <input type="hidden" name="record_id" value="${esc(rid)}">
-          <button type="submit">✓ esta es la correcta</button>
-        </form>
-        <form method="post" action="/ui/review/${esc(it.id)}/contradiction" class="inline-form">
-          ${csrfField}
-          <input type="hidden" name="accion" value="retire">
-          <input type="hidden" name="record_id" value="${esc(rid)}">
-          <button type="submit" class="secundario">✗ retirar</button>
-        </form>
+      (rid) => `<div class="form__actions">
+        <span class="hint mono">«${recLabel(rid)}</span>
+        ${form({
+          action: `/ui/review/${esc(it.id)}/contradiction`,
+          csrf,
+          hidden: { accion: "keep", record_id: rid },
+          cls: "form__actions",
+          attrs: `hx-post="/ui/review/${esc(it.id)}/contradiction" ${hx}`,
+          children: btn({
+            variant: "primary",
+            small: true,
+            children: "✓ esta es la correcta",
+          }),
+        })}
+        ${form({
+          action: `/ui/review/${esc(it.id)}/contradiction`,
+          csrf,
+          hidden: { accion: "retire", record_id: rid },
+          cls: "form__actions",
+          attrs: `hx-post="/ui/review/${esc(it.id)}/contradiction" ${hx}`,
+          children: btn({
+            variant: "danger",
+            small: true,
+            children: "✗ retirar",
+          }),
+        })}
       </div>`,
     )
     .join("");
-  return `<div class="stack">
+  return `<div class="form">
       ${filas}
-      <div class="acciones">
-        <form method="post" action="/ui/review/${esc(it.id)}/contradiction" class="inline-form">
-          ${csrfField}
-          <input type="hidden" name="accion" value="both">
-          <button type="submit">Ambas son válidas (disputed)</button>
-        </form>
+      <div class="form__actions">
+        ${form({
+          action: `/ui/review/${esc(it.id)}/contradiction`,
+          csrf,
+          hidden: { accion: "both" },
+          cls: "form__actions",
+          attrs: `hx-post="/ui/review/${esc(it.id)}/contradiction" ${hx}`,
+          children: btn({
+            variant: "primary",
+            small: true,
+            children: "Ambas son válidas (disputed)",
+          }),
+        })}
         ${descartar}
       </div>
     </div>`;
@@ -706,7 +914,12 @@ export function reviewView(
   items: ReviewQueueItemDTO[],
   pendientesTotal: number,
   estado: string,
-  opts: { csrf?: string; flash?: { ok?: string; errors?: string[] } } = {},
+  opts: {
+    csrf?: string;
+    flash?: { ok?: string; errors?: string[] };
+    /** Solo el fragmento actualizable (htmx, D15 fase 2): flash + filtros + lista. */
+    fragment?: boolean;
+  } = {},
 ): string {
   // El contador refleja lo que se está viendo: pendientes (cola viva) o
   // el listado accepted/dismissed (P2 review H7: no confundir).
@@ -715,63 +928,76 @@ export function reviewView(
     estado === "pending" ? "Cola de revisión" : `Revisión (${estado})`;
   const list =
     items.length === 0
-      ? `<p class="muted">No hay items ${esc(estado)}.</p>`
-      : `<ul class="plain">${items
+      ? empty({
+          glyph: "✓",
+          title: `No hay items ${esc(estado)}`,
+        })
+      : items
           .map((it) => {
             const candidato =
               it.candidato_texto !== undefined
-                ? `<div class="small muted">contra: «${esc(truncate(it.candidato_texto, 200))}»</div>`
+                ? `<p class="hint">contra: «${esc(truncate(it.candidato_texto, 200))}»</p>`
                 : "";
             const acciones = itemActions(it, estado, opts.csrf);
-            return `<li>
-          <span class="badge badge-tipo">${esc(it.kind)}</span>
-          ${it.confidence !== null ? `<span class="score small">conf ${it.confidence.toFixed(2)}</span>` : ""}
-          <div>${esc(it.resumen)}</div>
+            return `<div class="panel">
+        <div class="panel__head">
+          ${chip(it.kind, { mono: true })}
+          ${it.confidence !== null ? `<span class="score">conf ${it.confidence.toFixed(2)}</span>` : ""}
+          <span class="fold__meta">${fmtDateTime(it.creado_en)}</span>
+        </div>
+        <div class="panel__body">
+          <p>${esc(it.resumen)}</p>
           ${candidato}
           ${
             it.record_ids.length > 0
-              ? `<div class="small">records: ${it.record_ids
-                  .map(
-                    (id) =>
-                      `<a href="/ui/records/${esc(id)}">${esc(id.slice(0, 8))}…</a>`,
-                  )
-                  .join(" ")}</div>`
+              ? `<p class="hint">records: ${it.record_ids
+                  .map((id) => `<a href="/ui/records/${esc(id)}">${recLabel(id)}</a>`)
+                  .join(" ")}</p>`
               : ""
           }
           ${
             estado === "pending"
-              ? `<div class="small muted">${esContradiccion(it) ? "Dos caras que se contradicen: elegí cuál sostener, o dejá constancia de que ambas valen." : accionLegible(it)}</div>`
-              : ""}
+              ? `<p class="hint">${
+                  esContradiccion(it)
+                    ? "Dos caras que se contradicen: elegí cuál sostener, o dejá constancia de que ambas valen."
+                    : accionLegible(it)
+                }</p>`
+              : ""
+          }
           ${acciones}
-          <div class="muted small">${fmtDateTime(it.creado_en)}</div>
-        </li>`;
+        </div>
+      </div>`;
           })
-          .join("\n        ")}</ul>`;
+          .join("\n");
 
-  const flash =
-    opts.flash?.ok !== undefined
-      ? `<p class="banner ok">${esc(opts.flash.ok)}</p>`
-      : (opts.flash?.errors ?? [])
-          .map((e) => `<p class="banner">${esc(e)}</p>`)
-          .join("");
-
-  return layout(
-    `<h1>${etiqueta} <span class="count-pill${mostrado === 0 ? " cero" : ""}">${mostrado}</span></h1>
-    ${flash}
-    <p class="muted small">Aceptar ejecuta la acción sugerida (y queda auditado con tu decisión);
+  const main = `<div id="review-main">
+    ${flashNote(opts.flash ?? {})}
+    <p class="section__lead">Aceptar ejecuta la acción sugerida (y queda auditado con tu decisión);
       descartar solo archiva el item. Nada se borra: el histórico queda en <code>accepted</code>/<code>dismissed</code>.</p>
-    <form class="filtros" method="GET" action="/ui/review">
-      <label>estado
-        <select name="estado">
-          ${["pending", "accepted", "dismissed"]
-            .map((s) => `<option value="${s}"${estado === s ? " selected" : ""}>${s}</option>`)
-            .join("")}
-        </select>
-      </label>
-      <button type="submit">Ver</button>
-    </form>
-    ${list}`,
-    { title: "Revisión — Agent Memory Hub", active: "/ui/review" },
+    <div class="layout layout--single"><div class="layout__main">
+      ${formRow({
+        action: "/ui/review",
+        attrs:
+          'hx-get="/ui/review" hx-trigger="change, submit" hx-target="#review-main" hx-swap="outerHTML" hx-push-url="true"',
+        children: `
+        ${selectField({
+          label: "estado",
+          name: "estado",
+          options: ["pending", "accepted", "dismissed"].map((s) => ({
+            value: s,
+            selected: estado === s,
+          })),
+        })}
+        ${btn({ children: "Ver" })}`,
+      })}
+      ${list}
+    </div></div>
+  </div>`;
+  if (opts.fragment === true) return main;
+  return layout(
+    `${pageHead({ title: etiqueta, stats: stats([{ label: estado, value: mostrado }]) })}
+    ${main}`,
+    { title: "Revisión — Agent Memory Hub", active: "/ui/review", hx: true },
   );
 }
 
@@ -806,46 +1032,21 @@ export interface SettingsFlash {
   errors?: string[];
 }
 
-function field(
-  label: string,
-  name: string,
-  value: string,
-  opts: {
-    type?: string;
-    placeholder?: string;
-    required?: boolean;
-    min?: number;
-    max?: number;
-    /** Necesario para decimales: sin esto el navegador asume step=1. */
-    step?: string | number;
-    hint?: string;
-  } = {},
-): string {
-  const attrs = [
-    `name="${esc(name)}"`,
-    `type="${esc(opts.type ?? "text")}"`,
-    `value="${esc(value)}"`,
-    opts.placeholder ? `placeholder="${esc(opts.placeholder)}"` : "",
-    opts.required ? "required" : "",
-    opts.min !== undefined ? `min="${opts.min}"` : "",
-    opts.max !== undefined ? `max="${opts.max}"` : "",
-    opts.step !== undefined ? `step="${esc(String(opts.step))}"` : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-  return `<label>${esc(label)}
-        <input ${attrs}>
-      </label>${opts.hint ? `<p class="muted small">${opts.hint}</p>` : ""}`;
-}
-
 function apiKeyField(hasApiKey: boolean, label: string): string {
-  return `<label>${esc(label)} (API key)
-        <input name="api_key" type="password" autocomplete="new-password"
-               placeholder="${hasApiKey ? "(guardada: dejar vacío para conservar)" : "(sin configurar)"}">
-      </label>
-      <label class="small check"><input type="checkbox" name="clear_api_key" value="1">
-        borrar la API key guardada</label>
-      <p class="muted small">Si está seteada, el hub envía
+  return `${field({
+    label: `${label} (API key)`,
+    name: "api_key",
+    type: "password",
+    placeholder: hasApiKey
+      ? "(guardada: dejar vacío para conservar)"
+      : "(sin configurar)",
+    autocomplete: "new-password",
+  })}
+      ${check({
+        name: "clear_api_key",
+        label: "borrar la API key guardada",
+      })}
+      <p class="hint">Si está seteada, el hub envía
         <code>Authorization: Bearer &lt;key&gt;</code>. Nunca se vuelve a mostrar en la UI.</p>`;
 }
 
@@ -853,28 +1054,27 @@ function schedulePreview(s: SettingsSnapshot): string {
   try {
     const runs = nextRuns(parseCron(s.schedule.cron), new Date(), 3);
     if (runs.length === 0) {
-      return `<p class="muted small">Con el cron guardado no hay corridas en el próximo año.</p>`;
+      return `<p class="hint">Con el cron guardado no hay corridas en el próximo año.</p>`;
     }
-    return `<p class="small">Próximas corridas (hora local):</p>
-      <ul class="plain">${runs
-        .map((r) => `<li>${esc(fmtLocalDateTime(r))}</li>`)
-        .join("\n        ")}</ul>`;
+    return `<p class="hint">Próximas corridas (hora local):</p>
+      <ul class="record-list">${runs
+        .map((r) => `<li><span class="mono">${esc(fmtLocalDateTime(r))}</span></li>`)
+        .join("\n  ")}</ul>`;
   } catch {
-    return `<p class="muted small">El cron guardado no es válido; el scheduler no correrá.</p>`;
+    return `<p class="hint">El cron guardado no es válido; el scheduler no correrá.</p>`;
   }
 }
 
 function lastJobBlock(job: LastCuratorJob | null): string {
   if (!job) {
-    return `<p class="muted">Todavía no hay ninguna corrida del curador.</p>`;
+    return `<p class="hint">Todavía no hay ninguna corrida del curador.</p>`;
   }
   const when = job.finished_at ?? job.scheduled_at;
-  return `<div class="meta">
-      <span class="badge badge-tipo">${esc(job.status)}</span>
-      <span class="muted small">${fmtLocalDateTime(when)}</span>
-      <span class="muted small">job ${esc(job.id.slice(0, 8))}…</span>
-    </div>
-    ${job.error ? `<p class="banner"><strong>error:</strong> ${esc(job.error)}</p>` : ""}`;
+  return `<p>${chip(job.status, { mono: true })}
+      <span class="hint">${fmtLocalDateTime(when)}</span>
+      <span class="hint">job <span class="mono">${esc(job.id.slice(0, 8))}…</span></span>
+    </p>
+    ${job.error ? note({ kind: "danger", title: "error", children: esc(job.error) }) : ""}`;
 }
 
 export function settingsView(
@@ -916,205 +1116,271 @@ export function settingsView(
     dirs: s.ingest.dirs.join("\n"),
   };
 
-  const csrfField = opts.csrf
-    ? `<input type="hidden" name="csrf" value="${esc(opts.csrf)}">`
-    : "";
-  const draftField = opts.draft
-    ? `<input type="hidden" name="draft" value="${esc(opts.draft)}">`
-    : "";
+  const hidden: Record<string, string> = {};
+  if (opts.csrf !== undefined) hidden.csrf = esc(opts.csrf);
+  if (opts.draft !== undefined) hidden.draft = esc(opts.draft);
   const models = opts.models ?? [];
   const modelField =
     models.length > 0
-      ? `<label>Modelo
-          <select name="model">
-            ${models
-              .map(
-                (m) =>
-                  `<option value="${esc(m)}"${m === curator.model ? " selected" : ""}>${esc(m)}</option>`,
-              )
-              .join("\n            ")}
-          </select>
-        </label>
-        <p class="muted small">${models.length} modelo(s) del endpoint.
+      ? `${selectField({
+          label: "Modelo",
+          name: "model",
+          options: models.map((m) => ({ value: m, selected: m === curator.model })),
+        })}
+        <p class="hint">${models.length} modelo(s) del endpoint.
           La API key ingresada se usará al guardar (no se muestra).
           <a href="/ui/config">Editar modelo manualmente</a>.</p>`
-      : field("Modelo", "model", curator.model, {
+      : field({
+          label: "Modelo",
+          name: "model",
+          value: curator.model,
           placeholder: "deepseek-chat",
           hint: "Escribilo a mano o usá <strong>Ver modelos</strong> para descubrirlos desde el endpoint.",
         });
 
-  const flash = opts.flash?.errors?.length
-    ? `<div class="banner"><strong>No se guardó:</strong>
-        <ul class="plain">${opts.flash.errors
-          .map((e) => `<li>${esc(e)}</li>`)
-          .join("")}</ul>
-      </div>`
+  const flashBlock = opts.flash?.errors?.length
+    ? note({
+        kind: "danger",
+        title: "No se guardó",
+        children: `<ul>${opts.flash.errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>`,
+      })
     : opts.flash?.ok
-      ? `<p class="banner ok">${esc(opts.flash.ok)}</p>`
+      ? note({ kind: "ok", children: esc(opts.flash.ok) })
       : "";
 
   return layout(
-    `<h1>Configuración</h1>
-    ${flash}
-    <p class="muted small">Los cambios se guardan en la base del hub y aplican
-      en la próxima corrida. El schedule se re-lee cada 30 s, sin reiniciar.</p>
+    `${pageHead({
+      title: "Configuración",
+      sub: "Los cambios se guardan en la base del hub y aplican en la próxima corrida. El schedule se re-lee cada 30 s, sin reiniciar.",
+    })}
+    ${flashBlock}
+    <div class="layout layout--single"><div class="layout__main">
 
-    <section class="block">
-      <h2>Modelos del curador</h2>
-      <div class="card">
-        <h3>Embeddings (in-process)</h3>
-        <div class="meta">
-          <span class="badge badge-tipo">${esc(s.embedding.model_id)}</span>
-          <span class="muted small">${s.embedding.dim} dims</span>
-        </div>
-        <p class="muted small">Solo lectura desde la UI: cambiar el modelo de
-          embeddings exige reindexar la base (D4).</p>
-      </div>
+    ${section({
+      id: "t-modelos",
+      title: "Modelos del curador",
+      children: `
+      ${facts([
+        [
+          "Embeddings",
+          `${chip(s.embedding.model_id, { mono: true })} <span class="hint">${s.embedding.dim} dims</span>`,
+        ],
+      ])}
+      <p class="hint">Solo lectura desde la UI: cambiar el modelo de
+        embeddings exige reindexar la base (D4).</p>
 
-      <form class="stack" method="POST" action="/ui/config/curator">
-        ${csrfField}
-        ${draftField}
-        <h3>LLM generativo (OpenAI-compatible)</h3>
-        ${field("URL del endpoint", "url", curator.url, {
+      <h3>LLM generativo (OpenAI-compatible)</h3>
+      ${form({
+        action: "/ui/config/curator",
+        hidden,
+        children: `
+        ${field({
+          label: "URL del endpoint",
+          name: "url",
+          value: curator.url,
           placeholder: "https://api.deepseek.com",
           hint: "Acepta la base (<code>https://api.deepseek.com</code>, <code>http://localhost:4000</code>), <code>.../v1</code> o el endpoint completo <code>/chat/completions</code>: se normaliza sola. Vacío = curador sin LLM (solo corre <code>estados</code>).",
         })}
         ${modelField}
         ${apiKeyField(s.curator.hasApiKey, "LLM")}
-        ${field("Timeout por corrida (ms)", "timeout_ms", curator.timeout_ms, {
+        ${field({
+          label: "Timeout por corrida (ms)",
+          name: "timeout_ms",
+          value: curator.timeout_ms,
           type: "number",
           min: 0,
           max: CURATOR_MAX_TIMEOUT_MS,
           hint: "<code>0</code> = sin timeout.",
         })}
-        <div class="acciones">
-          <button type="submit">Guardar LLM</button>
-          <button type="submit" formaction="/ui/config/curator/test"
-                  formnovalidate>Probar conexión</button>
-          <button type="submit" formaction="/ui/config/curator/models"
-                  formnovalidate>Ver modelos</button>
+        <div class="form__actions">
+          ${btn({ variant: "primary", children: "Guardar LLM" })}
+          ${btn({
+            children: "Probar conexión",
+            attrs: 'formaction="/ui/config/curator/test" formnovalidate',
+          })}
+          ${btn({
+            children: "Ver modelos",
+            attrs: 'formaction="/ui/config/curator/models" formnovalidate',
+          })}
         </div>
-        <p class="muted small">Probar y ver modelos usan los valores de este
-          formulario (no hace falta guardar) y no persisten nada.</p>
-      </form>
+        <p class="hint">Probar y ver modelos usan los valores de este
+          formulario (no hace falta guardar) y no persisten nada.</p>`,
+      })}
 
-      <form class="stack" method="POST" action="/ui/config/decision">
-        ${csrfField}
-        <h3>Decision provider (Jev/System One)</h3>
-        ${field("Provider", "provider", decision.provider, {
+      <h3>Decision provider (Jev/System One)</h3>
+      ${form({
+        action: "/ui/config/decision",
+        hidden,
+        children: `
+        ${field({
+          label: "Provider",
+          name: "provider",
+          value: decision.provider,
           placeholder: "jev",
           hint: "<code>jev</code>/<code>typesafe</code> usa el contrato real de TypeSafe System One (<code>POST /v1/systemone</code>). Otro id usa el contrato legacy <code>POST {question}</code>.",
         })}
-        ${field("Modelo (TypeSafe)", "model", decision.model, {
+        ${field({
+          label: "Modelo (TypeSafe)",
+          name: "model",
+          value: decision.model,
           placeholder: "jev-latest",
           hint: "Nombre de <code>GET https://api.typesafe.ai/v1/models</code> (ej. <code>jev-latest</code>). El legacy lo ignora.",
         })}
-        ${field("URL del endpoint", "url", decision.url, {
+        ${field({
+          label: "URL del endpoint",
+          name: "url",
+          value: decision.url,
           placeholder: "https://api.typesafe.ai",
           hint: "TypeSafe: base o <code>/v1/systemone</code> (se completa sola). Legacy: tu endpoint <code>POST {question}</code>.",
         })}
         ${apiKeyField(s.decision.hasApiKey, "Decision provider")}
-        ${field("Umbral alto", "high", decision.high, {
+        ${field({
+          label: "Umbral alto",
+          name: "high",
+          value: decision.high,
           type: "number",
           min: 0,
           max: 1,
           step: "any",
           hint: "0 a 1, admite decimales (ej. 0.85). ≥ alto: acción autónoma auditada.",
         })}
-        ${field("Umbral bajo", "low", decision.low, {
+        ${field({
+          label: "Umbral bajo",
+          name: "low",
+          value: decision.low,
           type: "number",
           min: 0,
           max: 1,
           step: "any",
           hint: "0 a 1, admite decimales (ej. 0.45). Entre bajo y alto: va a la cola de revisión; debe ser &lt; alto.",
         })}
-        <div class="acciones">
-          <button type="submit">Guardar decisiones</button>
-          <button type="submit" formaction="/ui/config/decision/test"
-                  formnovalidate>Probar conexión</button>
+        <div class="form__actions">
+          ${btn({ variant: "primary", children: "Guardar decisiones" })}
+          ${btn({
+            children: "Probar conexión",
+            attrs: 'formaction="/ui/config/decision/test" formnovalidate',
+          })}
         </div>
-        <p class="muted small">El probe usa los valores de este formulario y
-          hace una pregunta trivial real; no persiste nada.</p>
-      </form>
-    </section>
+        <p class="hint">El probe usa los valores de este formulario y
+          hace una pregunta trivial real; no persiste nada.</p>`,
+      })}`,
+    })}
 
-    <section class="block">
-      <h2>Horario del curador</h2>
-      <form class="stack" method="POST" action="/ui/config/schedule">
-        ${csrfField}
-        <label class="check"><input type="checkbox" name="enabled" value="1"${schedule.enabled ? " checked" : ""}>
-          activar el schedule</label>
-        ${field("Cron (minuto hora día mes día-semana)", "cron", schedule.cron, {
+    ${section({
+      id: "t-horario",
+      title: "Horario del curador",
+      children: `
+      ${form({
+        action: "/ui/config/schedule",
+        hidden,
+        children: `
+        ${check({
+          name: "enabled",
+          label: "activar el schedule",
+          checked: schedule.enabled,
+        })}
+        ${field({
+          label: "Cron (minuto hora día mes día-semana)",
+          name: "cron",
+          value: schedule.cron,
           placeholder: "0 3 * * *",
           required: true,
           hint: "5 campos, hora local del proceso. Ejemplos: <code>0 3 * * *</code> (diario 03:00), <code>*/30 * * * *</code> (cada 30 min), <code>0 2 * * 1-5</code> (L-V 02:00).",
         })}
-        <button type="submit">Guardar horario</button>
-      </form>
-      <div class="card">
-        <h3>Estado del schedule</h3>
-        <p class="muted small">Guardado: ${schedule.enabled ? "activo" : "desactivado"} · <code>${esc(s.schedule.cron)}</code> · zona local del proceso</p>
-        ${schedulePreview(s)}
-      </div>
-      <div class="card">
-        <h3>Última corrida</h3>
-        ${lastJobBlock(s.lastJob)}
-        <p class="muted small">Para forzar una corrida ahora:
-          <code>amh curate</code> o la tool MCP <code>run_curator</code>.</p>
-      </div>
-    </section>
+        <div class="form__actions">${btn({ variant: "primary", children: "Guardar horario" })}</div>`,
+      })}
+      ${fold({
+        summary: "Estado del schedule",
+        meta: `${schedule.enabled ? "activo" : "desactivado"} · ${s.schedule.cron}`,
+        open: true,
+        children: `<p class="hint">zona local del proceso</p>${schedulePreview(s)}`,
+      })}
+      ${fold({
+        summary: "Última corrida",
+        open: true,
+        children: `${lastJobBlock(s.lastJob)}
+        <p class="hint">Para forzar una corrida ahora:
+          <code>amh curate</code> o la tool MCP <code>run_curator</code>.</p>`,
+      })}`,
+    })}
 
-    <section class="block">
-      <h2>Ingesta y retención</h2>
-      <p class="muted small">El hub lee los <code>.jsonl</code> que los agentes ya
+    ${section({
+      id: "t-ingesta",
+      title: "Ingesta y retención",
+      children: `
+      <p class="section__lead">El hub lee los <code>.jsonl</code> que los agentes ya
         escriben en disco (sin hooks). Corre al arrancar y antes de cada corrida
         programada del curador.</p>
-      <form class="stack" method="POST" action="/ui/config/ingest">
-        ${csrfField}
-        <label class="check"><input type="checkbox" name="enabled" value="1"${ingest.enabled ? " checked" : ""}>
-          capturar transcripts automáticamente</label>
-        ${field("Ventana (días)", "window_days", ingest.window_days, {
+      ${form({
+        action: "/ui/config/ingest",
+        hidden,
+        children: `
+        ${check({
+          name: "enabled",
+          label: "capturar transcripts automáticamente",
+          checked: ingest.enabled,
+        })}
+        ${field({
+          label: "Ventana (días)",
+          name: "window_days",
+          value: ingest.window_days,
           type: "number",
           min: 1,
           max: 3650,
           required: true,
           hint: "Solo se ingieren turnos de los últimos N días. Es el único filtro por defecto (no se filtra por rutas: un proyecto renombrado tiene un cwd que ya no existe y esa es la memoria que más sirve).",
         })}
-        ${field("Retención (días, 0 = nunca archivar)", "retention_days", ingest.retention_days, {
+        ${field({
+          label: "Retención (días, 0 = nunca archivar)",
+          name: "retention_days",
+          value: ingest.retention_days,
           type: "number",
           min: 0,
           max: 3650,
           required: true,
           hint: "A los N días el texto sale de la base y se mueve a un archivo restaurable. Nada se borra: <code>amh raw restore &lt;id&gt;</code> o el botón de <code>/ui/raw/:id</code> lo repone.",
         })}
-        ${field("Tope por turno (caracteres)", "cap_chars", ingest.cap_chars, {
+        ${field({
+          label: "Tope por turno (caracteres)",
+          name: "cap_chars",
+          value: ingest.cap_chars,
           type: "number",
           min: 200,
           max: 200000,
           required: true,
         })}
-        ${field("Directorio del archivo", "archive_dir", ingest.archive_dir, {
+        ${field({
+          label: "Directorio del archivo",
+          name: "archive_dir",
+          value: ingest.archive_dir,
           placeholder: "(default: <data-dir>/archive)",
           hint: "Para mandar el archivo a otro disco o un NAS. Vacío = dentro del data dir.",
         })}
-        <label>Directorios extra (un harness que no detectamos, una ruta por línea)
-          <textarea name="dirs" rows="3" placeholder="/ruta/a/sesiones">${esc(ingest.dirs)}</textarea>
-        </label>
-        <p class="muted small">Los harness conocidos (pi, Claude Code, Codex) se
+        ${textareaField({
+          label: "Directorios extra (un harness que no detectamos, una ruta por línea)",
+          name: "dirs",
+          value: esc(ingest.dirs),
+          rows: 3,
+          placeholder: "/ruta/a/sesiones",
+        })}
+        <p class="hint">Los harness conocidos (pi, Claude Code, Codex) se
           detectan solos; acá solo van los que no.</p>
-        <button type="submit">Guardar ingesta</button>
-      </form>
-      <div class="card">
-        <h3>Estado guardado</h3>
-        <p class="muted small">
+        <div class="form__actions">${btn({ variant: "primary", children: "Guardar ingesta" })}</div>`,
+      })}
+      ${fold({
+        summary: "Estado guardado",
+        open: true,
+        children: `<p class="hint">
           ${s.ingest.enabled ? "captura activa" : "captura desactivada"} ·
           ventana ${s.ingest.window_days} días ·
           retención ${s.ingest.retention_days === 0 ? "desactivada" : `${s.ingest.retention_days} días`} ·
           archivo <code>${esc(s.ingest.archive_dir || "(data-dir)/archive")}</code>
         </p>
-        <p class="muted small">Estado real y medición: <a href="/ui/estado">/ui/estado</a>.</p>
-      </div>
-    </section>`,
+        <p class="hint">Estado real y medición: <a href="/ui/estado">/ui/estado</a>.</p>`,
+      })}`,
+    })}
+
+    </div></div>`,
     { title: "Configuración — Agent Memory Hub", active: "/ui/config" },
   );
 }
@@ -1161,28 +1427,20 @@ export interface EstadoData {
 
 type StepStatus = "done" | "todo" | "optional" | "blocked";
 
-const CHIP: Record<StepStatus, { label: string; cls: string }> = {
-  done: { label: "listo", cls: "chip chip-done" },
-  todo: { label: "pendiente", cls: "chip chip-todo" },
-  optional: { label: "opcional", cls: "chip chip-optional" },
-  blocked: { label: "no disponible aún", cls: "chip chip-blocked" },
+const STEP_MARK: Record<StepStatus, string> = {
+  done: `<span class="tag tag--ok"><span class="tag__glyph" aria-hidden="true">✓</span>listo</span>`,
+  todo: `<span class="tag tag--warn"><span class="tag__glyph" aria-hidden="true">!</span>pendiente</span>`,
+  optional: `<span class="chip">opcional</span>`,
+  blocked: `<span class="chip">no disponible aún</span>`,
 };
 
-function step(
-  n: number,
-  title: string,
-  status: StepStatus,
-  body: string,
-): string {
-  const chip = CHIP[status];
-  return `<article class="card step" id="paso-${n}" data-status="${status}">
-  <h3>${n}. ${esc(title)} <span class="${chip.cls}">${chip.label}</span></h3>
+function step(n: number, title: string, status: StepStatus, body: string): string {
+  return `<article class="panel" id="paso-${n}" data-status="${status}">
+  <div class="panel__head"><h3>${n}. ${esc(title)}</h3>${STEP_MARK[status]}</div>
+  <div class="panel__body">
   ${body}
+  </div>
 </article>`;
-}
-
-function code(text: string): string {
-  return `<pre><code>${esc(text)}</code></pre>`;
 }
 
 /** Snippets de conexión con los valores REALES del hub. */
@@ -1237,8 +1495,14 @@ export function estadoView(d: EstadoData): string {
   const next = statuses.find((x) => !x.done);
   const nextBanner =
     next === undefined
-      ? `<p class="banner ok">Todo lo indispensable está listo. La memoria se llena y se destila sola.</p>`
-      : `<p class="banner">Siguiente paso: <a href="#paso-${next.n}">${esc(next.label)}</a></p>`;
+      ? note({
+          kind: "ok",
+          children: "Todo lo indispensable está listo. La memoria se llena y se destila sola.",
+        })
+      : note({
+          kind: "warn",
+          children: `Siguiente paso: <a href="#paso-${next.n}">${esc(next.label)}</a>`,
+        });
 
   const mcpLine = d.mcp.everConnected
     ? `sí — ${d.mcp.activeSessions} sesión(es) activa(s)` +
@@ -1249,99 +1513,131 @@ export function estadoView(d: EstadoData): string {
 
   const ingest =
     d.plan === null
-      ? `<p class="muted">Todavía no se midió cuánto hay en disco (es opcional: la captura ya corre sola).</p>
-         <p><a class="button" href="/ui/estado?scan=1">Medir ahora</a>
-            <span class="muted small">lee los transcripts locales; no escribe nada</span></p>`
+      ? `<p class="hint">Todavía no se midió cuánto hay en disco (es opcional: la captura ya corre sola).</p>
+         <p>${btn({ href: "/ui/estado?scan=1", children: "Medir ahora" })}
+            <span class="hint">lee los transcripts locales; no escribe nada</span></p>`
       : renderIngest(d.plan, d.ingestWritable, d.csrf);
 
-  const flash =
-    d.flash?.ok !== undefined
-      ? `<p class="banner ok">${esc(d.flash.ok)}</p>`
-      : (d.flash?.errors ?? [])
-          .map((e) => `<p class="banner">${esc(e)}</p>`)
-          .join("");
-
   return layout(
-    `<h1>Estado y puesta en marcha</h1>
-  ${flash}
-  ${nextBanner}
+    `${pageHead({
+      title: "Estado y puesta en marcha",
+      stats: stats([
+        { label: "raws", value: s.raws },
+        { label: "records", value: s.records },
+        { label: "tracks", value: s.tracks },
+        { label: "profile", value: s.profileVersion === null ? "—" : `v${s.profileVersion}` },
+        { label: "revisión pendiente", value: s.reviewPending },
+      ]),
+    })}
+    ${flashNote(d.flash ?? {})}
+    ${nextBanner}
 
-  <section class="block">
-    <h2>Resumen</h2>
-    <p class="meta">
-      <span>raws <strong>${s.raws}</strong></span>
-      <span>records <strong>${s.records}</strong></span>
-      <span>tracks <strong>${s.tracks}</strong></span>
-      <span>profile <strong>${s.profileVersion === null ? "—" : `v${s.profileVersion}`}</strong></span>
-      <span>revisión pendiente <strong>${s.reviewPending}</strong></span>
-    </p>
-    <p class="muted small">versión ${esc(d.version)} · data dir <code>${esc(d.dataDir)}</code> · modelo <code>${esc(d.model.id)}</code>${d.model.cached ? " (cacheado)" : " (sin cachear)"}</p>
-  </section>
+    <div class="layout layout--single"><div class="layout__main">
 
-  <section class="block">
-    <h2>Pasos</h2>
-    ${step(
-      1,
-      "Hub y modelo de embeddings",
-      d.model.cached ? "done" : "todo",
-      `<p>El hub abre el data dir, aplica migraciones y deja el modelo de embeddings cacheado (sin él, ni recordar ni buscar funcionan).</p>
-       <p class="meta"><span>migraciones aplicadas <strong>${d.migrationsApplied}</strong></span><span>modelo <strong>${d.model.cached ? "cacheado" : "falta"}</strong></span></p>
-       ${d.model.cached ? "" : code("amh init")}`,
-    )}
-    ${step(
-      2,
-      "Modelos del curador (opcional)",
-      providersOk ? "done" : "optional",
-      `<p>Sin esto la memoria <strong>funciona igual</strong>: se pueden guardar y buscar records. Lo que no corre es el destilado (tracks, profile, dedupe por juicio).</p>
-       <p class="meta"><span>LLM <strong>${d.providers.curator.configured ? esc(d.providers.curator.model || d.providers.curator.url) : "sin configurar"}</strong></span><span>decisiones <strong>${d.providers.decision.configured ? esc(d.providers.decision.provider || d.providers.decision.url) : "sin configurar"}</strong></span><span>schedule <strong>${d.providers.schedule.enabled ? esc(d.providers.schedule.cron) : "desactivado"}</strong></span></p>
+    ${section({
+      id: "t-resumen",
+      title: "Resumen",
+      children: `
+      ${kvList([
+        ["versión", esc(d.version)],
+        ["data dir", `<code>${esc(d.dataDir)}</code>`],
+        ["modelo", `<code>${esc(d.model.id)}</code> (${d.model.cached ? "cacheado" : "sin cachear"})`],
+      ])}
+      <p class="hint">migraciones aplicadas: <strong>${d.migrationsApplied}</strong></p>`,
+    })}
+
+    ${section({
+      id: "t-pasos",
+      title: "Pasos",
+      children: `
+      <div class="form">
+      ${step(
+        1,
+        "Hub y modelo de embeddings",
+        d.model.cached ? "done" : "todo",
+        `<p>El hub abre el data dir, aplica migraciones y deja el modelo de embeddings cacheado (sin él, ni recordar ni buscar funcionan).</p>
+       ${kvList([
+         ["migraciones", String(d.migrationsApplied)],
+         ["modelo", d.model.cached ? "cacheado" : "falta"],
+       ])}
+       ${d.model.cached ? "" : codeBlock({ caption: "amh init", code: "amh init" })}`,
+      )}
+      ${step(
+        2,
+        "Modelos del curador (opcional)",
+        providersOk ? "done" : "optional",
+        `<p>Sin esto la memoria <strong>funciona igual</strong>: se pueden guardar y buscar records. Lo que no corre es el destilado (tracks, profile, dedupe por juicio).</p>
+       ${kvList([
+         ["LLM", d.providers.curator.configured ? esc(d.providers.curator.model || d.providers.curator.url) : "sin configurar"],
+         ["decisiones", d.providers.decision.configured ? esc(d.providers.decision.provider || d.providers.decision.url) : "sin configurar"],
+         ["schedule", d.providers.schedule.enabled ? esc(d.providers.schedule.cron) : "desactivado"],
+       ])}
        <p><a href="/ui/config">Configurar en /ui/config</a> (hay botón «Probar conexión»).</p>`,
-    )}
-    ${step(
-      3,
-      "Conectar tu agente",
-      d.mcp.everConnected ? "done" : "todo",
-      `<p>El harness no se conecta solo: hay que agregarle la entrada MCP una vez. Conecta al iniciar cada sesión.</p>
-       <p class="meta"><span>conexiones <strong>${esc(mcpLine)}</strong></span><span>endpoint <strong>${esc(snip.url)}</strong></span></p>
-       ${d.bind.hasToken ? `<p class="muted small">Hay token configurado: no se muestra acá. Copialo de <code>config.server.token</code> (<a href="/ui/config">/ui/config</a>).</p>` : ""}
-       <h4>pi</h4>${code(snip.pi)}
-       <h4>Claude Code</h4>${code(snip.claude)}
-       <h4>Cualquier otro cliente MCP</h4>${code(snip.json)}
-       <p class="muted small">Verificación rápida: <code>curl -fsS ${esc(snip.url.replace("/mcp", "/ui"))} -o /dev/null &amp;&amp; echo OK</code></p>`,
-    )}
-    ${step(
-      4,
-      "Primera memoria",
-      hayMemoria ? "done" : "todo",
-      `<p>Pedile al agente que guarde algo, o creá el primer record desde la API.</p>
+      )}
+      ${step(
+        3,
+        "Conectar tu agente",
+        d.mcp.everConnected ? "done" : "todo",
+        `<p>El harness no se conecta solo: hay que agregarle la entrada MCP una vez. Conecta al iniciar cada sesión.</p>
+       ${kvList([
+         ["conexiones", esc(mcpLine)],
+         ["endpoint", `<code>${esc(snip.url)}</code>`],
+       ])}
+       ${d.bind.hasToken ? `<p class="hint">Hay token configurado: no se muestra acá. Copialo de <code>config.server.token</code> (<a href="/ui/config">/ui/config</a>).</p>` : ""}
+       <h4>pi</h4>${codeBlock({ caption: "pi", code: snip.pi })}
+       <h4>Claude Code</h4>${codeBlock({ caption: "Claude Code", code: snip.claude })}
+       <h4>Cualquier otro cliente MCP</h4>${codeBlock({ caption: "mcpServers JSON", code: snip.json })}
+       <p class="hint">Verificación rápida: <code>curl -fsS ${esc(snip.url.replace("/mcp", "/ui"))} -o /dev/null &amp;&amp; echo OK</code></p>`,
+      )}
+      ${step(
+        4,
+        "Primera memoria",
+        hayMemoria ? "done" : "todo",
+        `<p>Pedile al agente que guarde algo, o creá el primer record desde la API.</p>
        ${hayMemoria
-         ? `<p class="meta"><span>último raw <strong>${s.lastRawAt ? fmtDateTime(s.lastRawAt) : "—"}</strong></span><span>último record <strong>${s.lastRecordAt ? fmtDateTime(s.lastRecordAt) : "—"}</strong></span></p>
-            <p><a href="/ui/records">Ver records</a> · <a href="/ui/search">Buscar</a></p>`
+         ? `${kvList([
+             ["último raw", s.lastRawAt ? fmtDateTime(s.lastRawAt) : "—"],
+             ["último record", s.lastRecordAt ? fmtDateTime(s.lastRecordAt) : "—"],
+           ])}
+           <p><a href="/ui/records">Ver records</a> · <a href="/ui/search">Buscar</a></p>`
          : `<p>Regla para el agente: <code>remember</code> para conclusiones, <code>capture</code> para material crudo, <code>search</code> antes de afirmar.</p>`}`,
-    )}
-    ${step(
-      5,
-      "Captura automática de transcripts",
-      d.ingestAvailable !== true
-        ? "blocked"
-        : (d.ingestTurns ?? 0) > 0
-          ? "done"
-          : "todo",
-      `<p>El hub lee los <code>.jsonl</code> que los agentes ya escriben en disco
+      )}
+      ${step(
+        5,
+        "Captura automática de transcripts",
+        d.ingestAvailable !== true
+          ? "blocked"
+          : (d.ingestTurns ?? 0) > 0
+            ? "done"
+            : "todo",
+        `<p>El hub lee los <code>.jsonl</code> que los agentes ya escriben en disco
         (sin hooks). Corre <strong>sola</strong>: al arrancar y en cada corrida del
         curador${d.ingestAvailable === true ? ' (activada en <a href="/ui/config">/ui/config</a>)' : ""}.</p>
-       ${d.ingestAvailable === true ? `<p class="meta"><span>raws ingeridos <strong>${d.ingestTurns ?? 0}</strong></span><span>última pasada <strong>${d.ingestLastAt ? fmtDateTime(d.ingestLastAt) : "nunca"}</strong></span></p>` : ""}
+       ${d.ingestAvailable === true ? kvList([
+         ["raws ingeridos", String(d.ingestTurns ?? 0)],
+         ["última pasada", d.ingestLastAt ? fmtDateTime(d.ingestLastAt) : "nunca"],
+       ]) : ""}
        ${ingest}`,
-    )}
-    ${step(
-      6,
-      "Correr el curador",
-      d.lastJob?.status === "done" ? "done" : "todo",
-      `<p>Destila los raws en records, y actualiza tracks y profile.</p>
-       ${d.lastJob ? `<p class="meta"><span>última corrida <strong>${esc(d.lastJob.status)}</strong></span><span>${d.lastJob.finished_at ? fmtDateTime(d.lastJob.finished_at) : "en curso"}</span>${d.lastJob.error ? `<span>error: ${esc(truncate(d.lastJob.error, 120))}</span>` : ""}</p>` : `<p class="muted">Todavía no corrió nunca.</p>`}
-       ${code("amh curate --tareas destilar,reconciliar")}
-       <p class="muted small">El schedule se configura en <a href="/ui/config">/ui/config</a>; si está desactivado, solo corre manualmente.</p>`,
-    )}
-  </section>`,
+      )}
+      ${step(
+        6,
+        "Correr el curador",
+        d.lastJob?.status === "done" ? "done" : "todo",
+        `<p>Destila los raws en records, y actualiza tracks y profile.</p>
+       ${d.lastJob ? kvList([
+         ["última corrida", esc(d.lastJob.status)],
+         ["fecha", d.lastJob.finished_at ? fmtDateTime(d.lastJob.finished_at) : "en curso"],
+         ...(d.lastJob.error
+           ? ([["error", esc(truncate(d.lastJob.error, 120))]] as [string, string][])
+           : []),
+       ]) : `<p class="hint">Todavía no corrió nunca.</p>`}
+       ${codeBlock({ caption: "amh", code: "amh curate --tareas destilar,reconciliar" })}
+       <p class="hint">El schedule se configura en <a href="/ui/config">/ui/config</a>; si está desactivado, solo corre manualmente.</p>`,
+      )}
+      </div>`,
+    })}
+
+    </div></div>`,
     { title: "Estado — Agent Memory Hub", active: "/ui/estado" },
   );
 }
@@ -1352,37 +1648,65 @@ function renderIngest(
   csrf?: string,
 ): string {
   const fuentes = plan.sources.length
-    ? `<ul class="plain">${plan.sources
-        .map(
-          (s) =>
-            `<li><strong>${esc(s.label)}</strong> <span class="muted small">${esc(s.dir)}</span><br>
-        ${s.files} archivos (${s.filesWithTurns} con turnos) · ${s.turns} turnos · ${Math.round(s.cappedChars / 1024)} KB</li>`,
-        )
-        .join("")}</ul>`
-    : `<p class="banner">No se detectó ningún harness conocido. Si usás uno distinto, apuntá su directorio: <code>amh ingest --dir &lt;path&gt;</code>.</p>`;
+    ? tableStack({
+        columns: ["Fuente", "Directorio", "Archivos", "Turnos", "Tamaño"],
+        children: plan.sources
+          .map(
+            (s) => `<tr>${td("Fuente", `<strong>${esc(s.label)}</strong>`)}${td(
+              "Directorio",
+              `<code>${esc(s.dir)}</code>`,
+            )}${td("Archivos", `${s.files} (${s.filesWithTurns} con turnos)`, {
+              cls: "num",
+            })}${td("Turnos", String(s.turns), { cls: "num" })}${td(
+              "Tamaño",
+              `${Math.round(s.cappedChars / 1024)} KB`,
+              { cls: "num" },
+            )}</tr>`,
+          )
+          .join("\n"),
+      })
+    : note({
+        kind: "warn",
+        children:
+          "No se detectó ningún harness conocido. Si usás uno distinto, apuntá su directorio: <code>amh ingest --dir &lt;path&gt;</code>.",
+      });
 
   const warnings = plan.warnings.length
-    ? `<ul class="plain">${plan.warnings.map((w) => `<li>! ${esc(w)}</li>`).join("")}</ul>`
+    ? note({
+        kind: "warn",
+        title: "Avisos",
+        children: `<ul>${plan.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>`,
+      })
     : "";
 
   const estado = writable
-    ? `<form method="post" action="/ui/estado/ingest">
-         ${csrf ? `<input type="hidden" name="csrf" value="${esc(csrf)}">` : ""}
-         <p class="meta"><label><input type="checkbox" name="dry_run" value="1"> solo contar (no escribir)</label></p>
-         <p><button type="submit">Ingestar ${plan.turns} raws</button>
-            <span class="muted small">idempotente y reanudable; los secretos se redactan antes de guardar</span></p>
-       </form>`
-    : `<p><span class="chip chip-blocked">sin escritura</span> Este hub no tiene la ingesta cableada (arrancalo con <code>amh start</code>).</p>`;
+    ? form({
+        action: "/ui/estado/ingest",
+        csrf,
+        children: `
+        ${check({
+          name: "dry_run",
+          label: "solo contar (no escribir)",
+        })}
+        <div class="form__actions">
+          ${btn({ variant: "primary", children: `Ingestar ${plan.turns} raws` })}
+          <span class="hint">idempotente y reanudable; los secretos se redactan antes de guardar</span>
+        </div>`,
+      })
+    : note({
+        kind: "info",
+        children: `<span class="chip">sin escritura</span> Este hub no tiene la ingesta cableada (arrancalo con <code>amh start</code>).`,
+      });
 
-  return `<p class="meta">
-      <span>proyectos <strong>${plan.origins}</strong></span>
-      <span>raws <strong>${plan.turns}</strong></span>
-      <span>tamaño <strong>${plan.kbCapped} KB</strong></span>
-      <span>ventana <strong>${plan.windowDays === null ? "todo" : `${plan.windowDays} días`}</strong></span>
-      <span>secretos <strong>${plan.secretHits}</strong></span>
-    </p>
+  return `${kvList([
+      ["proyectos", String(plan.origins)],
+      ["raws", String(plan.turns)],
+      ["tamaño", `${plan.kbCapped} KB`],
+      ["ventana", plan.windowDays === null ? "todo" : `${plan.windowDays} días`],
+      ["secretos", String(plan.secretHits)],
+    ])}
     ${fuentes}
-    <p class="muted small">excluido: ${plan.excludedTemp.turns} turnos en directorios temporales del SO · ${plan.filesWithoutTurns} archivos sin turnos · costo estimado: ${plan.batches} lotes de destilado</p>
+    <p class="hint">excluido: ${plan.excludedTemp.turns} turnos en directorios temporales del SO · ${plan.filesWithoutTurns} archivos sin turnos · costo estimado: ${plan.batches} lotes de destilado</p>
     ${warnings}
     ${estado}
     <p><a href="/ui/estado?scan=1">Volver a medir</a></p>`;
