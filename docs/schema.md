@@ -111,6 +111,49 @@ También en 004: `CREATE INDEX rec_source_raw_idx ON record_sources
 (raw_id)` — acelera la consulta inversa provenance (raw → records) que
 usa el merge.
 
+## 3c. `curator_decisions` — auditoría de dictámenes (migración 005, P2-8)
+
+```sql
+CREATE TABLE curator_decisions (
+  id          uuid PRIMARY KEY,
+  job_id      uuid NOT NULL,
+  kind        text NOT NULL
+              CHECK (kind IN ('duplicate','contradiction','corroboration','type')),
+  a           text,
+  b           text,
+  answer      jsonb NOT NULL,
+  confidence  numeric,
+  provider    text,
+  thresholds  jsonb NOT NULL DEFAULT '{}'::jsonb,
+  record_ids  uuid[] NOT NULL DEFAULT '{}',
+  raw_ids     uuid[] NOT NULL DEFAULT '{}',
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+```
+
+Una fila por **cada llamada al DecisionProvider** del curador (preguntas
+duplicate/contradiction/corroboration/type), incluida la acción `skip` de
+confianza alta — antes el `skip` descartaba un record sin dejar rastro más
+allá del raw. Se inserta **dentro de la misma transacción** que aplica la
+acción: si el insert falla, el lote revierte (no hay decisiones sin
+auditoría). Sin FK a `jobs` (el borrado de jobs no depende de esto);
+`job_id` indexado junto a `created_at`.
+
+| columna | contenido |
+|---|---|
+| `kind` | la pregunta (`duplicate`, `contradiction`, `corroboration`, `type`) |
+| `a` / `b` | textos comparados (`a`=texto destilado o record; `b`=candidata o evidencia; `null` en `type`) |
+| `answer` | el `Decision` completo (yes/action/confidence/type/reason) |
+| `confidence` | `answer.confidence` (columna aparte para filtrar rápido) |
+| `provider` | `DecisionProvider.id` de quien dictaminó (http:… / typesafe:… / mock) |
+| `thresholds` | `{high, low}` vigentes al decidir (la config puede cambiar después) |
+| `record_ids` / `raw_ids` | contexto: records involucrados y provenance del lote |
+
+Notas operativas: la auditoría se escribe **antes** de aplicar la acción,
+por eso `record_ids` lleva la candidata existente y el record nuevo (si
+se crea) queda trazable vía `raw_ids`. Retención: la tabla crece sin
+límite (deuda operativa anotada; sin purga por ahora).
+
 ## 4. Capa 1 — `raw_entries` (append-only, D7)
 
 ```sql
