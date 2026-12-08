@@ -3,7 +3,7 @@
 // Dos providers detrás de interfaces (regla anti-dependencia):
 // - DecisionProvider: decisiones tipadas + confianza calibrada (Jev).
 // - CuratorLLMProvider: solo tareas generativas (OpenAI-compatible).
-import type { RecordType } from "../memory/types.js";
+import type { RecordState, RecordType } from "../memory/types.js";
 
 // --- DecisionProvider (Jev) ---
 
@@ -107,6 +107,21 @@ export interface TrackProposal {
   record_ids: string[];
 }
 
+/**
+ * Record tal como entra a las etapas generativas 7–8 (P2-11): con
+ * `state` para que el prompt sepa qué es tentativo (`learning`) y qué
+ * está confirmado (`backed`/`verified`). La capa narrativa recibe solo
+ * `learning|backed|verified` (gate de CURATOR_NARRATIVE_STATES en
+ * CuratorStore.listRecordsForCurator): `disputed` no se afirma y
+ * `debunked` ya está fuera.
+ */
+export interface CuratorRecordInput {
+  id: string;
+  text: string;
+  type: RecordType;
+  state: RecordState;
+}
+
 export interface CuratorLLMProvider {
   readonly id: string;
   /** Etapa 4: raw → records tipados con provenance. */
@@ -116,14 +131,14 @@ export interface CuratorLLMProvider {
   ): Promise<DistilledRecord[]>;
   /** Etapa 7: consolidar records en topic tracks (≤20). */
   consolidateTracks(
-    records: { id: string; text: string; type: RecordType }[],
+    records: CuratorRecordInput[],
     existing: { id: string; titulo: string; resumen: string }[],
     opts?: ProviderCallOptions,
   ): Promise<TrackProposal[]>;
   /** Etapa 8: refrescar profile bajo budget. */
   refreshProfile(
     current: string | null,
-    records: { id: string; text: string; type: RecordType }[],
+    records: CuratorRecordInput[],
     opts?: ProviderCallOptions,
   ): Promise<string>;
 }

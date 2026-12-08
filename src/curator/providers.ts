@@ -7,6 +7,7 @@ import { ToolError } from "../memory/errors.js";
 import { readCapped } from "../http/read-capped.js";
 import type {
   CuratorLLMProvider,
+  CuratorRecordInput,
   Decision,
   DecisionProvider,
   DecisionQuestion,
@@ -252,7 +253,7 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
   }
 
   async consolidateTracks(
-    records: { id: string; text: string; type: RecordType }[],
+    records: CuratorRecordInput[],
     existing: { id: string; titulo: string; resumen: string }[],
     opts?: ProviderCallOptions,
   ): Promise<TrackProposal[]> {
@@ -260,7 +261,12 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
       `Consolidás records en topic tracks (máximo 20 en total). Responde SOLO JSON. ` +
       `Formato: {"tracks":[{"id":null,"titulo":"...","resumen":"...","narrativa":"...","record_ids":["uuid"]}]} ` +
       `id=null crea uno nuevo; reutilizá el id de un track existente para actualizarlo. ` +
-      `record_ids debe referir solo records del listado.`;
+      `record_ids debe referir solo records del listado. ` +
+      // P2-11: gate narrativo — no afirmar datos no verificados.
+      `Cada record trae "state": "learning" es TENTATIVO (no lo presentes ` +
+      `como hecho verificado; si lo mencionás, marcá la incertidumbre); ` +
+      `"backed"/"verified" son confirmados. Si dos records se contradicen, ` +
+      `reflejá la duda y no elijas un bando. No inventes estados.`;
     const user = JSON.stringify({ records, existing_tracks: existing });
     const out = parseJsonBlock(
       await this.chat(system, user, opts),
@@ -283,12 +289,17 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
 
   async refreshProfile(
     current: string | null,
-    records: { id: string; text: string; type: RecordType }[],
+    records: CuratorRecordInput[],
     opts?: ProviderCallOptions,
   ): Promise<string> {
     const system =
       `Refrescás el profile de usuario del hub. Responde SOLO el nuevo texto ` +
-      `del profile (markdown, máx 8000 caracteres), sin cercas ni JSON.`;
+      `del profile (markdown, máx 8000 caracteres), sin cercas ni JSON. ` +
+      // P2-11: gate narrativo — no afirmar datos no verificados.
+      `Cada record trae "state": "learning" es TENTATIVO (no lo presentes ` +
+      `como hecho verificado; si lo mencionás, marcá la incertidumbre); ` +
+      `"backed"/"verified" son confirmados. Si dos records se contradicen, ` +
+      `reflejá la duda y no elijas un bando. No inventes estados.`;
     const user = JSON.stringify({ profile_actual: current, records });
     return (await this.chat(system, user, opts)).trim();
   }

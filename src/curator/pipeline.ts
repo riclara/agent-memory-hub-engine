@@ -880,7 +880,13 @@ async function runTracks(
 
   const existing = await cur.listTracksLite();
   const proposals = await llm.consolidateTracks(
-    records.map((r) => ({ id: r.id, text: r.text, type: r.type as RecordType })),
+    // P2-11: el input lleva state (learning = tentativo en el prompt).
+    records.map((r) => ({
+      id: r.id,
+      text: r.text,
+      type: r.type as RecordType,
+      state: r.state as RecordState,
+    })),
     existing,
     { signal },
   );
@@ -960,7 +966,13 @@ async function runProfile(
 
   const texto = await llm.refreshProfile(
     current?.content ?? null,
-    records.map((r) => ({ id: r.id, text: r.text, type: r.type as RecordType })),
+    // P2-11: el input lleva state (learning = tentativo en el prompt).
+    records.map((r) => ({
+      id: r.id,
+      text: r.text,
+      type: r.type as RecordType,
+      state: r.state as RecordState,
+    })),
     { signal },
   );
   throwIfAborted(signal);

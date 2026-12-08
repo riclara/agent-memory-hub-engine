@@ -6,7 +6,7 @@
 // memoria cuando el pipeline la abre.
 import type { SqlExecutor } from "../memory/repository.js";
 import type { CuratorDecisionRow } from "./types.js";
-import { vecToSql, type RawEntryRow, type RecordType } from "../memory/types.js";
+import { vecToSql, RECORD_STATES, type RawEntryRow, type RecordState, type RecordType } from "../memory/types.js";
 import { isUuid } from "../memory/uuid.js";
 
 export type CuratorRawRow = RawEntryRow;
@@ -26,6 +26,20 @@ export interface RecordLiteRow {
   type: RecordType;
   state: string;
 }
+
+/**
+ * P2-11: estados que entran a la capa narrativa (etapas 7–8). El gate
+ * NO es el literal `backed|verified` (con los datos de dogfood dejaría
+ * el profile sobre 1 record): `learning` queda incluido pero el prompt
+ * lo marca como tentativo; `disputed` no se afirma y `debunked` fuera.
+ * Un gate estricto futuro se logra pasando estados explícitos acá
+ * (sin cambiar la firma) cuando haya datos promovidos.
+ */
+export const CURATOR_NARRATIVE_STATES: readonly RecordState[] = [
+  "learning",
+  "backed",
+  "verified",
+];
 
 export class CuratorStore {
   constructor(private readonly exec: SqlExecutor) {}
@@ -248,11 +262,27 @@ export class CuratorStore {
     return Number(res.rows[0].n);
   }
 
-  /** Records recientes para consolidar (etapa 7) / profile (8). */
-  async listRecordsForCurator(limit: number): Promise<RecordLiteRow[]> {
+  /**
+   * Records recientes para consolidar (etapa 7) / profile (8).
+   * P2-11: por default el gate narrativo (`CURATOR_NARRATIVE_STATES`);
+   * `estados` permite tests y un futuro gate estricto. Inline-ar del
+   * IN (el binding de arrays de enum en PGlite no es confiable; mismo
+   * criterio que repository.searchRecords) con validación previa
+   * contra RECORD_STATES como defensa en profundidad.
+   */
+  async listRecordsForCurator(
+    limit: number,
+    estados: readonly RecordState[] = CURATOR_NARRATIVE_STATES,
+  ): Promise<RecordLiteRow[]> {
+    for (const e of estados) {
+      if (!RECORD_STATES.includes(e)) {
+        throw new Error(`estado inválido para la capa narrativa: ${e}`);
+      }
+    }
+    const list = estados.map((e) => `'${e}'`).join(", ");
     const res = await this.exec.query<RecordLiteRow>(
       `SELECT id, text, type, state FROM records
-       WHERE state <> 'debunked'
+       WHERE state IN (${list})
        ORDER BY updated_at DESC LIMIT $1`,
       [limit],
     );
