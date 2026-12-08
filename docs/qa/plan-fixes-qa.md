@@ -24,7 +24,7 @@
 | P2-9 | Stopword-only → vector-only basura | P2 | Resultados sin sentido | 2 |
 | P2-10 | FTS no pliega acentos — **cerrado** (migración 006 `tsv_fold` + `amh_unaccent`, queries plegadas en `377ab2b`) | P2 | Falsos negativos ("pagina"/"página") | 4 |
 | P2-11 | Perfil/tracks ingieren `learning` no verificado — **cerrado** (gate narrativo `learning|backed|verified` + `state` en el prompt, `disputed` fuera; NO el gate literal `backed|verified` que dejaría el perfil sobre 1 record — ver `4706f35`) | P2 | Datos QA en el perfil real | 0/4 |
-| C3/C5 | Piso hardcodeado, empates RRF, "score" sin origen | diseño | Recall/precisión y contrato | 4 |
+| C3/C5 | Piso hardcodeado, empates RRF, "score" sin origen — **cerrado** (empates RRF en P2-7; piso `config.search.min_similarity` + `origen` por hit + `max_vector_only` en `6993943`, v0.2.0) | diseño | Recall/precisión y contrato | 4 |
 
 **Referencias de evidencia** (informe QA): mediciones con `paraphrase-multilingual-MiniLM-L12-v2` real, DB copiada offline, sandbox en `:8899` y fake providers locales.
 
@@ -199,7 +199,7 @@ Opcional: guardar `dedupe.calibrated_for_model` y avisar si difiere de `embeddin
 
 3. **Gate de verificación en la capa narrativa** (P2-11): `listRecordsForCurator` con `WHERE state IN ('backed','verified')` para `profile/tracks` (o flag `includeLearning` explícito), así una captura `learning` no entra al perfil.
 
-4. **Piso configurable + origen del hit** (C3/C5):
+4. **Piso configurable + origen del hit** (C3/C5) — **cerrado en `6993943` (v0.2.0)**:
    - `config.search = { min_similarity: 0.3, max_vector_only?: number }` con validación (0,1].
    - `search` devuelve `origen: "vec" | "fts" | "ambas"` (contrato + presenters + docs). Permite al consumidor filtrar vecinos semánticos.
    - Opcional: `max_vector_only` para limitar cuántos hits solo-vector entran (ataja `aplicacion` → 6 junk).

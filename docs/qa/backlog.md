@@ -34,9 +34,9 @@ Regla vigente: **solo P0/P1/P2 bloquean**. Lo de acá no frena merges ni tags; s
 - **`ñ→n`**: si el producto no lo tolera, diccionario custom de `unaccent` (fuera de alcance actual).
 - Limpieza de ramas mergeadas y push del `main` local (docs) cuando corresponda.
 
-## Epic separado — 5d
+## Epic separado — 5d — **CERRADO** (`6993943`, v0.2.0)
 
-- `config.search = { min_similarity, max_vector_only? }` (hoy `SEARCH_MIN_SIMILARITY` hardcodeado).
-- `search` devuelve `origen: "vec" | "fts" | "ambas"` (cambio de contrato → docs/presenters/tests; probable `v0.2.0`).
-- Alternativa de recall: marcar hits vector-only de baja similitud en vez de descartarlos.
+- `config.search = { min_similarity, max_vector_only? }` (hoy `SEARCH_MIN_SIMILARITY` hardcodeado). → **hecho**: `min_similarity` reemplaza la constante (default 0.3, sin cambio de comportamiento) y `max_vector_only` limita los hits solo-vector (records y raw).
+- `search` devuelve `origen: "vec" | "fts" | "ambas"` (cambio de contrato → docs/presenters/tests; probable `v0.2.0`). → **hecho** (aditivo, en v0.2.0; la UI no lo muestra todavía — P3 al backlog).
+- Alternativa de recall: marcar hits vector-only de baja similitud en vez de descartarlos. → **no incluido** (queda abierto, requiere decisión de producto).
 - Requiere decisión de producto; no bloquea el cierre del plan QA.
