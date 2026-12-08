@@ -36,7 +36,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "rm -rf dist && tsc && cp -r src/db/migrations dist/db/migrations",
+    "build": "rm -rf dist && tsc && cp -r src/db/migrations dist/db/migrations && cp -r src/ui/static dist/ui/static",
     "prepublishOnly": "npm run build",
     "dev": "tsx src/cli.ts",
     "test": "vitest run",

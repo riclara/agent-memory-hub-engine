@@ -7,6 +7,9 @@
 // renderizan como página amigable con el status del contrato.
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { Hono, type Context, type Next } from "hono";
 import { ToolError } from "../memory/errors.js";
 import type { MemoryService } from "../memory/service.js";
@@ -139,6 +142,14 @@ async function renderPage(
 }
 
 /**
+ * ¿La petición viene de htmx? (D15 fase 2). Con este header el servidor
+ * responde SOLO el fragmento actualizable (#review-main, #records-main,
+ * #search-main) en vez de la página completa. Sin él, todo funciona
+ * igual que antes (degradación elegante sin JS).
+ */
+const isHx = (c: Context): boolean => c.req.header("HX-Request") === "true";
+
+/**
  * Auth (ui-spec.md §Auth): sin token → libre (bind 127.0.0.1, D2). Con
  * token → header `Authorization: Bearer`, cookie HttpOnly, o `?token=`
  * (que se recuerda en cookie al entrar).
@@ -233,6 +244,24 @@ export function createUiApp(
   app.use("*", async (c, next) => {
     await next();
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) c.header(k, v);
+  });
+
+  // htmx vendorizado (D15 fase 2): mismo origen, sin CDN (offline-safe).
+  // Whitelist fija: solo se sirve el archivo que el layout referencia.
+  let htmxCache: string | null = null;
+  app.get("/ui/static/htmx.js", (c) => {
+    if (htmxCache === null) {
+      const file = path.join(
+        path.dirname(fileURLToPath(import.meta.url)),
+        "static",
+        "htmx.js",
+      );
+      htmxCache = readFileSync(file, "utf8");
+    }
+    return c.body(htmxCache, 200, {
+      "Content-Type": "application/javascript; charset=utf-8",
+      "Cache-Control": "public, max-age=86400",
+    });
   });
 
   // Protección contra DNS rebinding (P1 review H8): valida Host/Origin
@@ -386,7 +415,10 @@ export function createUiApp(
         orden: f.orden,
         limite: f.limite,
       });
-      return recordsListView(records, f);
+      // htmx (D15 fase 2): solo el fragmento #records-main.
+      return isHx(c)
+        ? recordsListView(records, f, { fragment: true })
+        : recordsListView(records, f);
     }),
   );
 
@@ -572,7 +604,7 @@ export function createUiApp(
         limite: clampInt(c.req.query("limite"), 10, 1, 50),
       };
       if (!q.trim()) {
-        return searchView("", [], f);
+        return isHx(c) ? searchView("", [], f, { fragment: true }) : searchView("", [], f);
       }
       const { hits } = await service.search({
         query: q,
@@ -581,7 +613,10 @@ export function createUiApp(
         estados: f.estados.length > 0 ? f.estados : undefined,
         limite: f.limite,
       });
-      return searchView(q, hits, f);
+      // htmx (D15 fase 2): solo el fragmento #search-main.
+      return isHx(c)
+        ? searchView(q, hits, f, { fragment: true })
+        : searchView(q, hits, f);
     }),
   );
 
@@ -591,6 +626,7 @@ export function createUiApp(
     estado: string,
     flash?: { ok?: string; errors?: string[] },
     status: 200 | 400 | 409 | 500 = 200,
+    fragment = false,
   ): Promise<{ html: string; status: number }> => {
     const queue = await service.reviewQueue({ estado, limite: 100 });
     return {
@@ -598,6 +634,7 @@ export function createUiApp(
       html: reviewView(queue.items, queue.pendientes_total, estado, {
         csrf: csrfToken,
         ...(flash === undefined ? {} : { flash }),
+        ...(fragment ? { fragment: true } : {}),
       }),
     };
   };
@@ -610,7 +647,7 @@ export function createUiApp(
   app.get("/ui/review", auth, (c) =>
     renderPage(c, async () => {
       const estado = estadoDeQuery(c.req.query("estado"));
-      const { html } = await renderReview(estado);
+      const { html } = await renderReview(estado, undefined, 200, isHx(c));
       return html;
     }),
   );
@@ -629,24 +666,35 @@ export function createUiApp(
     const id = reqParam(c, "id");
     const resolucion = String(body.resolucion ?? "");
     const nota = typeof body.nota === "string" ? body.nota : undefined;
+    // htmx (D15 fase 2): fragmento + 200 siempre (el error viaja como
+    // nota dentro del fragmento). Sin HX-Request: status del contrato.
+    const frag = isHx(c);
     try {
       await service.resolveReview({ id, resolucion, nota });
-      const { html } = await renderReview("pending", {
-        ok:
-          resolucion === "accepted"
-            ? "Aceptado: se aplicó la acción sugerida (queda auditado)."
-            : "Descartado: el item queda en el histórico.",
-      });
+      const { html } = await renderReview(
+        "pending",
+        {
+          ok:
+            resolucion === "accepted"
+              ? "Aceptado: se aplicó la acción sugerida (queda auditado)."
+              : "Descartado: el item queda en el histórico.",
+        },
+        200,
+        frag,
+      );
       return c.html(html);
     } catch (err) {
       const message =
         err instanceof ToolError ? err.message : String(err);
       const code = err instanceof ToolError ? err.code : "internal";
       const status = code === "not_found" ? 404 : code === "validation" ? 400 : 500;
-      const { html } = await renderReview("pending", {
-        errors: [`No se pudo resolver: ${message}`],
-      }, status as 400 | 500);
-      return c.html(html, status as 400 | 500);
+      const { html } = await renderReview(
+        "pending",
+        { errors: [`No se pudo resolver: ${message}`] },
+        status as 400 | 500,
+        frag,
+      );
+      return c.html(html, frag ? 200 : (status as 400 | 500));
     }
   });
 
@@ -663,6 +711,7 @@ export function createUiApp(
     }
     const id = reqParam(c, "id");
     const tipo = String(body.accion ?? "");
+    const frag = isHx(c);
     try {
       const { resumen } = await service.applyReviewAction({
         itemId: id,
@@ -674,7 +723,7 @@ export function createUiApp(
         },
         nota: typeof body.nota === "string" ? body.nota : undefined,
       });
-      const { html } = await renderReview("pending", { ok: resumen });
+      const { html } = await renderReview("pending", { ok: resumen }, 200, frag);
       return c.html(html);
     } catch (err) {
       const message = err instanceof ToolError ? err.message : String(err);
@@ -684,8 +733,9 @@ export function createUiApp(
         "pending",
         { errors: [`No se pudo aplicar la acción: ${message}`] },
         status as 400 | 500,
+        frag,
       );
-      return c.html(html, status as 400 | 409 | 500);
+      return c.html(html, frag ? 200 : (status as 400 | 409 | 500));
     }
   });
 
@@ -705,6 +755,7 @@ export function createUiApp(
     if (accion !== "keep" && accion !== "retire" && accion !== "both") {
       return c.text(`acción inválida: ${accion}`, 400);
     }
+    const frag = isHx(c);
     try {
       const { resumen } = await service.resolveContradiction({
         itemId: id,
@@ -712,7 +763,7 @@ export function createUiApp(
         recordId: typeof body.record_id === "string" ? body.record_id : undefined,
         nota: typeof body.nota === "string" ? body.nota : undefined,
       });
-      const { html } = await renderReview("pending", { ok: resumen });
+      const { html } = await renderReview("pending", { ok: resumen }, 200, frag);
       return c.html(html);
     } catch (err) {
       const message = err instanceof ToolError ? err.message : String(err);
@@ -723,8 +774,9 @@ export function createUiApp(
         "pending",
         { errors: [`No se pudo resolver la contradicción: ${message}`] },
         status as 400 | 500,
+        frag,
       );
-      return c.html(html, status as 400 | 409 | 500);
+      return c.html(html, frag ? 200 : (status as 400 | 409 | 500));
     }
   });
 

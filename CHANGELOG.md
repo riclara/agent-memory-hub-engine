@@ -1,5 +1,48 @@
 # Changelog
 
+## Sin publicar — refactor de la UI (D15)
+
+### Nuevo
+
+- **Fase 2 — htmx (actualización parcial sin recargar):** htmx 2.0.4
+  vendorizado en `src/ui/static/htmx.js` (MIT, servido same-origin en
+  `/ui/static/htmx.js`; sin CDN, offline-safe). Con el header
+  `HX-Request` el servidor responde solo el fragmento actualizable:
+  - **Cola de revisión**: aceptar/descartar/resolver contradicciones
+    reemplaza solo `#review-main` (el resto de la página no parpadea).
+  - **Filtros** de `/ui/records` y `/ui/search`: cambian un select/checkbox
+    y la lista se actualiza en vivo (`hx-push-url` mantiene la URL
+    compartible).
+  - **Degradación elegante**: sin JS/htmx, todos los forms POST/GET
+    clásicos siguen operando igual; el home no carga htmx.
+  - Tests nuevos: `test/ui-htmx.test.ts` (9 casos).
+
+- **Sistema de diseño atómico** (`docs/atomic-design.md`): tokens, átomos,
+  moléculas, organismos y templates extraídos del prototipo «Pantallas
+  HTML». Decisión D15 en `docs/diseno.md`.
+- **`src/ui/components.tsx`**: componentes del sistema (Hono JSX, ya en
+  dependencias) que devuelven HTML escapado: `topbar`, `pageHead`,
+  `section`, `panel`, `field`, `checksGroup`, `tag`/`estadoTag`,
+  `chip`/`tipoChip`, `btn`, `note`, `flash`, `help`, `fold`, `facts`,
+  `stats`, `kvList`, `empty`, `codeBlock`, `form`/`formRow`,
+  `tableStack`, `td`.
+- **CSS rediseñado** (`src/ui/css.ts`): tokens claro/oscuro
+  (`prefers-color-scheme`), escala tipográfica y de espaciado, tablas que
+  se apilan en fichas en móvil (`data-label`), topbar sticky, layout
+  «contenido | acciones» de 2 columnas, notas de 3 niveles, zona de
+  peligro y páginas auth. Sigue siendo un solo CSS embebido offline-safe.
+
+### Cambiado
+
+- **Todas las vistas** (`src/ui/views.ts`) recompuestas con los
+  componentes: badges de estado → `tag` (forma+glifo+color+texto),
+  banners → `note`, conteos → `section__count`/`stats`, acciones de la
+  cola de revisión como paneles con botones `btn`, formularios de
+  configuración con `field`/`check`/`fold`. Mismas rutas, mismos
+  nombres de campo POST y mismos textos de validación (466 tests en
+  verde). La API pública de `src/ui/index.ts` exporta `estadoTag` /
+  `tipoChip` en vez de `estadoBadge` / `tipoBadge`.
+
 ## v0.2.1 (dic 2026) — escala del curador
 
 ### Corregido
