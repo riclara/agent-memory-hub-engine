@@ -1,6 +1,7 @@
 // H6: mocks de los providers del curador (sin red).
 import type {
   CuratorLLMProvider,
+  CuratorRecordInput,
   Decision,
   DecisionProvider,
   DecisionQuestion,
@@ -48,6 +49,9 @@ export class MockCuratorLLM implements CuratorLLMProvider {
   /** Si se define, distill() lanza (simula provider caído). */
   failDistill = false;
   distillCalls = 0;
+  /** P2-11: input recibido en cada corrida de las etapas 7–8. */
+  trackCalls: CuratorRecordInput[][] = [];
+  profileCalls: CuratorRecordInput[][] = [];
 
   async distill(
     batch: { id: string; text: string }[],
@@ -71,24 +75,24 @@ export class MockCuratorLLM implements CuratorLLMProvider {
   }
 
   async consolidateTracks(
-    _records?: unknown,
+    records: CuratorRecordInput[],
     _existing?: unknown,
     opts?: ProviderCallOptions,
   ): Promise<TrackProposal[]> {
-    void _records;
     void _existing;
     void opts;
+    this.trackCalls.push(records);
     return this.trackProposals;
   }
 
   async refreshProfile(
     _current?: string | null,
-    _records?: unknown,
+    records: CuratorRecordInput[] = [],
     opts?: ProviderCallOptions,
   ): Promise<string> {
     void _current;
-    void _records;
     void opts;
+    this.profileCalls.push(records);
     return this.profileText;
   }
 }

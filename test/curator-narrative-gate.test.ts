@@ -1,0 +1,197 @@
+// P2-11 (QA dic2026): gate narrativo — la capa narrativa (tracks +
+// profile) excluye `disputed`/`debunked` y recibe el `state` de cada
+// record para marcar `learning` como tentativo en el prompt.
+// TDD: estos tests fallan sobre main (listRecordsForCurator solo
+// excluía debunked y el input del LLM no llevaba state).
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { openStore, type Store } from "../src/db/store.js";
+import { ensureDefaults, setConfig } from "../src/config.js";
+import {
+  runCurator,
+  CuratorStore,
+  type CuratorDeps,
+} from "../src/curator/index.js";
+import { OpenAICompatibleLLM } from "../src/curator/providers.js";
+import type { SqlExecutor } from "../src/memory/repository.js";
+import type { RecordState } from "../src/memory/types.js";
+import { vecToSql } from "../src/memory/types.js";
+import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
+import {
+  MockCuratorLLM,
+  MockDecisionProvider,
+} from "./helpers/curator-mocks.js";
+
+let dataDir: string;
+let store: Store;
+let embeddings: FakeEmbeddingProvider;
+let llm: MockCuratorLLM;
+let decision: MockDecisionProvider;
+
+function deps(): CuratorDeps {
+  return {
+    pg: store.pg,
+    embeddings,
+    decision,
+    llm,
+    thresholds: { high: 0.9, low: 0.5 },
+    candidateThreshold: 0.85,
+  };
+}
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(path.join(tmpdir(), "amh-5c-"));
+  store = await openStore(dataDir);
+  await ensureDefaults(store.pg);
+  await setConfig(store.pg, "embedding", {
+    model_id: "fake-model",
+    dim: 384,
+  });
+  embeddings = new FakeEmbeddingProvider("fake-model", 384);
+  llm = new MockCuratorLLM();
+  decision = new MockDecisionProvider();
+});
+
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  await store.close();
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+/** Inserta un record con estado explícito (directo, sin pipeline). */
+async function insertRecordWithState(
+  text: string,
+  state: RecordState,
+): Promise<string> {
+  const id = crypto.randomUUID();
+  const [vec] = await embeddings.embed([text]);
+  await store.pg.query(
+    `INSERT INTO records (id, type, state, text, keywords, embedding, created_by)
+     VALUES ($1, 'fact', $2, $3, '{}', $4::vector, 'test')`,
+    [id, state, text, vecToSql(vec)],
+  );
+  await store.pg.query(
+    `INSERT INTO index_meta (id, model_id, dim) VALUES (1, 'fake-model', 384)
+     ON CONFLICT (id) DO NOTHING`,
+  );
+  return id;
+}
+
+describe("P2-11: listRecordsForCurator — gate narrativo en el store", () => {
+  it("excluye disputed y debunked; incluye learning/backed/verified", async () => {
+    const ids = {
+      learning: await insertRecordWithState("dato en aprendizaje", "learning"),
+      backed: await insertRecordWithState("dato respaldado", "backed"),
+      verified: await insertRecordWithState("dato verificado", "verified"),
+      disputed: await insertRecordWithState("dato en disputa", "disputed"),
+      debunked: await insertRecordWithState("dato refutado", "debunked"),
+    };
+    const cur = new CuratorStore(store.pg as unknown as SqlExecutor);
+    const rows = await cur.listRecordsForCurator(10);
+    const got = rows.map((r) => r.id);
+    expect(got).toContain(ids.learning);
+    expect(got).toContain(ids.backed);
+    expect(got).toContain(ids.verified);
+    expect(got).not.toContain(ids.disputed);
+    expect(got).not.toContain(ids.debunked);
+    expect(rows.every((r) => r.state !== "disputed" && r.state !== "debunked")).toBe(true);
+  });
+
+  it("con estados explícitos ['backed','verified'] devuelve solo esos (gate estricto futuro)", async () => {
+    const learning = await insertRecordWithState("aprendizaje", "learning");
+    const backed = await insertRecordWithState("respaldo", "backed");
+    const verified = await insertRecordWithState("verificado", "verified");
+    const disputed = await insertRecordWithState("disputa", "disputed");
+    const cur = new CuratorStore(store.pg as unknown as SqlExecutor);
+    const rows = await cur.listRecordsForCurator(10, ["backed", "verified"]);
+    const got = rows.map((r) => r.id);
+    expect(got.sort()).toEqual([backed, verified].sort());
+    expect(got).not.toContain(learning);
+    expect(got).not.toContain(disputed);
+  });
+});
+
+describe("P2-11: pipeline — el input del LLM lleva state y sin disputed", () => {
+  it("profile: el mock recibe learning/backed/verified con state; disputed afuera", async () => {
+    const learning = await insertRecordWithState("el usuario usa nix", "learning");
+    const verified = await insertRecordWithState("el usuario vive en rosario", "verified");
+    const disputed = await insertRecordWithState("afirmación en disputa", "disputed");
+
+    const { resumen } = await runCurator(deps(), { tareas: ["profile"] });
+    expect(resumen.profile_refrescado).toBe(true);
+
+    const received = llm.profileCalls.at(-1)!;
+    const gotIds = received.map((r) => r.id);
+    expect(gotIds).toContain(learning);
+    expect(gotIds).toContain(verified);
+    expect(gotIds).not.toContain(disputed);
+    // El state viaja con cada record.
+    expect(received.find((r) => r.id === learning)?.state).toBe("learning");
+    expect(received.find((r) => r.id === verified)?.state).toBe("verified");
+  });
+
+  it("tracks: el mock recibe los records con state; disputed afuera", async () => {
+    const learning = await insertRecordWithState("tema alpha en curso", "learning");
+    const disputed = await insertRecordWithState("tema alpha en duda", "disputed");
+    llm.trackProposals = [];
+
+    const { resumen } = await runCurator(deps(), { tareas: ["tracks"] });
+    expect(resumen.tracks_actualizados).toBe(0);
+
+    const received = llm.trackCalls.at(-1)!;
+    const gotIds = received.map((r) => r.id);
+    expect(gotIds).toContain(learning);
+    expect(gotIds).not.toContain(disputed);
+    expect(received.find((r) => r.id === learning)?.state).toBe("learning");
+  });
+});
+
+describe("P2-11: prompt real (fetch stub) — state en el JSON y tentativa en system", () => {
+  it("refreshProfile manda state en los records e instruye 'learning = tentativo'", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: "profile nuevo" } }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const llmReal = new OpenAICompatibleLLM("http://llm.local/v1", "m");
+    await llmReal.refreshProfile(null, [
+      { id: "a", text: "tentativo", type: "fact", state: "learning" },
+    ]);
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const body = JSON.parse(String(init.body));
+    const messages = body.messages as { role: string; content: string }[];
+    const system = messages.find((m) => m.role === "system")!.content;
+    expect(system).toMatch(/tentativo/i);
+    expect(system).toMatch(/learning/);
+    const user = JSON.parse(messages.find((m) => m.role === "user")!.content);
+    expect(user.records[0]).toMatchObject({ state: "learning" });
+  });
+
+  it("consolidateTracks manda state en los records e instruye no afirmar learning", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '{"tracks":[]}' } }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const llmReal = new OpenAICompatibleLLM("http://llm.local/v1", "m");
+    await llmReal.consolidateTracks(
+      [{ id: "a", text: "tentativo", type: "fact", state: "learning" }],
+      [],
+    );
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const body = JSON.parse(String(init.body));
+    const messages = body.messages as { role: string; content: string }[];
+    const system = messages.find((m) => m.role === "system")!.content;
+    expect(system).toMatch(/tentativo/i);
+    const user = JSON.parse(messages.find((m) => m.role === "user")!.content);
+    expect(user.records[0]).toMatchObject({ state: "learning" });
+  });
+});
