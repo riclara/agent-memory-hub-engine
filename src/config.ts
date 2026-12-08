@@ -1,7 +1,7 @@
 import type { PGlite } from "@electric-sql/pglite";
 import { CURATOR_MAX_TIMEOUT_MS } from "./curator/types.js";
 import { parseCron } from "./curator/schedule.js";
-import { isBlockedProbeHost } from "./settings/probe.js";
+import { isBlockedProbeHost } from "./net/probe-guard.js";
 
 /** Claves de config previstas (docs/schema.md §2). */
 export const CONFIG_KEYS = [

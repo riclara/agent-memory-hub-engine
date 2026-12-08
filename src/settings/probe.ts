@@ -15,6 +15,18 @@ import {
 } from "../curator/providers.js";
 import { readCapped } from "../http/read-capped.js";
 import { lookup } from "node:dns/promises";
+import {
+  isBlockedIPv4,
+  isBlockedProbeHost,
+  isIPv4,
+  isLoopbackIPv4,
+  isPrivateIPv4,
+  mappedIPv4Dotted,
+} from "../net/probe-guard.js";
+
+// Re-export de isBlockedProbeHost: consumers existentes (config.ts) lo
+// siguen importando de acá; el home real es src/net/probe-guard.ts (N3).
+export { isBlockedProbeHost };
 
 // Re-export para consumidores existentes (tests): el helper vive en un
 // módulo neutro para que `curator/providers.ts` lo use sin ciclo.
@@ -36,80 +48,6 @@ const DETAIL_MAX = 300;
 // Sin esto, una URL arbitraria permitía exfiltrar la key guardada (Bearer)
 // y escancar rangos internos (metadata 169.254.169.254, CGNAT, link-local).
 // ---------------------------------------------------------------------------
-
-function isIPv4(host: string): boolean {
-  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
-}
-
-function ipv4Bytes(host: string): number[] | null {
-  const parts = host.split(".").map(Number);
-  if (
-    parts.length !== 4 ||
-    parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)
-  ) {
-    return null;
-  }
-  return parts;
-}
-
-/** `cidr` en notación "a.b.c.d/prefijo"; compara los primeros `prefijo` bits. */
-function inCidr(bytes: number[], cidr: string): boolean {
-  const [base, bitsStr] = cidr.split("/");
-  const bits = Number(bitsStr);
-  const net = ipv4Bytes(base);
-  if (!net) return false;
-  for (let i = 0; i < 4; i++) {
-    const nBits = Math.min(8, Math.max(0, bits - i * 8));
-    if (nBits === 0) break;
-    const mask = (0xff << (8 - nBits)) & 0xff;
-    if ((bytes[i]! & mask) !== (net[i]! & mask)) return false;
-  }
-  return true;
-}
-
-/** Rangos SIEMPRE bloqueados (metadata / link-local / CGNAT). */
-function isBlockedIPv4(host: string): boolean {
-  const bytes = ipv4Bytes(host);
-  if (!bytes) return false;
-  return (
-    inCidr(bytes, "169.254.0.0/16") || // AWS/GCP/Azure metadata
-    host === "100.100.100.200" || // metadata Alibaba
-    inCidr(bytes, "100.64.0.0/10") // CGNAT (RFC 6598)
-  );
-}
-
-function isLoopbackIPv4(host: string): boolean {
-  const bytes = ipv4Bytes(host);
-  return bytes ? inCidr(bytes, "127.0.0.0/8") : false;
-}
-
-function isPrivateIPv4(host: string): boolean {
-  const bytes = ipv4Bytes(host);
-  if (!bytes) return false;
-  return (
-    inCidr(bytes, "10.0.0.0/8") ||
-    inCidr(bytes, "172.16.0.0/12") ||
-    inCidr(bytes, "192.168.0.0/16")
-  );
-}
-
-/**
- * IPv6 IPv4-mapeada → la v4 subyacente en forma dotted, o null si no lo es.
- * Acepta las dos formas que produce el parser (`::ffff:169.254.169.254`
- * y la normalizada `::ffff:a9fe:a9fe`). R4: la allowlist debe poder
- * matchear la v4 subyacente (el operador escribe "10.0.0.5", no
- * "::ffff:a00:5").
- */
-function mappedIPv4Dotted(ip: string): string | null {
-  const m = /^::ffff:(?:(\d{1,3}(?:\.\d{1,3}){3})|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(
-    ip,
-  );
-  if (!m) return null;
-  if (m[1]) return m[1];
-  const hi = parseInt(m[2]!, 16);
-  const lo = parseInt(m[3]!, 16);
-  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-}
 
 /**
  * Valida el destino de un probe ANTES del fetch. Lanza si el destino no es
@@ -216,27 +154,6 @@ export async function assertProbeUrl(
     const v4 = mappedIPv4Dotted(a.address);
     checkIp(a.address, hostAllowed || (v4 !== null && allowed.has(v4)));
   }
-}
-
-/**
- * R7 (defensa en profundidad): true si `host` es una IP literal (o IPv4
- * mapeada) en un rango SIEMPRE bloqueado para probes (metadata,
- * link-local, CGNAT). La allowlist nunca lo habilita; validarlo temprano
- * (config) da un error claro en vez de un rechazo en cada probe.
- * Solo literales: los hostnames que resuelven a rangos bloqueados los
- * atrapa `assertProbeUrl` en probe-time (la validación de config no
- * resuelve DNS).
- */
-export function isBlockedProbeHost(host: string): boolean {
-  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
-  const v4 = mappedIPv4Dotted(h);
-  if (v4) return isBlockedIPv4(v4);
-  if (h.includes(":")) {
-    if (/^fe[89ab]/.test(h)) return true; // fe80::/10 link-local
-    if (h === "fd00:ec2::254") return true; // metadata AWS
-    return false;
-  }
-  return isBlockedIPv4(h);
 }
 
 function truncate(text: string, max = DETAIL_MAX): string {

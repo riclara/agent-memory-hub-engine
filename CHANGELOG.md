@@ -10,12 +10,14 @@ en operadores.
 - **LLMs privados ahora exigen `server.probe_allowed_hosts`** (B1, review
   P1-2): antes, las URLs guardadas de curator/decision se auto-allowlistaban
   para probe; ahora **solo** `server.probe_allowed_hosts` habilita rangos
-  privados (10/8, 172.16/12, 192.168/16, fc00::/7, fec0::/10). Si tu LLM de
-  curación/decision vive en una red privada, agregá su host a esa lista en
-  `/ui/config` → sección server. Los rangos SIEMPRE bloqueados (metadata
-  169.254/16 y 100.100.100.200, CGNAT 100.64/10, link-local fe80::/10,
-  metadata AWS fd00:ec2::254) siguen bloqueados y **no** pueden
-  allowlistearse; desde R7 la config también los rechaza al guardar.
+  privados (10/8, 172.16/12, 192.168/16, fc00::/7, fec0::/10). Si tu LLM
+  vive en una red privada, agregá su host a `config.server.probe_allowed_hosts`
+  con `amh config set server '{"probe_allowed_hosts":["<host>"]}'` (D2; la
+  UI no expone `server`; ver `docs/schema.md §2`). Los rangos SIEMPRE
+  bloqueados (metadata 169.254/16 y 100.100.100.200, CGNAT 100.64/10,
+  link-local fe80::/10, metadata AWS fd00:ec2::254) siguen bloqueados y
+  **no** pueden allowlistearse: la validación (al arrancar `amh start` o al
+  usar `amh config set`) los rechaza.
 - **Probes sin redirects ni bodies grandes** (B2): `probeDecision` y
   `probeCurator` rechazan 3xx (`redirect: "manual"`) y limitan la lectura del
   body (`readCapped`, 8 KB) — un LLM malicioso o comprometido no puede
@@ -34,7 +36,8 @@ en operadores.
 - **P2-1**: dedupe de propuestas de tracks por id en el pipeline del curador.
 - **P2-2**: `DEFAULT_DEDUPE.candidate_threshold` alineado a 0.45 (antes el
   fallback del service usaba 0.85).
-- **P2-3**: el scheduler loguea el skip de curación una sola vez por mensaje.
+- **P2-3**: el scheduler loguea una sola vez por mensaje el error de
+  configuración del cron (se resetea cuando la config vuelve a ser válida).
 - **P2-4**: `Cache-Control: no-store` en las respuestas de `/ui`.
 - **P2-7**: desempate determinista de RRF (`score DESC, updated_at DESC, id`).
 - **R4**: la allowlist de probe matchea IPv4-mapeada por su forma dotted
