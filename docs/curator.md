@@ -148,6 +148,16 @@ de insertarse (misma ronda o la siguiente).
 
 ## Etapas 7–8 — Tracks y profile (CuratorLLM)
 
+- **Gate narrativo (P2-11)**: la capa narrativa usa
+  `learning|backed|verified` (`CURATOR_NARRATIVE_STATES` en
+  `CuratorStore.listRecordsForCurator`); **`disputed` y `debunked`
+  quedan fuera** — un record en disputa no se afirma. `learning` sigue
+  incluido (es el estado normal de alta) pero se manda al LLM con su
+  `state` y el prompt lo instruye como **tentativo**: no presentarlo
+  como hecho verificado; ante conflicto entre records, reflejar la
+  duda sin elegir bando. Un gate estricto (`backed|verified`) queda
+  para cuando haya datos promovidos (el parámetro `estados` de
+  `listRecordsForCurator` ya lo habilita; sin config nueva en 5c).
 - **Tracks**: consolida records relacionados en ≤20 topic tracks
   (titulo, resumen, narrativa MD). Evidencia vía `track_evidence`.
   Actualiza existentes o crea; no borra tracks (archivo = fase 2).

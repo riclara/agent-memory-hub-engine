@@ -23,7 +23,7 @@
 | P2-8 | `skip` del curador sin auditoría — **cerrado** (migración 005 `curator_decisions` + instrumentación en `79a1208`) | P2 | Imposible explicar descartes | 4 |
 | P2-9 | Stopword-only → vector-only basura | P2 | Resultados sin sentido | 2 |
 | P2-10 | FTS no pliega acentos — **cerrado** (migración 006 `tsv_fold` + `amh_unaccent`, queries plegadas en `377ab2b`) | P2 | Falsos negativos ("pagina"/"página") | 4 |
-| P2-11 | Perfil/tracks ingieren `learning` no verificado | P2 | Datos QA en el perfil real | 0/4 |
+| P2-11 | Perfil/tracks ingieren `learning` no verificado — **cerrado** (gate narrativo `learning|backed|verified` + `state` en el prompt, `disputed` fuera; NO el gate literal `backed|verified` que dejaría el perfil sobre 1 record — ver `4706f35`) | P2 | Datos QA en el perfil real | 0/4 |
 | C3/C5 | Piso hardcodeado, empates RRF, "score" sin origen | diseño | Recall/precisión y contrato | 4 |
 
 **Referencias de evidencia** (informe QA): mediciones con `paraphrase-multilingual-MiniLM-L12-v2` real, DB copiada offline, sandbox en `:8899` y fake providers locales.

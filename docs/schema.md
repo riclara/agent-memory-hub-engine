@@ -166,7 +166,9 @@ CREATE TABLE raw_entries (
   text       text NOT NULL,
   embedding  vector(384) NOT NULL,
   tsv        tsvector GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, text)) STORED,
-  -- 006 (P2-10): FTS sin acentos; `tsv` queda hasta la migración 007.
+  -- 006 (P2-10): FTS sin acentos; `tsv` queda para lectura con binarios
+  -- pre-5b hasta la migración 007 (un binario pre-5b NO puede escribir:
+  -- ver Nota 006 más abajo).
   tsv_fold   tsvector GENERATED ALWAYS AS (
                to_tsvector('simple'::regconfig, amh_unaccent(text))
              ) STORED,

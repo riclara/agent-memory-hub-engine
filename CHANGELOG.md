@@ -4,6 +4,22 @@
 
 ### Nuevo
 
+- **P2-11: gate narrativo en el curador** (sin migración): la capa
+  narrativa (etapas 7–8, `topic_tracks` + `profile`) recibe solo
+  records `learning|backed|verified` (`CURATOR_NARRATIVE_STATES` en
+  `CuratorStore.listRecordsForCurator`, parametrizable para un futuro
+  gate estricto sin cambiar la firma). **`disputed` queda fuera** (un
+  record en disputa no se afirma) y `debunked` también (como antes).
+  No se aplicó el gate literal `backed|verified`: con los datos de
+  dogfood dejaría el perfil construido sobre 1 solo record. En su
+  lugar, el input del LLM ahora lleva el `state` de cada record y el
+  prompt instruye: `learning` es **tentativo** (no afirmar como
+  verificado; ante conflicto, reflejar la duda sin elegir bando);
+  `backed`/`verified` son confirmados. Sin config nueva (`profile.min_state`
+  queda para una release futura con datos promovidos). Contratos
+  `CuratorLLMProvider`/`CuratorRecordInput` actualizados (types,
+  providers, mocks); contadores, budgets y transiciones sin cambios.
+
 - **P2-10: FTS sin acentos** (migración `006_unaccent_fts.sql`):
   nuevas columnas generadas `tsv_fold` en `records` y `raw_entries`
   (texto + keywords pasados por `amh_unaccent`, wrapper IMMUTABLE de
