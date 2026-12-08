@@ -37,6 +37,15 @@ export const DEFAULT_INGEST = {
   archive_dir: "",
   dirs: [] as string[],
   cap_chars: 6000,
+  /**
+   * Filtros DECLARATIVOS (vacío = no filtrar nada). Existen porque algunos
+   * harnesses inyectan prompts de sistema como mensajes `role:"user"`
+   * normales, sin marcador: el hub no puede adivinarlo, así que el usuario
+   * declara qué es boilerplate. El plan muestra los prefijos repetidos para
+   * que se descubra sin leer 3.000 turnos.
+   */
+  skip_patterns: [] as string[],
+  exclude_origins: [] as string[],
 };
 
 export const DEFAULT_DEDUPE = {
@@ -331,6 +340,34 @@ export function validateIngestValue(value: unknown): string[] {
   if (c.dirs !== undefined) {
     if (!Array.isArray(c.dirs) || c.dirs.some((d) => typeof d !== "string" || d.trim() === "")) {
       errors.push("config.ingest.dirs inválido (lista de rutas)");
+    }
+  }
+  // `skip_patterns` son regex: se compilan para fallar loud en config, no a
+  // mitad de una ingesta.
+  const cAny = value as { skip_patterns?: unknown; exclude_origins?: unknown };
+  if (cAny.skip_patterns !== undefined) {
+    if (!Array.isArray(cAny.skip_patterns)) {
+      errors.push("config.ingest.skip_patterns inválido (lista de expresiones)");
+    } else {
+      for (const p of cAny.skip_patterns) {
+        if (typeof p !== "string" || p.trim() === "") {
+          errors.push("config.ingest.skip_patterns tiene una entrada no-string o vacía");
+          continue;
+        }
+        try {
+          new RegExp(p);
+        } catch {
+          errors.push(`config.ingest.skip_patterns: expresión inválida: ${p}`);
+        }
+      }
+    }
+  }
+  if (cAny.exclude_origins !== undefined) {
+    if (
+      !Array.isArray(cAny.exclude_origins) ||
+      cAny.exclude_origins.some((o) => typeof o !== "string" || o.trim() === "")
+    ) {
+      errors.push("config.ingest.exclude_origins inválido (lista de substrings)");
     }
   }
   return errors;

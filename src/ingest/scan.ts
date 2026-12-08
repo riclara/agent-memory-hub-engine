@@ -93,6 +93,12 @@ export interface ScanResult {
   filesScanned: number;
   capChars: number;
   window: { since: number | null; until: number | null };
+  /**
+   * Prefijos de turno repetidos (boilerplate). Es la señal para descubrir
+   * prompts inyectados SIN adivinar: el usuario los ve y los declara en
+   * `config.ingest.skip_patterns`.
+   */
+  topPrefixes: { prefix: string; count: number }[];
 }
 
 /** Lista los `.jsonl` de un directorio (recursivo); tolera que no exista. */
@@ -154,6 +160,7 @@ export async function scanTranscripts(
   const temp: ExcludedTemp = { origins: 0, turns: 0, cappedChars: 0 };
   let filesScanned = 0;
   let filesWithoutTurns = 0;
+  const prefixCounts = new Map<string, number>();
 
   for (const src of sources) {
     const res: ScanSourceResult = {
@@ -220,6 +227,9 @@ export async function scanTranscripts(
       o.firstTs = minMax(o.firstTs, st.firstTs);
       o.lastTs = maxMax(o.lastTs, st.lastTs);
       bump(o.secrets, st.secrets);
+      for (const [prefix, n] of Object.entries(st.prefixes)) {
+        prefixCounts.set(prefix, (prefixCounts.get(prefix) ?? 0) + n);
+      }
     }
 
     res.origins = [...perOrigin.values()].sort(
@@ -264,6 +274,12 @@ export async function scanTranscripts(
     bump(totals.secrets, o.secrets);
   }
 
+  const topPrefixes = [...prefixCounts.entries()]
+    .filter(([, n]) => n >= 5)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([prefix, count]) => ({ prefix, count }));
+
   return {
     sources: sourceResults,
     origins,
@@ -273,6 +289,7 @@ export async function scanTranscripts(
     filesScanned,
     capChars,
     window: { since: opts.since ?? null, until: opts.until ?? null },
+    topPrefixes,
   };
 }
 
@@ -323,6 +340,16 @@ export function formatScan(result: ScanResult, top = 0): string {
   if (result.excludedTemp.turns > 0) {
     lines.push(
       `excluido (directorios temporales del SO): ${result.excludedTemp.origins} orígenes, ${result.excludedTemp.turns} turnos, ${kb(result.excludedTemp.cappedChars)} KB`,
+    );
+  }
+  if (result.topPrefixes.length > 0) {
+    lines.push("");
+    lines.push("prefijos repetidos (posible boilerplate / prompts inyectados):");
+    for (const p of result.topPrefixes) {
+      lines.push(`  ${String(p.count).padStart(5)} × «${p.prefix.slice(0, 56)}»`);
+    }
+    lines.push(
+      "  si alguno es ruido, declaralo: amh config set ingest '{\"skip_patterns\":[\"…\"]}'",
     );
   }
   if (result.filesWithoutTurns > 0) {

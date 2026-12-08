@@ -82,6 +82,13 @@ export function buildPlan(
       `${missingCwd} orígenes tienen un cwd que ya no existe (proyecto movido o renombrado). Se ingestan igual: suele ser la mejor historia.`,
     );
   }
+  for (const p of scan.topPrefixes ?? []) {
+    if (p.count >= 20) {
+      warnings.push(
+        `${p.count} raws empiezan con «${p.prefix.slice(0, 48)}…»: si es un prompt inyectado (no una conversación real), excluilo con config.ingest.skip_patterns.`,
+      );
+    }
+  }
   if (scan.totals.secrets["private-key"]) {
     warnings.push(
       `Se detectaron ${scan.totals.secrets["private-key"]} claves privadas en el texto a ingestar: la redacción es obligatoria antes de escribir.`,

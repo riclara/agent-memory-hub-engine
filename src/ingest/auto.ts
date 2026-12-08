@@ -24,6 +24,10 @@ export interface IngestPolicy {
   /** Directorios extra declarados por el usuario (harness desconocidos). */
   dirs: string[];
   capChars: number;
+  /** Regex de turnos a descartar (prompts inyectados). */
+  skipPatterns: string[];
+  /** Substrings de `origin` a descartar. */
+  excludeOrigins: string[];
 }
 
 /** Lee `config.ingest` y lo completa con los defaults. Falla si es inválido. */
@@ -48,6 +52,12 @@ export async function readIngestPolicy(pg: PGlite): Promise<IngestPolicy> {
         ? (c.dirs as string[])
         : [],
     capChars: num(c.cap_chars, DEFAULT_INGEST.cap_chars),
+    skipPatterns: Array.isArray(c.skip_patterns)
+      ? (c.skip_patterns as string[])
+      : [],
+    excludeOrigins: Array.isArray(c.exclude_origins)
+      ? (c.exclude_origins as string[])
+      : [],
   };
 }
 
@@ -106,12 +116,19 @@ export async function runAutoIngest(
   if (phases === "both" || phases === "ingest") {
     ingest = await runBackfill(
       { pg: deps.pg, embeddings: deps.embeddings, agentId: deps.agentId },
-      { sources, capChars: policy.capChars, since },
+      {
+        sources,
+        capChars: policy.capChars,
+        since,
+        skipPatterns: policy.skipPatterns,
+        excludeOrigins: policy.excludeOrigins,
+      },
     );
   }
-  if (ingest !== null && ingest.ingested > 0) {
+  if (ingest !== null && (ingest.ingested > 0 || ingest.filtered > 0)) {
     log(
       `[amh] ingesta: ${ingest.ingested} raws nuevos` +
+        (ingest.filtered > 0 ? ` · ${ingest.filtered} turnos filtrados` : "") +
         (ingest.redacted > 0 ? ` · ${ingest.redacted} secretos redactados` : "") +
         (ingest.errors > 0 ? ` · ${ingest.errors} archivos con error` : ""),
     );

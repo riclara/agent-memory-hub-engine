@@ -27,6 +27,8 @@ import {
   validateDedupeValue,
   validateSearchValue,
   validateServerValue,
+  validateIngestValue,
+  type ConfigKey,
 } from "./config.js";
 import { createEmbeddingProvider } from "./embeddings/index.js";
 import {
@@ -899,6 +901,8 @@ program
               capChars,
               since: since ?? undefined,
               limit: Number.isInteger(limit) && limit > 0 ? limit : 0,
+              skipPatterns: policy.skipPatterns,
+              excludeOrigins: policy.excludeOrigins,
             },
           );
           if (opts.json) {
@@ -1093,20 +1097,21 @@ configCmd
 
       // Validación de la sección ANTES de persistir (falla temprano y
       // claro); `validateConfig` corre después como red de seguridad.
-      const sectionErrors: string[] =
-        configKey === "embedding"
-          ? validateEmbeddingValue(merged)
-          : configKey === "curator"
-            ? validateCuratorValue(merged)
-            : configKey === "decision"
-              ? validateDecisionValue(merged)
-              : configKey === "schedule"
-                ? validateScheduleValue(merged)
-                : configKey === "dedupe"
-                  ? validateDedupeValue(merged)
-                  : configKey === "search"
-                    ? validateSearchValue(merged)
-                    : validateServerValue(merged);
+      // Un validador por clave, EXHAUSTIVO por tipo: agregar una clave a
+      // CONFIG_KEYS sin validador no compila (antes era un ternario que caía
+      // en validateServerValue para cualquier clave nueva: `config set ingest`
+      // validaba la ingesta como si fuera `server` y siempre fallaba).
+      const VALIDATORS: Record<ConfigKey, (v: unknown) => string[]> = {
+        embedding: validateEmbeddingValue,
+        curator: validateCuratorValue,
+        decision: validateDecisionValue,
+        schedule: validateScheduleValue,
+        dedupe: validateDedupeValue,
+        search: validateSearchValue,
+        server: validateServerValue,
+        ingest: validateIngestValue,
+      };
+      const sectionErrors: string[] = VALIDATORS[configKey](merged);
       if (sectionErrors.length > 0) {
         console.error(`✗ Config inválida, no se guardó:`);
         for (const e of sectionErrors) console.error(`  - ${e}`);

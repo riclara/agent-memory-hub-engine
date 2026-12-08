@@ -240,7 +240,42 @@ Pendiente, en orden de valor:
    consumidor de los raws es el curador (que corre por horario) y `run_curator`
    por MCP ya ingiere antes de destilar.
 
-## 10. Costo
+## 10. Prompts inyectados y orígenes ruidosos
+
+Algunos harnesses **inyectan** prompts de sistema como mensajes `role:"user"`
+normales, sin marcador (medido: 1.229 de 3.706 turnos de un corpus real eran el
+mismo boilerplate de dispatch de workers). Eso envenena el espacio vectorial y
+la memoria destilada.
+
+El hub **no adivina**. Hace dos cosas:
+
+1. **Descubre**: el scan agrupa los primeros 60 caracteres de cada turno y
+   muestra los prefijos repetidos:
+
+   ```
+   prefijos repetidos (posible boilerplate / prompts inyectados):
+      1229 × «You are working inside Orca, a multi-agent IDE. You are »
+       201 × «Please carry out this task from my Orca coordinator by f»
+   ```
+
+   Con el texto a la vista, el usuario decide. (Limitación conocida: solo
+   detecta boilerplate cuyo **prefijo de 60 caracteres** sea idéntico.)
+
+2. **Filtra por declaración** (`config.ingest`, vacío por defecto):
+
+   ```json
+   {
+     "skip_patterns": ["^You are working inside Orca", "<system-reminder>"],
+     "exclude_origins": ["/home/me/.orca/bots"]
+   }
+   ```
+
+   `skip_patterns` son **regex** (contra el texto del turno; se validan al
+   guardar la config), `exclude_origins` son **substrings** del `origin`.
+   Los turnos filtrados no avanzan el offset (cambiar los patrones reprocesa) y
+   se cuentan como `filtered` en el resumen de la ingesta.
+
+## 11. Costo
 
 `amh ingest` muestra la estimación antes de escribir:
 

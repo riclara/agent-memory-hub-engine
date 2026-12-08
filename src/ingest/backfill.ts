@@ -158,6 +158,10 @@ export class IngestStore {
 export interface BackfillOptions {
   sources: readonly SourceSpec[];
   capChars: number;
+  /** Regex: si el texto del turno matchea, no se ingesta (prompts inyectados). */
+  skipPatterns?: readonly string[];
+  /** Substrings: si el `origin` contiene alguno, no se ingesta. */
+  excludeOrigins?: readonly string[];
   since?: number;
   /** Máximo de turnos a ingerir en esta corrida (0/undefined = sin tope). */
   limit?: number;
@@ -175,6 +179,8 @@ export interface BackfillSummary {
   duplicates: number;
   redacted: number;
   outOfWindow: number;
+  /** Turnos descartados por `skip_patterns` / `exclude_origins`. */
+  filtered: number;
   empty: number;
   errors: number;
   dryRun: boolean;
@@ -203,6 +209,7 @@ export async function runBackfill(
     duplicates: 0,
     redacted: 0,
     outOfWindow: 0,
+    filtered: 0,
     empty: 0,
     errors: 0,
     dryRun: opts.dryRun === true,
@@ -220,6 +227,13 @@ export async function runBackfill(
   }
 
   const store = new IngestStore(deps.pg as unknown as SqlExecutor);
+  // Filtros declarativos (compilados una vez). Ver docs/ingesta.md §11.
+  const skip = (opts.skipPatterns ?? [])
+    .filter((p) => p.trim() !== "")
+    .map((p) => new RegExp(p, "i"));
+  const exclusions = (opts.excludeOrigins ?? [])
+    .filter((o) => o.trim() !== "")
+    .map((o) => o.toLowerCase());
   const parseOpts = (fromOffset: number): ParseOptions => ({
     capChars: opts.capChars,
     since: opts.since,
@@ -263,6 +277,14 @@ export async function runBackfill(
             summary.outOfWindow += 1;
             continue; // no avanza el offset: ampliar la ventana sigue vivo
           }
+          const origin = `${src.adapter.id}:${turn.cwd || "(sin cwd)"}`;
+          if (
+            exclusions.some((x) => origin.toLowerCase().includes(x)) ||
+            skip.some((rx) => rx.test(turn.text))
+          ) {
+            summary.filtered += 1;
+            continue; // tampoco avanza el offset: cambiarlo reprocesa
+          }
           const red = redactText(turn.text);
           if (red.text.trim() === "") {
             summary.empty += 1;
@@ -287,7 +309,7 @@ export async function runBackfill(
                 agentId: deps.agentId ?? null,
                 sessionId,
                 source: "session",
-                origin: `${src.adapter.id}:${turn.cwd || "(sin cwd)"}`,
+                origin,
                 text: red.text,
                 embedding: vec,
                 originEventId: turn.id,

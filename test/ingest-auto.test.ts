@@ -276,3 +276,96 @@ describe("ganchos del curador: la ingesta vale en los tres caminos", () => {
     expect(res.resumen.raw_procesados).toBe(1);
   });
 });
+
+describe("filtros declarativos: prompts inyectados y orígenes ruidosos", () => {
+  it("skip_patterns descarta turnos de boilerplate (y los cuenta)", async () => {
+    await seedPiSession("/proj/a", "limpio", "2026-12-01T10:00:00Z");
+    // Un turno cuyo texto empieza con el prompt inyectado.
+    const dir = path.join(home, ".pi", "agent", "sessions", "q");
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      path.join(dir, "inyectado.jsonl"),
+      [
+        j({ type: "session", cwd: "/proj/b" }),
+        j({
+          type: "message",
+          id: "iny-u",
+          timestamp: "2026-12-01T11:00:00Z",
+          message: {
+            role: "user",
+            content: [{ type: "text", text: "You are working inside Orca, a multi-agent IDE. Tarea: X" }],
+          },
+        }),
+        j({
+          type: "message",
+          id: "iny-a",
+          timestamp: "2026-12-01T11:00:01Z",
+          message: { role: "assistant", content: [{ type: "text", text: "ok" }] },
+        }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    await setConfig(store.pg, "ingest", {
+      skip_patterns: ["^You are working inside Orca"],
+    });
+
+    const r = await runAutoIngest({
+      pg: store.pg,
+      embeddings,
+      dataDir: path.join(home, "data"),
+      home,
+    });
+    expect(r.ingest?.ingested).toBe(1); // solo el limpio
+    expect(r.ingest?.filtered).toBe(1);
+    const txt = await store.pg.query<{ text: string }>("SELECT text FROM raw_entries");
+    expect(txt.rows.some((x) => x.text.includes("Orca"))).toBe(false);
+  });
+
+  it("exclude_origins descarta por substring del origin", async () => {
+    await seedPiSession("/proj/malo", "malo", "2026-12-01T10:00:00Z");
+    await seedPiSession("/proj/bueno", "bueno", "2026-12-01T10:00:00Z");
+    await setConfig(store.pg, "ingest", { exclude_origins: ["/proj/malo"] });
+    const r = await runAutoIngest({
+      pg: store.pg,
+      embeddings,
+      dataDir: path.join(home, "data"),
+      home,
+    });
+    expect(r.ingest?.ingested).toBe(1);
+    expect(r.ingest?.filtered).toBe(1);
+    const rows = await store.pg.query<{ origin: string }>("SELECT origin FROM raw_entries");
+    expect(rows.rows[0].origin).toBe("pi:/proj/bueno");
+  });
+
+  it("una regex inválida falla en validación de config (no a mitad de la ingesta)", async () => {
+    await setConfig(store.pg, "ingest", { skip_patterns: ["(sin cerrar"] });
+    const v = await validateConfig(store.pg);
+    expect(v.ok).toBe(false);
+    expect(v.errors.join(" ")).toContain("expresión inválida");
+  });
+
+  it("el scan reporta los prefijos repetidos (descubrimiento sin adivinar)", async () => {
+    const { scanTranscripts } = await import("../src/ingest/index.js");
+    const { piAdapter } = await import("../src/ingest/index.js");
+    const d = path.join(home, ".pi", "agent", "sessions", "r");
+    await mkdir(d, { recursive: true });
+    const filas: unknown[] = [{ type: "session", cwd: "/p" }];
+    for (let i = 0; i < 6; i++) {
+      filas.push({
+        type: "message",
+        id: `b${i}`,
+        message: {
+          role: "user",
+          content: [{ type: "text", text: "You are working inside Orca, a multi-agent IDE. Turno numero " + i }],
+        },
+      });
+    }
+    await writeFile(path.join(d, "s.jsonl"), filas.map(j).join("\n") + "\n", "utf8");
+    const scan = await scanTranscripts({
+      sources: [{ adapter: piAdapter, dir: d, explicit: false }],
+    });
+    expect(scan.topPrefixes.length).toBeGreaterThan(0);
+    expect(scan.topPrefixes[0].count).toBeGreaterThanOrEqual(6);
+    expect(scan.topPrefixes[0].prefix).toContain("You are working inside Orca");
+  });
+});

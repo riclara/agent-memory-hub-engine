@@ -59,6 +59,8 @@ export interface FileStats {
   firstTs: number | null;
   lastTs: number | null;
   skippedByWindow: number;
+  /** Prefijos repetidos (60 chars) → veces, para descubrir boilerplate. */
+  prefixes: Record<string, number>;
 }
 
 /**
@@ -86,6 +88,7 @@ export function emptyStats(): FileStats {
     firstTs: null,
     lastTs: null,
     skippedByWindow: 0,
+    prefixes: {},
   };
 }
 
@@ -285,6 +288,10 @@ export async function collectStats(
     stats.chars += t.chars;
     stats.cappedChars += t.text.length;
     bumpSecrets(stats.secrets, t.text);
+    const prefix = t.text.replace(/\s+/g, " ").trim().slice(0, 60);
+    if (prefix.length >= 12) {
+      stats.prefixes[prefix] = (stats.prefixes[prefix] ?? 0) + 1;
+    }
   }
   return stats;
 }
