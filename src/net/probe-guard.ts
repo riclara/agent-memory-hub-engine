@@ -102,7 +102,7 @@ export function isBlockedProbeHost(host: string): boolean {
     // N1: normalizar la forma expandida/mayúscula vía el parser de URLs
     // (mismo criterio que usa el guard en runtime). Si no parsea, usar
     // el literal tal cual.
-    let normalized = h;
+    let normalized: string;
     try {
       normalized = new URL(`http://[${h}]/`)
         .hostname.toLowerCase()
