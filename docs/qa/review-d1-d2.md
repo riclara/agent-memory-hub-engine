@@ -18,6 +18,8 @@
 
 No mergear/tag hasta resolver **L1** (gate rojo) y **D2‑1** (lock sucio).
 
+> **Actualización (`docs/qa/review-faltantes.md`):** L1, D2‑1, D2‑2, D2‑3, N1‑1 y N3‑1 **resueltos** en `19e144c…3202366`; gates verdes (lint OK, 331/331). Este documento queda como historial del review.
+
 ---
 
 ## BLOQUEANTE
