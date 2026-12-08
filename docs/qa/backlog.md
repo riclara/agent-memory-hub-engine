@@ -2,12 +2,15 @@
 
 Regla vigente: **solo P0/P1/P2 bloquean**. Lo de acá no frena merges ni tags; se toma cuando se quiera.
 
-## P2 — datos (antes de `v0.1.2`, recomendado)
+## P2 — datos (HECHO en v0.1.2)
 
-- **Rebuild narrativo one‑time**: el gate 5c filtra el input, pero los artefactos derivados viejos conservan datos debunked/disputed.
-  - Evidencia (copia post‑5c): `profile` v4 todavía con “Toby”; track “Datos personales” con Toby (`updated_at` 17:53); **4 filas de `track_evidence` apuntando a records `debunked`** (disputed = 0).
-  - Procedimiento: backup → hub detenido → `DELETE FROM track_evidence; DELETE FROM topic_tracks; DELETE FROM profile;` (conservar `profile_history`) → arrancar → `run_curator {"tareas":["tracks","profile"]}` (1 corrida).
-  - Alternativa: aceptar el residual y corregir la doc (“regenerar no alcanza; hace falta reset”).
+- **Rebuild narrativo one-time**: ejecutado el 2026-12-08 (backup `~/amh-pre-rebuild-2026-12-08.tar`).
+  Evidencia post-rebuild: `profile` v1 sin “Toby”; 11 tracks sin Toby; `track_evidence`
+  con 0 filas `disputed|debunked` (antes 10: 1 disputed + 9 debunked); `records`/`raw` 42/9 intactos;
+  `profile_history` conserva v1/v2/v3 (v3 con Toby, auditoría) + el v1 nuevo.
+- **P3 derivado**: tras resetear el profile, el nuevo empieza en `version = 1` y
+  `profile_history` queda con **dos “version 1”** (viejo y nuevo). Considerar versión
+  monotónica (max+1) o un marcador de reset si la UI/auditoría lo necesita.
 
 ## P3 — código/robustez
 
