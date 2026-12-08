@@ -28,6 +28,38 @@ export interface Decision {
   reason?: string;
 }
 
+/** Kinds de dictamen auditados en `curator_decisions` (migración 005). */
+export type CuratorDecisionKind =
+  | "duplicate"
+  | "contradiction"
+  | "corroboration"
+  | "type";
+
+/**
+ * Fila de auditoría de un dictamen (P2-8): una por cada llamada a
+ * DecisionProvider, incluido el `skip` de confianza alta (que hoy era el
+ * único descarte sin rastro). Se inserta dentro de la misma tx que
+ * aplica la acción.
+ */
+export interface CuratorDecisionRow {
+  id: string;
+  jobId: string;
+  kind: CuratorDecisionKind;
+  /** Texto de la pregunta (lado A; en corroboration es el record). */
+  a: string | null;
+  /** Texto comparado (lado B; null en preguntas de tipo). */
+  b: string | null;
+  /** El `Decision` completo (yes/action/confidence/type/reason). */
+  answer: Decision;
+  confidence: number | null;
+  /** Quién dictaminó (DecisionProvider.id: http:… | typesafe:… | mock). */
+  provider: string | null;
+  /** Umbrales high/low VIGENTES al decidir (config puede cambiar). */
+  thresholds: DecisionThresholds | null;
+  recordIds: string[];
+  rawIds: string[];
+}
+
 export interface DecisionProvider {
   readonly id: string;
   /**

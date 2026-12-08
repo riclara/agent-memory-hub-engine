@@ -44,9 +44,11 @@ import { CuratorStore } from "./store.js";
 import {
   CURATOR_MAX_TIMEOUT_MS,
   CURATOR_TASKS,
+  type CuratorDecisionKind,
   type CuratorLLMProvider,
   type CuratorSummary,
   type CuratorTask,
+  type Decision,
   type DecisionProvider,
   type DecisionThresholds,
   type DistilledRecord,
@@ -239,7 +241,7 @@ async function runCuratorInner(
   try {
     const haceLotes = tareas.has("destilar") || tareas.has("reconciliar");
     if (haceLotes) {
-      await runBatchLoop(deps, batchSize, resumen, signal);
+      await runBatchLoop(deps, batchSize, resumen, signal, jobId);
     }
     throwIfAborted(signal);
     if (tareas.has("estados")) await runEstados(deps, resumen, signal);
@@ -285,6 +287,7 @@ async function runBatchLoop(
   batchSize: number,
   resumen: CuratorSummary,
   signal: AbortSignal,
+  jobId: string,
 ): Promise<void> {
   const llm = requireLLM(deps);
   let cursor: Watermark | null = await readWatermark(deps);
@@ -317,7 +320,7 @@ async function runBatchLoop(
       };
 
       for (const d of destilados) {
-        await applyDistilled(mem, cur, deps, d, idsLote, resumen, signal);
+        await applyDistilled(mem, cur, deps, d, idsLote, resumen, signal, jobId);
       }
 
       // Timeout dentro de la tx: el throw revierte la transacción y el
@@ -355,6 +358,7 @@ async function applyDistilled(
   idsLote: Set<string>,
   resumen: CuratorSummary,
   signal: AbortSignal,
+  jobId: string,
 ): Promise<void> {
   // Timeout cooperativo: dentro de la tx, el throw revierte todo el lote.
   throwIfAborted(signal);
@@ -400,6 +404,19 @@ async function applyDistilled(
     const q = await decision.decide(
       { kind: "type", text: d.texto },
       { signal },
+    );
+    // P2-8: auditar el dictamen (antes de aplicar; el skip también).
+    await auditDecision(
+      cur,
+      jobId,
+      "type",
+      d.texto,
+      null,
+      q,
+      [],
+      rawIds,
+      decision.id,
+      deps.thresholds,
     );
     if (
       q.type &&
@@ -487,6 +504,19 @@ async function applyDistilled(
       },
       { signal },
     );
+    // P2-8: auditar el dictamen (antes de aplicar; el skip también).
+    await auditDecision(
+      cur,
+      jobId,
+      "duplicate",
+      dValido.texto,
+      top.text,
+      dup,
+      [top.id],
+      rawIds,
+      decision.id,
+      deps.thresholds,
+    );
     const resDup = classify(dup.confidence, deps.thresholds);
 
     if (resDup === "high" && dup.yes) {
@@ -565,6 +595,19 @@ async function applyDistilled(
         b: top.text,
       },
       { signal },
+    );
+    // P2-8: auditar el dictamen (antes de aplicar).
+    await auditDecision(
+      cur,
+      jobId,
+      "contradiction",
+      dValido.texto,
+      top.text,
+      con,
+      [top.id],
+      rawIds,
+      decision.id,
+      deps.thresholds,
     );
     const resCon = classify(con.confidence, deps.thresholds);
 
@@ -661,6 +704,19 @@ async function applyDistilled(
       },
       { signal },
     );
+    // P2-8: auditar el dictamen (antes de aplicar).
+    await auditDecision(
+      cur,
+      jobId,
+      "corroboration",
+      top.text,
+      dValido.texto,
+      cor,
+      [top.id],
+      rawIds,
+      decision.id,
+      deps.thresholds,
+    );
     if (classify(cor.confidence, deps.thresholds) === "high" && cor.yes) {
       if (
         await transitionTo(
@@ -690,6 +746,39 @@ async function applyDistilled(
   throwIfAborted(signal);
   await insertRecord(mem, cur, dValido, vec, rawIds);
   resumen.records_creados += 1;
+}
+
+/**
+ * P2-8: registra el dictamen en `curator_decisions` DENTRO de la misma
+ * tx que va a aplicar la acción. Si el insert falla, la tx revienta:
+ * no queremos decisiones sin auditoría (incluido el skip, que antes
+ * descartaba un record sin dejar rastro más allá del raw).
+ */
+async function auditDecision(
+  cur: CuratorStore,
+  jobId: string,
+  kind: CuratorDecisionKind,
+  a: string | null,
+  b: string | null,
+  decision: Decision,
+  recordIds: string[],
+  rawIds: string[],
+  provider: string,
+  thresholds: DecisionThresholds,
+): Promise<void> {
+  await cur.insertDecision({
+    id: crypto.randomUUID(),
+    jobId,
+    kind,
+    a,
+    b,
+    answer: decision,
+    confidence: decision.confidence,
+    provider,
+    thresholds,
+    recordIds,
+    rawIds,
+  });
 }
 
 async function insertRecord(
