@@ -52,6 +52,10 @@ describe("A1: identidad del índice (index_meta)", () => {
     const result = await validateConfig(store.pg);
     expect(result.ok).toBe(false);
     expect(result.errors.some((e) => e.includes("Reindexación"))).toBe(true);
+    // P2-6: el aviso debe mencionar la recalibración de umbrales.
+    expect(
+      result.errors.some((e) => e.includes("calibrate") && e.includes("recalibrar")),
+    ).toBe(true);
 
     // Y la escritura también falla.
     await expect(

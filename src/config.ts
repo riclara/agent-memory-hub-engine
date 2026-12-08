@@ -540,7 +540,9 @@ export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
       errors.push(
         `El índice fue construido con (${m.model_id}, ${m.dim}d) pero la ` +
           `config declara (${String(embedding.model_id)}, ` +
-          `${String(embedding.dim)}). Reindexación explícita requerida (D4).`,
+          `${String(embedding.dim)}). Reindexación explícita requerida (D4) ` +
+          "y recalibrar el piso de search (SEARCH_MIN_SIMILARITY, " +
+          "hardcodeado) y dedupe (ver npm run calibrate).",
       );
     }
   } else {

@@ -68,10 +68,15 @@ en operadores.
   pasa de 0.87 (imposible con RRF k=60) a 0.0328 (máximo teórico 2/61).
   La vía reproducible es `npm run calibrate -- --samples
   docs/calibration-samples.jsonl` (vectoriza con el modelo real sin abrir
-  la DB; no cambia ningún umbral).
+  la DB; no cambia ningún umbral). Nota de autoridad: los números de
+  `docs/qa/plan-fixes-qa.md §3.1` (0.43–0.89 / recall 11/12) son la
+  medición original del informe QA y quedan como registro de auditoría;
+  la muestra commiteada `docs/calibration-samples.jsonl` es la fuente
+  autoritativa de los números de los docs.
 - **Aviso de recalibración**: el error de `validateConfig` cuando el
-  `index_meta` no matchea la config ahora también recuerda recalibrar
-  `search.min_similarity` y `dedupe` (`npm run calibrate`).
+  `index_meta` no matchea la config ahora también recuerda recalibrar el
+  piso de search (`SEARCH_MIN_SIMILARITY`, hardcodeado) y `dedupe`
+  (`npm run calibrate`).
 
 ### Deuda aceptada (documentada)
 
