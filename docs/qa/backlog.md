@@ -40,3 +40,10 @@ Regla vigente: **solo P0/P1/P2 bloquean**. Lo de acá no frena merges ni tags; s
 - `search` devuelve `origen: "vec" | "fts" | "ambas"` (cambio de contrato → docs/presenters/tests; probable `v0.2.0`). → **hecho** (aditivo, en v0.2.0; la UI no lo muestra todavía — P3 al backlog).
 - Alternativa de recall: marcar hits vector-only de baja similitud en vez de descartarlos. → **no incluido** (queda abierto, requiere decisión de producto).
 - Requiere decisión de producto; no bloquea el cierre del plan QA.
+
+## P3 — derivados de 5d (v0.2.0)
+
+- **Tag `v0.2.0`**: apunta a `7aa3b1c` (docs "cerrar C3/C5"), no a `6993943` (release). El release está incluido y la versión es correcta; si el proceso exige tag sobre el commit de release, moverlo (ya pusheado → requiere `--force`).
+- **`max_vector_only` por capa**: en `capa:"all"` se aplica a `records` y `raw` por separado (hasta `2×N`). Documentar "por capa" o aplicar global.
+- **`ensureDefaults` en cada arranque**: siembra todas las claves faltantes, no solo `search`; una clave borrada vuelve al default. Documentar (o sembrar solo `search`).
+- **UI no muestra `origen`** (contract-only); y la alternativa de recall `baja_relevancia` (marcar vec-only de baja similitud en vez de ocultarlos) sigue abierta.
