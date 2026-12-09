@@ -885,7 +885,11 @@ program
     "--model <id>",
     "modelo de embeddings destino (default: config.embedding)",
   )
-  .option("--batch <n>", "tamaño de lote", "32")
+  .option("--batch <n>", "tamaño de lote (bajalo si falta memoria)", "8")
+  .option(
+    "--limit <n>",
+    "máximo de filas por tabla en esta corrida (para cortar en tandas)",
+  )
   .option("--dry-run", "solo reporta lo pendiente, no escribe nada")
   .action(async (opts) => {
     let store;
@@ -928,6 +932,7 @@ program
       const r = await reindexEmbeddings(store.pg, provider, {
         dryRun: opts.dryRun === true,
         batch: Number(opts.batch),
+        limit: opts.limit === undefined ? undefined : Number(opts.limit),
         log: (m) => console.log(m),
       });
       const seg = (s: number) => `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;

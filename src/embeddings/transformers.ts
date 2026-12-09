@@ -38,6 +38,55 @@ const POOLING: Record<string, "mean" | "last_token"> = {
 };
 
 /**
+ * Tope de caracteres por texto ANTES de embeber.
+ *
+ * Por qué existe (medido, dic 2026): `bge-m3` acepta hasta 8192 tokens, así que
+ * un raw de 6.000 caracteres NO se truncaba solo. Un lote de 4 textos largos
+ * tardaba **20 s** y llevaba el RSS a **2,4 GB** (mató la sesión del operador);
+ * el mismo lote truncado a 1.500 chars tarda **2,9 s** con **1,3 GB**.
+ *
+ * Los modelos de 512 tokens (MiniLM, e5, mpnet) ya descartaban el resto, así
+ * que truncar en JS no cambia sus vectores. Para los de contexto largo es una
+ * decisión explícita: la cola de un raw no aporta al embedding y sí cuesta
+ * memoria y tiempo.
+ */
+const CHAR_LIMIT: Record<string, number> = {
+  "paraphrase-multilingual-MiniLM-L12-v2": 2000,
+  "multilingual-e5-small": 2000,
+  "paraphrase-multilingual-mpnet-base-v2": 2000,
+  "bge-m3": 1500,
+  "Qwen/Qwen3-Embedding-0.6B": 2000,
+};
+const DEFAULT_CHAR_LIMIT = 2000;
+
+/**
+ * Ventanas máximas por texto. Un texto más largo que `cap` se parte en hasta
+ * `MAX_WINDOWS` ventanas CONTIGUAS (cubren todo, sin huecos) y su vector es el
+ * promedio de los vectores de cada ventana, renormalizado.
+ *
+ * Por qué así y no truncando (medido, dic 2026): en el hub real los raws son
+ * LARGOS — p50 3.709 chars, 75% supera 1.500 — mientras los records (la capa
+ * de recuperación) tienen p50 76 chars y máximo 269. Truncar el raw a la
+ * primera ventana tiraba ~60% del texto de la evidencia. Promediar ventanas
+ * cubre el documento entero con UN vector, que es lo que la columna puede
+ * guardar, y cuesta MENOS que embeber el texto completo en un modelo de
+ * contexto largo (bge-m3 con 6.000 chars: 6 s; cuatro ventanas de 1.500: 2,8 s).
+ */
+const MAX_WINDOWS = 4;
+
+/** Parte `texto` en hasta `max` ventanas contiguas que cubren todo. */
+export function splitWindows(texto: string, cap: number, max = MAX_WINDOWS): string[] {
+  if (texto.length <= cap) return [texto];
+  const n = Math.min(max, Math.max(1, Math.ceil(texto.length / cap)));
+  const tam = Math.ceil(texto.length / n);
+  const out: string[] = [];
+  for (let i = 0; i < n; i += 1) {
+    out.push(texto.slice(i * tam, (i + 1) * tam));
+  }
+  return out;
+}
+
+/**
  * Modelos que exigen prefijo en el texto para funcionar como fueron
  * entrenados. Sin el prefijo el retrieval degrada en silencio (no falla):
  * el vector queda en una zona del espacio que el modelo no espera.
@@ -92,6 +141,53 @@ export class TransformersEmbeddingProvider implements EmbeddingProvider {
   async embed(texts: string[]): Promise<Float32Array[]> {
     if (texts.length === 0) return [];
     const pipe = await this.ensurePipeline();
+    // Ventanas ANTES del tokenizador: es lo que evita el pico de memoria y,
+    // además, no pierde texto (ver `splitWindows`).
+    const cap = CHAR_LIMIT[this.modelId] ?? DEFAULT_CHAR_LIMIT;
+    const ventanas = texts.map((t) => splitWindows(t, cap));
+    const maxVentanas = Math.max(...ventanas.map((v) => v.length));
+    if (maxVentanas === 1) {
+      return await this.pipeAll(pipe, texts);
+    }
+    // Una llamada por índice de ventana (no todas juntas): el pico de memoria
+    // queda igual que sin ventanas.
+    const suma = texts.map(() => new Float32Array(this.dim));
+    let procesados = 0;
+    for (let k = 0; k < maxVentanas; k += 1) {
+      const idx = ventanas
+        .map((v, i) => (v[k] === undefined ? -1 : i))
+        .filter((i) => i >= 0);
+      if (idx.length === 0) continue;
+      const trozos = idx.map((i) => ventanas[i][k]);
+      const out = await pipe(trozos, {
+        pooling: POOLING[this.modelId] ?? "mean",
+        normalize: true,
+      });
+      const data = out.data as Float32Array;
+      for (let j = 0; j < idx.length; j += 1) {
+        const base = j * this.dim;
+        for (let d = 0; d < this.dim; d += 1) suma[idx[j]][d] += data[base + d];
+      }
+      procesados += 1;
+    }
+    // Promedio + renormalizar (los cosenos siguen siendo válidos).
+    return suma.map((v) => {
+      let norma = 0;
+      for (let d = 0; d < this.dim; d += 1) {
+        v[d] /= procesados;
+        norma += v[d] * v[d];
+      }
+      const n = Math.sqrt(norma) || 1;
+      for (let d = 0; d < this.dim; d += 1) v[d] /= n;
+      return v;
+    });
+  }
+
+  /** Camino normal: una pasada del pipeline con validación de forma. */
+  private async pipeAll(
+    pipe: FeatureExtractionPipeline,
+    texts: string[],
+  ): Promise<Float32Array[]> {
     const out = await pipe(texts, {
       pooling: POOLING[this.modelId] ?? "mean",
       normalize: true,

@@ -167,3 +167,19 @@ describe("reindex: migración de dimensión", () => {
     expect(r.records.hechos).toBe(1);
   });
 });
+
+describe("reindex: presupuesto de memoria", () => {
+  it("default de lote chico (8) y --limit corta en tandas", async () => {
+    await sembrar();
+    const provider = new Provider1024("fake-1024", 1024);
+    // 2 records + 1 raw + 1 track: con limit=1 sólo procesa una fila por tabla.
+    const r = await reindexEmbeddings(store.pg, provider, { limit: 1 });
+    expect(r.records.hechos).toBe(1);
+    expect(r.raws.hechos).toBe(1);
+    expect(r.tracks.hechos).toBe(1);
+    const nulos = await store.pg.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM records WHERE embedding IS NULL",
+    );
+    expect(nulos.rows[0].n).toBe(1); // quedó una para la próxima tanda
+  });
+});

@@ -120,6 +120,13 @@
   de si el hub tiene la ingesta cableada y del estado real (`ingest_state`):
   `pendiente` → `listo` cuando hay raws ingeridos, con `raws ingeridos` y
   `última pasada`. El banner de «siguiente paso» también lo incluye.
+- **`amh reindex`**: cambio de modelo de embeddings con migración de dimensión
+  (DDL + re-embebido reanudable + sellado del índice al final). Incluye
+  `--dry-run`, `--limit` para cortar en tandas y log de RSS.
+- **Ventanas en vez de truncado**: un texto más largo que el tope del modelo se
+  parte en hasta 4 ventanas contiguas y se promedia el vector. Medido en el hub
+  real: los raws tienen p50 3.709 caracteres (75% supera 1.500) y truncarlos
+  descartaba ~60% de la evidencia; los records (p50 76) no se ven afectados.
 - **Qwen3-Embedding 0.6B medido y descartado**: en español rinde peor que
   `bge-m3` (88,7% vs 91,3% de R@5) y cuesta el doble por consulta (492 ms) y
   1,9× más embebido; en inglés gana por 0,6 puntos (dentro del ruido). Cierra

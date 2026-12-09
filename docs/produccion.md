@@ -356,6 +356,39 @@ sudo systemctl start agent-memory-hub
 Nada se borra: `--force` renombra el data dir anterior. Un backup cuyo sha256
 no coincide con su manifiesto se rechaza.
 
+### 4.D Cambiar de modelo de embeddings (`amh reindex`)
+
+Cambiar de modelo no es cambiar una clave: la dimensión vive en el esquema y
+los índices HNSW la asumen. `amh reindex` hace todo en orden, **idempotente y
+reanudable** (un corte deja filas en NULL y la próxima corrida continúa):
+
+```sh
+sudo systemctl stop agent-memory-hub
+amh reindex --model bge-m3 --dry-run     # ¿qué haría?
+amh reindex --model bge-m3               # DDL + re-embebido + sellado
+sudo systemctl start agent-memory-hub
+```
+
+**Memoria y tiempo** (medido en la máquina de desarrollo, CPU):
+
+| modelo | RSS del reindex | tiempo por raw largo (6.000 chars) | corpus de 3.714 raws |
+|---|---|---|---|
+| MiniLM 384d | ~600 MB | ~0,12 s | ~10 min |
+| bge-m3 1024d | ~1,4 GB | ~4 s | ~3 h |
+
+Para máquinas compartidas, cortá en tandas con `--limit` y lote chico: cada
+corrida continúa donde quedó.
+
+```sh
+for i in $(seq 1 10); do amh reindex --model bge-m3 --batch 4 --limit 400; done
+```
+
+**Texto largo**: embeber un raw de 6.000 caracteres en UN vector pierde
+información por definición. El provider parte el texto en hasta **4 ventanas
+contiguas** (cubren todo, sin huecos) y promedia los vectores, renormalizando.
+Cuesta ~4× más que truncar, pero no descarta evidencia. Los records no se ven
+afectados: p50 76 caracteres, máximo 269.
+
 ### 4.C `amh doctor --no-migrate`
 
 Diagnóstico de **solo lectura**: no aplica migraciones pendientes, las

@@ -35,8 +35,14 @@ import type { EmbeddingProvider } from "../embeddings/provider.js";
 export interface ReindexOptions {
   /** Verdadero: hace el DDL y el embebido. Falso: solo reporta. */
   dryRun?: boolean;
-  /** Tamaño de lote de embeddings. */
+  /**
+   * Tamaño de lote de embeddings. Default 8: cada lote reserva tensores del
+   * tamaño del lote × tokens, y con modelos de 1024d un lote grande se come la
+   * máquina (medido: 32 textos largos → 2,4 GB de RSS).
+   */
   batch?: number;
+  /** Máximo de filas por tabla en esta invocación (para cortar en tandas). */
+  limit?: number;
   /** Se llama con el progreso (para no parecer colgado en corridas largas). */
   log?: (msg: string) => void;
 }
@@ -152,7 +158,12 @@ async function reembed(
   pg: PGlite,
   provider: EmbeddingProvider,
   spec: { table: string; source: string; notNull: boolean },
-  opts: { batch: number; log: (m: string) => void; total: number },
+  opts: {
+    batch: number;
+    log: (m: string) => void;
+    total: number;
+    limit?: number;
+  },
 ): Promise<number> {
   const { table, source, notNull } = spec;
   let hechos = 0;
@@ -162,9 +173,10 @@ async function reembed(
       `SELECT id, ${source} AS text FROM ${table}
        WHERE embedding IS NULL AND coalesce(${source}, '') <> ''
        ORDER BY id LIMIT $1`,
-      [BATCH],
+      [opts.limit === undefined ? BATCH : Math.min(BATCH, opts.limit - hechos)],
     );
     if (rows.rows.length === 0) break;
+    if (opts.limit !== undefined && hechos >= opts.limit) break;
     // Embeddings fuera de transacción (PGlite: mutex global).
     const vecs = await provider.embed(rows.rows.map((r) => r.text));
     await pg.transaction(async (tx) => {
@@ -177,7 +189,8 @@ async function reembed(
     });
     hechos += rows.rows.length;
     if (hechos % (BATCH * 10) === 0 || hechos >= opts.total) {
-      opts.log(`· ${table}: ${hechos}/${opts.total}`);
+      const rss = Math.round(process.memoryUsage().rss / 1_048_576);
+      opts.log(`· ${table}: ${hechos}/${opts.total} · RSS ${rss} MB`);
     }
   }
   // Restituir NOT NULL sólo si NO queda ninguna fila sin vector: un raw
@@ -207,7 +220,7 @@ export async function reindexEmbeddings(
   opts: ReindexOptions = {},
 ): Promise<ReindexReport> {
   const log = opts.log ?? (() => {});
-  const batch = opts.batch ?? 32;
+  const batch = opts.batch ?? 8;
   if (!Number.isInteger(batch) || batch < 1) {
     throw new Error(`batch inválido: ${String(batch)}`);
   }
@@ -248,11 +261,13 @@ export async function reindexEmbeddings(
     batch,
     log,
     total: report.records.pendientes,
+    limit: opts.limit,
   });
   report.raws.hechos = await reembed(pg, provider, spec("raw_entries"), {
     batch,
     log,
     total: report.raws.pendientes,
+    limit: opts.limit,
   });
   // Tracks: el curador los vectoriza al consolidar; acá se rellenan los que
   // quedaron sin vector (o los que el DDL vació).
@@ -260,6 +275,7 @@ export async function reindexEmbeddings(
     batch,
     log,
     total: report.tracks.pendientes,
+    limit: opts.limit,
   });
 
   // Sellado al final: mientras corre, `index_meta` mantiene el modelo viejo
