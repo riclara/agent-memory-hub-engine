@@ -137,6 +137,9 @@ export class MemoryService {
     private readonly reranker: RerankerProvider | null = null,
   ) {}
 
+  /** Aviso de fail-open una sola vez (no inundar el log por request). */
+  private rerankWarned = false;
+
   /** `capture`: vuelcado barato a la capa raw. No promueve nada. */
   async capture(input: CaptureInput): Promise<{ id: string; capa: "raw" }> {
     return this.guard(async () => {
@@ -534,9 +537,18 @@ export class MemoryService {
         )
         .map((x) => x.hit);
       return ranked.slice(0, limite);
-    } catch {
+    } catch (err) {
       // Un modelo que no carga (sin red, disco lleno) no debe tumbar
-      // `search`: el agente recibe el orden de RRF.
+      // `search`: el agente recibe el orden de RRF. Se avisa UNA vez: el
+      // silencio total hacía imposible distinguir "el rerank no sirve" de
+      // "el rerank está fallando" (pasó al validarlo de punta a punta).
+      if (!this.rerankWarned) {
+        this.rerankWarned = true;
+        console.warn(
+          `[amh] rerank deshabilitado en esta sesión (${err instanceof Error ? err.message : String(err)}). ` +
+            "La búsqueda sigue con el orden híbrido; revisá /ui/config → Búsqueda.",
+        );
+      }
       return hits.slice(0, limite);
     }
   }

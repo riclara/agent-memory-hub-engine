@@ -176,3 +176,25 @@ describe("config.search.rerank (validación)", () => {
     ).toMatch(/clave desconocida "umbral"/);
   });
 });
+
+describe("fail-open con aviso (el silencio ocultaba el problema)", () => {
+  it("avisa una sola vez cuando el modelo falla, y sigue sirviendo", async () => {
+    await sembrar();
+    await activarRerank(8);
+    const avisos: unknown[][] = [];
+    const original = console.warn;
+    console.warn = (...args: unknown[]) => avisos.push(args);
+    try {
+      const svc = conRerank(new BrokenReranker());
+      await svc.search({ query: "despliegue", limite: 3 });
+      await svc.search({ query: "despliegue", limite: 3 });
+      await svc.search({ query: "despliegue", limite: 3 });
+    } finally {
+      console.warn = original;
+    }
+    // Un aviso, no uno por request.
+    const propios = avisos.filter((a) => String(a[0]).includes("rerank"));
+    expect(propios).toHaveLength(1);
+    expect(String(propios[0][0])).toContain("modelo no disponible");
+  });
+});
