@@ -2,6 +2,12 @@ import type { PGlite } from "@electric-sql/pglite";
 import { CURATOR_MAX_TIMEOUT_MS, DEFAULT_CURATOR_TIMEOUT_MS } from "./curator/types.js";
 import { parseCron } from "./curator/schedule.js";
 import { isBlockedProbeHost } from "./net/probe-guard.js";
+// Catálogo neutro (sin transformers): validar el modelo de rerank sin
+// arrastrar el runtime ONNX a config.
+import {
+  RERANK_MODEL_IDS,
+  DEFAULT_RERANK_MODEL_ID,
+} from "./embeddings/rerank-models.js";
 
 /** Claves de config previstas (docs/schema.md §2). */
 export const CONFIG_KEYS = [
@@ -69,6 +75,13 @@ export const DEFAULT_DEDUPE = {
  */
 export const DEFAULT_SEARCH = {
   min_similarity: 0.3,
+  // Cross-encoder opcional. Apagado por defecto: descarga un modelo aparte
+  // (~23 MB) y suma latencia. Medido en LoCoMo: docs/bench.md.
+  rerank: {
+    enabled: false,
+    model_id: DEFAULT_RERANK_MODEL_ID,
+    candidates: 20,
+  },
   // max_vector_only ausente = sin límite
 } as const;
 
@@ -460,7 +473,11 @@ export function validateSearchValue(value: unknown): string[] {
       "config.search inválido (objeto con min_similarity número 0 < x ≤ 1)",
     ];
   }
-  const search = value as { min_similarity?: unknown; max_vector_only?: unknown };
+  const search = value as {
+    min_similarity?: unknown;
+    max_vector_only?: unknown;
+    rerank?: unknown;
+  };
   if (
     !isFiniteNumber(search.min_similarity) ||
     !(search.min_similarity > 0 && search.min_similarity <= 1)
@@ -484,10 +501,55 @@ export function validateSearchValue(value: unknown): string[] {
       );
     }
   }
+  // Reranker opcional (cross-encoder). Medido en LoCoMo: ataca las
+  // preguntas donde el matching léxico falla (docs/bench.md). Opt-in porque
+  // descarga un modelo extra y suma latencia.
+  if (search.rerank !== undefined && search.rerank !== null) {
+    const r = search.rerank as {
+      enabled?: unknown;
+      model_id?: unknown;
+      candidates?: unknown;
+    };
+    if (typeof r !== "object" || Array.isArray(r)) {
+      errors.push("config.search.rerank inválido (objeto)");
+    } else {
+      if (typeof r.enabled !== "boolean") {
+        errors.push("config.search.rerank.enabled inválido (booleano)");
+      }
+      if (r.model_id !== undefined && r.model_id !== null) {
+        if (
+          typeof r.model_id !== "string" ||
+          r.model_id.trim() === "" ||
+          !RERANK_MODEL_IDS.includes(r.model_id as (typeof RERANK_MODEL_IDS)[number])
+        ) {
+          errors.push(
+            `config.search.rerank.model_id desconocido (${String(r.model_id)}). Conocidos: ${RERANK_MODEL_IDS.join(", ")}`,
+          );
+        }
+      }
+      if (r.candidates !== undefined && r.candidates !== null) {
+        if (
+          !isFiniteNumber(r.candidates) ||
+          !Number.isInteger(r.candidates) ||
+          r.candidates < 1 ||
+          r.candidates > 100
+        ) {
+          errors.push(
+            "config.search.rerank.candidates inválido (entero 1-100)",
+          );
+        }
+      }
+      for (const k of Object.keys(r)) {
+        if (!["enabled", "model_id", "candidates"].includes(k)) {
+          errors.push(`config.search.rerank: clave desconocida "${k}"`);
+        }
+      }
+    }
+  }
   // Rechazar claves desconocidas (typos como `min_similary` pasarían
   // desapercibidos y el piso quedaría en el default en silencio).
   for (const k of Object.keys(search)) {
-    if (k !== "min_similarity" && k !== "max_vector_only") {
+    if (k !== "min_similarity" && k !== "max_vector_only" && k !== "rerank") {
       errors.push(`config.search: clave desconocida "${k}"`);
     }
   }

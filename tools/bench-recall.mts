@@ -45,7 +45,12 @@ import { openStore } from "../src/db/store.js";
 import { ensureDefaults, DEFAULT_CONFIG } from "../src/config.js";
 import { PgMemoryRepository } from "../src/memory/repository.js";
 import { MemoryService } from "../src/memory/service.js";
-import { createEmbeddingProvider } from "../src/embeddings/index.js";
+import {
+  createEmbeddingProvider,
+  createReranker,
+  DEFAULT_RERANK_MODEL_ID,
+  type RerankModelId,
+} from "../src/embeddings/index.js";
 
 const LOCOMO_URL =
   "https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json";
@@ -73,6 +78,9 @@ interface Args {
   dim: number;
   /** `fake` = embeddings deterministas (tests herméticos, sin modelo). */
   embed: "transformers" | "fake";
+  /** Activa el cross-encoder de rerank con N candidatos. */
+  rerank: number | null;
+  rerankModel: string;
   modelsDir: string;
   verbose: boolean;
 }
@@ -96,6 +104,8 @@ function parseArgs(argv: string[]): Args {
     md: has("--md"),
     keepDir: has("--keep-dir"),
     embed: (get("--embed") ?? "transformers") as Args["embed"],
+    rerank: get("--rerank") === undefined ? null : Number(get("--rerank")),
+    rerankModel: get("--rerank-model") ?? DEFAULT_RERANK_MODEL_ID,
     model:
       get("--model") ??
       (DEFAULT_CONFIG.embedding as { model_id: string; dim: number }).model_id,
@@ -298,7 +308,32 @@ async function main(): Promise<void> {
             args.modelsDir,
           );
     const repo = PgMemoryRepository.fromStore(store.pg);
-    const service = new MemoryService(repo, provider, "bench");
+    // Rerank opcional: mismo camino que producción (config + cross-encoder).
+    const reranker =
+      args.rerank === null
+        ? null
+        : createReranker(
+            {
+              enabled: true,
+              model_id: args.rerankModel as RerankModelId,
+              candidates: args.rerank,
+            },
+            dataDir,
+          );
+    if (reranker !== null) {
+      await store.pg.query(
+        `UPDATE config SET value = jsonb_set(
+           jsonb_set(jsonb_set(value, '{rerank,enabled}', 'true'::jsonb),
+                     '{rerank,model_id}', to_jsonb($1::text)),
+           '{rerank,candidates}', to_jsonb($2::int))
+         WHERE key = 'search'`,
+        [args.rerankModel, args.rerank],
+      );
+      const t = Date.now();
+      await reranker.warmup();
+      console.log(`· rerank ${reranker.modelId} (${args.rerank} candidatos) cargado en ${Date.now() - t} ms`);
+    }
+    const service = new MemoryService(repo, provider, "bench", reranker);
 
     // índice: id de unidad → "convN:D1:3"
     const diaDe = new Map<string, string>();
@@ -405,6 +440,10 @@ async function main(): Promise<void> {
         model: args.model,
         dim: args.dim,
         minSim: args.minSim ?? "config (0.3 por defecto)",
+        rerank:
+          args.rerank === null
+            ? null
+            : { model: args.rerankModel, candidates: args.rerank },
       },
       metricas: {
         preguntas: r.n,

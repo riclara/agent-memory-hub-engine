@@ -228,6 +228,9 @@ const SAVED_MESSAGES: Record<string, string> = {
   curator: "Modelos del curador guardados.",
   decision: "Decision provider guardado.",
   schedule: "Horario del curador guardado. Aplica en el próximo tick (≤30 s).",
+  ingest: "Ingesta y retención guardadas.",
+  search:
+    "Búsqueda guardada. El rerank aplica en la próxima búsqueda (el modelo se descarga la primera vez).",
 };
 
 /**
@@ -1280,6 +1283,32 @@ export function createUiApp(
         decisionValues(b),
         draftForForm(b),
       );
+    });
+
+    app.post("/ui/config/search", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      try {
+        await settings.updateSearch({
+          minSimilarity: b.min_similarity,
+          rerankEnabled: b.rerank_enabled,
+          rerankCandidates: b.rerank_candidates,
+        });
+        return c.redirect("/ui/config?saved=search", 303);
+      } catch (err) {
+        return renderWithError(c, err, {
+          search: {
+            min_similarity: b.min_similarity ?? "",
+            rerank_enabled: b.rerank_enabled === "1",
+            rerank_candidates: b.rerank_candidates ?? "",
+          },
+        });
+      }
     });
 
     app.post("/ui/config/ingest", auth, async (c) => {

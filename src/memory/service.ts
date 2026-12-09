@@ -1,4 +1,6 @@
 import type { EmbeddingProvider } from "../embeddings/provider.js";
+import type { RerankerProvider } from "../embeddings/reranker.js";
+import { DEFAULT_RERANK } from "../embeddings/reranker.js";
 import { ToolError } from "./errors.js";
 import { reportFeedback, type FeedbackInput, type FeedbackResult } from "./feedback.js";
 import { guard } from "./guard.js";
@@ -127,6 +129,12 @@ export class MemoryService {
     private readonly provider: EmbeddingProvider,
     /** Actor de la conexión (agent_id del cliente MCP); default anonymous. */
     private readonly actor: string = ANONYMOUS,
+    /**
+     * Reranker opcional (cross-encoder). Sin él, `search` devuelve el orden de
+     * RRF. Ver `docs/bench.md`: medido, ataca las preguntas donde el matching
+     * léxico falla.
+     */
+    private readonly reranker: RerankerProvider | null = null,
   ) {}
 
   /** `capture`: vuelcado barato a la capa raw. No promueve nada. */
@@ -363,6 +371,7 @@ export class MemoryService {
       const searchCfg = await this.repo.getConfigValue<{
         min_similarity?: unknown;
         max_vector_only?: unknown;
+        rerank?: unknown;
       }>("search");
       const minSimilarity =
         searchCfg &&
@@ -379,6 +388,14 @@ export class MemoryService {
         searchCfg.max_vector_only >= 0
           ? searchCfg.max_vector_only
           : undefined;
+      // Rerank: si está activo hay que traer MÁS candidatos del repo que el
+      // límite final; reordenar los mismos 5 que ya venían no cambia nada
+      // (medido: R@5 48,9% → 48,7% antes de este arreglo).
+      const rerankCfg = this.rerankConfig(searchCfg);
+      const limiteFetch =
+        rerankCfg === null
+          ? limite
+          : Math.min(SEARCH_MAX_LIMITE, Math.max(limite, rerankCfg.candidates));
       const [vec] = await this.provider.embed([input.query]);
       const params = {
         query: input.query,
@@ -386,7 +403,7 @@ export class MemoryService {
         tipos: tipos.length > 0 ? (tipos as RecordType[]) : undefined,
         // Default: todos menos debunked (el repo lo aplica si no hay filtro).
         estados: estados.length > 0 ? (estados as RecordState[]) : undefined,
-        limite,
+        limite: limiteFetch,
         minSimilarity,
         maxVectorOnly,
       };
@@ -435,7 +452,7 @@ export class MemoryService {
           });
         }
         hits.sort((a, b) => b.score - a.score);
-        return { hits: hits.slice(0, limite) };
+        return { hits: await this.rerank(input.query, hits, limite, rerankCfg) };
       }
       if (capa === "all") {
         // M1/D10: el grafo primero. Raw NO compite por score (las ramas
@@ -460,8 +477,68 @@ export class MemoryService {
           }
         }
       }
-      return { hits };
+      return { hits: await this.rerank(input.query, hits, limite, rerankCfg) };
     });
+  }
+
+  /**
+   * Re-puntúa el top de candidatos con un cross-encoder y devuelve el top
+   * `limite`. Sin reranker (o si falla) devuelve lo que vino de RRF: nunca
+   * rompe una búsqueda por un modelo caído (fail-open).
+   */
+  /** Config válida del rerank, o `null` si está apagado/ausente. */
+  private rerankConfig(
+    searchCfg: { rerank?: unknown } | null,
+  ): { candidates: number } | null {
+    if (this.reranker === null) return null;
+    const raw = searchCfg?.rerank as
+      | { enabled?: unknown; candidates?: unknown }
+      | undefined;
+    if (raw === undefined || raw === null || raw.enabled !== true) return null;
+    const candidates =
+      typeof raw.candidates === "number" &&
+      Number.isInteger(raw.candidates) &&
+      raw.candidates >= 1 &&
+      raw.candidates <= 100
+        ? raw.candidates
+        : DEFAULT_RERANK.candidates;
+    return { candidates };
+  }
+
+  private async rerank(
+    query: string,
+    hits: SearchHit[],
+    limite: number,
+    cfg: { candidates: number } | null,
+  ): Promise<SearchHit[]> {
+    const reranker = this.reranker;
+    if (cfg === null || reranker === null || hits.length <= 1) {
+      return hits.slice(0, limite);
+    }
+    const top = hits.slice(0, Math.max(cfg.candidates, limite));
+    try {
+      const scores = await reranker.score(
+        query,
+        top.map((h) => h.texto),
+      );
+      const ranked = top
+        .map((h, i) => ({
+          hit: { ...h, rerank_score: scores[i] ?? 0 },
+          // Desempate estable: orden de RRF original.
+          i,
+        }))
+        .sort((a, b) =>
+          b.hit.rerank_score !== a.hit.rerank_score
+            ? b.hit.rerank_score - a.hit.rerank_score
+            : a.i - b.i,
+        )
+        .map((x) => x.hit);
+      return ranked.slice(0, limite);
+    } catch {
+      // Un modelo que no carga (sin red, disco lleno) no debe tumbar
+      // `search`: el agente recibe el orden de RRF.
+      return hits.slice(0, limite);
+    }
   }
 
   /** `get`: record completo con provenance descendente (NapMem).

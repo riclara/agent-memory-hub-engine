@@ -308,6 +308,7 @@ convertirlo en un archivo generado.
 | El agente "no se acuerda" | nunca llamó `search`/`remember` | ver §6 (¿está conectado?) y §9 (convención de uso, se pega a mano) |
 | El curador no corre | `schedule.enabled=false` o falta `curator.url` | `/ui/config` |
 | Record creado pero no aparece en tracks/profile | el curador no corrió todavía | `amh curate --tareas tracks,profile` |
+| `search` trae lo correcto pero abajo en la lista | el ranking híbrido no desempata por relevancia | prender el rerank en `/ui/config` → Búsqueda (medido: R@5 50,1% → 64,3%, `docs/bench.md`) |
 
 ---
 

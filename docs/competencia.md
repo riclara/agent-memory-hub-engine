@@ -353,8 +353,8 @@ guíe la puesta en marcha de una memoria personal.
 
 | punto | quién gana | por qué importa | qué haría |
 |---|---|---|---|
-| **Benchmark público** | TAM (60,7% R@5 sin reranker, 74,6% con) | **medido: 50,1% R@5 en LoCoMo** (`bench.md`) — 10 a 24 puntos abajo | reranker y FTS con stemming, medidos con el mismo runner |
-| **Reranker** | TAM (cross-encoder ONNX), Basic Memory | +14 puntos de R@5 en su medición | etapa opcional con un cross-encoder local |
+| **Benchmark público** | TAM (74,6% R@5 con cross-encoder) | **medido: 64,3% con reranker** (`bench.md`): por encima de su modo sin reranker, ~10 puntos abajo del suyo completo | FTS con stemming y multi-representación, medidas con el mismo runner |
+| **Reranker** | ~~TAM~~ | **resuelto**: +14,2 pts medidos (50,1% → 64,3%), activable desde `/ui/config` | — |
 | **Temporalidad** | Zep/Graphiti | "¿qué era verdad en marzo?" | `valid_from`/`valid_to` en `record_relations` |
 | **Multi-usuario / scopes** | Mem0 (user/agent/session) | apps SaaS con muchos usuarios | fuera de alcance por diseño; sí conviene `agent_id` más explícito |
 | **Ecosistema e integraciones** | Mem0 (LangGraph, CrewAI, Vercel…), Basic Memory (Obsidian) | adopción | MCP ya cubre clientes; falta export markdown para Obsidian |
@@ -362,12 +362,13 @@ guíe la puesta en marcha de una memoria personal.
 | **Comunidad y madurez** | todos | confianza, issues resueltos | tiempo y releases estables |
 | **Ingesta de documentos** | Cognee (30+ conectores) | corpus PDF/Slack/Notion | no es el problema; no copiar |
 
-**Actualización (2026-12-09): ya hay benchmark.** Corre el runner
-`tools/bench-recall.mts` sobre LoCoMo: **R@5 50,1%** con 45 ms de latencia
-p50 ([`bench.md`](bench.md)). Sigue por debajo de `total-agent-memory`
-(60,7% sin reranker, 74,6% con), así que la afirmación honesta es: *"mejor
-gobierno y captura sin fricción; retrieval por debajo del estado del arte,
-con un arnés para cerrar la brecha y medirla"*.
+**Actualización (2026-12-09): ya hay benchmark y reranker.** El runner
+`tools/bench-recall.mts` sobre LoCoMo da **R@5 50,1%** sin rerank (45 ms) y
+**64,3%** con el cross-encoder (532 ms) — [`bench.md`](bench.md). Contra
+`total-agent-memory` (60,7% sin reranker, 74,6% con) quedamos por encima de su
+modo base y ~10 puntos abajo de su modo completo. La afirmación honesta es:
+*"mejor gobierno y captura sin fricción; retrieval competitivo, con un arnés
+propio para cerrar la brecha y medirla"*.
 
 ## 6. Qué robar, en orden de retorno
 

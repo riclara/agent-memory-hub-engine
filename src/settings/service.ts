@@ -19,7 +19,11 @@ import {
   systemOneUrl,
 } from "../curator/providers.js";
 import { ToolError } from "../memory/errors.js";
-import { DEFAULT_INGEST, validateIngestValue } from "../config.js";
+import {
+  DEFAULT_INGEST,
+  validateIngestValue,
+  validateSearchValue,
+} from "../config.js";
 import {
   listModels,
   probeCurator as runCuratorProbe,
@@ -87,6 +91,10 @@ export interface SettingsSnapshot {
   decision: DecisionSettings;
   schedule: ScheduleSettings;
   ingest: IngestSettings;
+  search: {
+    min_similarity: number;
+    rerank: { enabled: boolean; model_id: string; candidates: number };
+  };
   dedupe: { remember_threshold: number; candidate_threshold: number };
   /** Última corrida del curador (para saber si el schedule está vivo). */
   lastJob: LastCuratorJob | null;
@@ -175,6 +183,11 @@ interface ScheduleConfig {
 
 function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+/** Checkbox del formulario de rerank: "1"/"true"/true = activo. */
+function rerankTruthy(value: unknown): boolean {
+  return value === true || value === "1" || value === "true" || value === "on";
 }
 
 function truthy(value: unknown): boolean {
@@ -273,6 +286,9 @@ export class SettingsService {
     const dedupe = (await getConfig(this.pg, "dedupe")) as
       | { remember_threshold?: number; candidate_threshold?: number }
       | null;
+    const search = (await getConfig(this.pg, "search")) as
+      | { min_similarity?: number; rerank?: unknown }
+      | null;
     const ingest = (await getConfig(this.pg, "ingest")) as
       | Partial<IngestSettings>
       | null;
@@ -318,6 +334,29 @@ export class SettingsService {
         archive_dir: ingest?.archive_dir ?? "",
         dirs: Array.isArray(ingest?.dirs) ? ingest.dirs : [],
         cap_chars: ingest?.cap_chars ?? DEFAULT_INGEST.cap_chars,
+      },
+      search: {
+        min_similarity:
+          typeof (search as { min_similarity?: unknown } | null)
+            ?.min_similarity === "number"
+            ? (search as { min_similarity: number }).min_similarity
+            : 0.3,
+        rerank: {
+          enabled: (search as { rerank?: { enabled?: unknown } } | null)?.rerank
+            ?.enabled === true,
+          model_id:
+            (search as { rerank?: { model_id?: unknown } } | null)?.rerank
+              ?.model_id === undefined
+              ? "ms-marco-MiniLM-L-6-v2"
+              : String(
+                  (search as { rerank: { model_id: unknown } }).rerank.model_id,
+                ),
+          candidates:
+            typeof (search as { rerank?: { candidates?: unknown } } | null)
+              ?.rerank?.candidates === "number"
+              ? (search as { rerank: { candidates: number } }).rerank.candidates
+              : 20,
+        },
       },
       dedupe: {
         remember_threshold: dedupe?.remember_threshold ?? 0.5,
@@ -566,6 +605,39 @@ export class SettingsService {
    * Guarda la política de ingesta/retención (`config.ingest`). Valida antes
    * de persistir: un valor inválido no debe dejar la captura rota.
    */
+  /**
+   * `config.search`: piso de similitud + reranker (cross-encoder).
+   *
+   * El rerank se expone en la UI porque es una decisión de producto con dos
+   * lados medidos (docs/bench.md): +17 puntos de R@5 en LoCoMo y ~430 ms más
+   * por búsqueda. Quien lo prende tiene que ver el número, no adivinarlo.
+   */
+  async updateSearch(input: {
+    minSimilarity?: number | string;
+    rerankEnabled?: boolean | string | undefined;
+    rerankCandidates?: number | string;
+  }): Promise<void> {
+    const current =
+      ((await getConfig(this.pg, "search")) as Record<string, unknown> | null) ??
+      {};
+    const currentRerank = (current.rerank ?? {}) as Record<string, unknown>;
+    const num = (v: unknown, fallback: unknown): unknown =>
+      v === undefined || v === "" ? fallback : Number(v);
+    const next = {
+      ...current,
+      min_similarity: num(input.minSimilarity, current.min_similarity),
+      rerank: {
+        ...currentRerank,
+        // Checkbox ausente = desmarcado (misma semántica que ingest/schedule).
+        enabled: rerankTruthy(input.rerankEnabled),
+        candidates: num(input.rerankCandidates, currentRerank.candidates ?? 20),
+      },
+    };
+    const errors = validateSearchValue(next);
+    if (errors.length > 0) throw validationError(errors);
+    await setConfig(this.pg, "search", next);
+  }
+
   async updateIngest(input: IngestUpdateInput): Promise<void> {
     const current =
       ((await getConfig(this.pg, "ingest")) as Record<string, unknown> | null) ??

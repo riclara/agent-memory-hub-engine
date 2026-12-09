@@ -231,6 +231,7 @@ Búsqueda híbrida (pgvector + FTS, RRF k=60, D5).
       "estado": "disputed",
       "score": 0.0328,
       "origen": "ambas",            // 5d: "vec" | "fts" | "ambas"
+      "rerank_score": -3.42,        // opcional: sólo con config.search.rerank
       "texto": "...",                 // completo; el agente decide
       "keywords": ["..."],
       "provenance": ["uuid-raw", ...],
@@ -279,6 +280,12 @@ Búsqueda híbrida (pgvector + FTS, RRF k=60, D5).
   hits en ambas ramas al tope dan ~0.033; un hit en una rama al tope,
   ~0.016. Sirve para ordenar, no para umbrales absolutos. `score` es
   RRF relativo; `origen` (5d, aditivo) dice de qué rama salió el hit:
+  `rerank_score` (opcional) aparece sólo cuando `config.search.rerank.enabled`
+  está activo: es el logit crudo del cross-encoder y explica el orden (mayor =
+  más relevante). Con rerank activo, `search` pide al repositorio
+  `max(limite, candidates)` filas, las re-puntúa y recién ahí corta a `limite`;
+  si el modelo falla, se devuelve el orden de RRF sin `rerank_score`. Medido en
+  LoCoMo: R@5 50,1% → 66,7% (`docs/bench.md`).
   `vec` (solo similitud vectorial), `fts` (solo match de texto) o
   `ambas` — permite al consumidor filtrar vecinos semánticos.
 - **`config.search`** (5d): `{"min_similarity": 0.3, "max_vector_only": N}`.

@@ -124,6 +124,7 @@ Una fila por módulo. "Es dueño de" es lo que nadie más debería escribir.
 | **Ingesta: adapters** | `src/ingest/adapters/` | formato de pi, Claude, Codex y genérico → turnos | la interpretación de cada `.jsonl` | — |
 | **MCP** | `src/mcp/server.ts`, `tools.ts` | transporte Streamable HTTP, 12 tools, sesiones, validación de input | las sesiones MCP | se supera `server.maxSessions` |
 | **UI** | `src/ui/server.ts` | rutas `/ui`, `auth` por token, CSRF, allowlist de Host/Origin | el token de sesión y el CSRF | Host/Origin no permitido |
+| **Reranker** | `src/embeddings/reranker.ts`, `rerank-models.ts` | cross-encoder opcional: re-puntúa el top-N de RRF (medido: +17 pts de R@5) | nada persistente (lee `config.search`) | el modelo no carga → fail-open con el orden de RRF |
 | **UI: vistas** | `src/ui/views.ts`, `render.ts`, `components.tsx` | HTML server-rendered, markdown escapado | nada (funciones puras) | markdown malformado (se escapa, no rompe) |
 | **Settings** | `src/settings/` | `/ui/config` + probes de conectividad | nada persistente (guardan via `config`) | el provider no responde (se reporta) |
 | **Guard SSRF** | `src/net/probe-guard.ts` | validar a qué host se puede probar conectividad | nada | el host no está en `probe_allowed_hosts` |
@@ -322,6 +323,8 @@ flowchart TD
     FTS --> RRF
     RRF --> FILT["filtro: estado, capa, tipo, origen"]
     FILT --> HITS["hits con score + rama de origen"]
+    HITS -->|"si config.search.rerank"| RR["cross-encoder<br/>re-puntua top-N y corta"]
+    RR --> HITS
     HITS --> G["get (id)"]
     G --> PR["provenance: los raws que lo dicen<br/>+ relaciones + historial de estados"]
     HITS -->|"subir a la capa narrativa"| LT["list_tracks"]

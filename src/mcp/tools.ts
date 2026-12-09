@@ -35,6 +35,7 @@ import {
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { PGlite } from "@electric-sql/pglite";
 import type { EmbeddingProvider } from "../embeddings/provider.js";
+import type { RerankerProvider } from "../embeddings/reranker.js";
 import {
   MemoryService,
   type PgMemoryRepository,
@@ -75,6 +76,11 @@ export interface McpToolDeps {
   pg: PGlite;
   repo: PgMemoryRepository;
   provider: EmbeddingProvider;
+  /**
+   * Reranker opcional (`config.search.rerank`). Se comparte con la UI para
+   * que el contrato MCP y el dashboard rankeen igual.
+   */
+  reranker?: RerankerProvider | null;
   /**
    * Data dir del hub. Si está, `run_curator` dispara la ingesta de
    * transcripts antes de destilar y la retención después (config.ingest):
@@ -438,6 +444,7 @@ export function registerTools(server: Server, deps: McpToolDeps): void {
       deps.repo,
       deps.provider,
       clientName && clientName.length > 0 ? clientName : "anonymous",
+      deps.reranker ?? null,
     );
     try {
       return ok(await spec.handle(parsed.data as never, { deps, service }));

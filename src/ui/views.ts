@@ -1025,6 +1025,11 @@ export interface SettingsFormValues {
     archive_dir: string;
     dirs: string;
   };
+  search?: {
+    min_similarity: string;
+    rerank_enabled: boolean;
+    rerank_candidates: string;
+  };
 }
 
 export interface SettingsFlash {
@@ -1114,6 +1119,11 @@ export function settingsView(
     cap_chars: String(s.ingest.cap_chars),
     archive_dir: s.ingest.archive_dir,
     dirs: s.ingest.dirs.join("\n"),
+  };
+  const search = v.search ?? {
+    min_similarity: String(s.search.min_similarity),
+    rerank_enabled: s.search.rerank.enabled,
+    rerank_candidates: String(s.search.rerank.candidates),
   };
 
   const hidden: Record<string, string> = {};
@@ -1301,6 +1311,50 @@ export function settingsView(
         children: `${lastJobBlock(s.lastJob)}
         <p class="hint">Para forzar una corrida ahora:
           <code>amh curate</code> o la tool MCP <code>run_curator</code>.</p>`,
+      })}`,
+    })}
+
+    ${section({
+      id: "t-busqueda",
+      title: "Búsqueda",
+      children: `
+      <p class="section__lead">Cómo se rankean los resultados de <code>search</code>.
+        El <strong>reranker</strong> es un cross-encoder que re-puntúa los mejores
+        candidatos del ranking híbrido: mejora mucho el orden, pero suma latencia.</p>
+      ${form({
+        action: "/ui/config/search",
+        hidden,
+        children: `
+        ${field({
+          label: "Piso de similitud",
+          name: "min_similarity",
+          value: search.min_similarity,
+          type: "number",
+          min: "0.01",
+          max: "1",
+          step: "0.01",
+          required: true,
+          hint: "0.3 por defecto. Más alto = menos ruido, menos recall.",
+        })}
+        ${check({
+          name: "rerank_enabled",
+          label: "re-rankear con cross-encoder (más preciso, más lento)",
+          checked: search.rerank_enabled,
+        })}
+        ${field({
+          label: "Candidatos a re-puntuar",
+          name: "rerank_candidates",
+          value: search.rerank_candidates,
+          type: "number",
+          min: 1,
+          max: 100,
+          required: true,
+          hint: "Cuántos hits del ranking híbrido se re-ordenan antes de cortar.",
+        })}
+        <p class="hint">Medido en LoCoMo (docs/bench.md): sin rerank R@5 50,1%
+          con 45 ms; con rerank R@5 66,7% con ~480 ms. El modelo (~23 MB) se
+          descarga en la primera búsqueda.</p>
+        <div class="form__actions">${btn({ variant: "primary", children: "Guardar búsqueda" })}</div>`,
       })}`,
     })}
 

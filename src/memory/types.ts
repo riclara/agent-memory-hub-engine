@@ -212,6 +212,12 @@ export interface SearchHit {
   score: number;
   /** De dónde salió el hit en la fusión RRF (5d, aditivo). */
   origen: SearchOrigin;
+  /**
+   * Score del cross-encoder cuando `config.search.rerank.enabled` está activo
+   * (mayor = más relevante, sin normalizar). Ausente si no se re-puntuó: el
+   * orden es el de RRF. Es el dato que explica por qué un hit subió o bajó.
+   */
+  rerank_score?: number;
   texto: string;
   keywords: string[];
   provenance: string[];

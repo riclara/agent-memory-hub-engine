@@ -154,7 +154,16 @@ describe("H1: config (D4)", () => {
     expect(embedding).toMatchObject({ dim: 384 });
     // 5d (C3): las DBs existentes reciben `search` al arrancar sin migración.
     const search = await getConfig(store.pg, "search");
-    expect(search).toEqual({ min_similarity: 0.3 });
+    // El default sembrado incluye el rerank (apagado): así `amh config get`
+    // lo muestra y el usuario descubre que existe.
+    expect(search).toEqual({
+      min_similarity: 0.3,
+      rerank: {
+        enabled: false,
+        model_id: "ms-marco-MiniLM-L-6-v2",
+        candidates: 20,
+      },
+    });
     expect(DEFAULT_SEARCH.min_similarity).toBe(0.3);
   });
 

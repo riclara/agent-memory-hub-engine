@@ -30,7 +30,12 @@ import {
   validateIngestValue,
   type ConfigKey,
 } from "./config.js";
-import { createEmbeddingProvider } from "./embeddings/index.js";
+import {
+  createEmbeddingProvider,
+  createReranker,
+  DEFAULT_RERANK,
+  DEFAULT_RERANK_MODEL,
+} from "./embeddings/index.js";
 import {
   buildCuratorDeps,
   runCurator,
@@ -311,8 +316,28 @@ program
           ...envList("AMH_ALLOWED_ORIGINS"),
         ],
       });
+      // Reranker opcional (`config.search.rerank`). Se construye perezoso:
+      // el modelo se carga en la primera búsqueda, no al arrancar el hub.
+      const searchCfgRaw = (await getConfig(store.pg, "search")) as {
+        rerank?: { enabled?: boolean; model_id?: string; candidates?: number };
+      } | null;
+      const reranker = createReranker(
+        searchCfgRaw?.rerank === undefined
+          ? null
+          : {
+              enabled: searchCfgRaw.rerank.enabled === true,
+              model_id: (searchCfgRaw.rerank.model_id ??
+                DEFAULT_RERANK_MODEL) as typeof DEFAULT_RERANK_MODEL,
+              candidates:
+                searchCfgRaw.rerank.candidates ?? DEFAULT_RERANK.candidates,
+            },
+        opts.dataDir,
+      );
+      if (reranker !== null) {
+        console.log(`· rerank activo: ${reranker.modelId}`);
+      }
       const repo = PgMemoryRepository.fromStore(store.pg);
-      const uiService = new MemoryService(repo, provider, "ui");
+      const uiService = new MemoryService(repo, provider, "ui", reranker);
       // Dashboard de puesta en marcha (/ui/estado). El MCP handler se crea
       // después, así que `mcpStats` es un thunk: en la primera carga ya está.
       let mcpHandler: ReturnType<typeof createMcpHandler> | null = null;
@@ -402,6 +427,9 @@ program
         pg: store.pg,
         repo,
         provider,
+        // El mismo reranker que usa la UI: el contrato MCP y el dashboard no
+        // pueden rankear distinto.
+        reranker,
         dataDir: opts.dataDir,
         token: bind.token,
         allowedHosts: allow.allowedHosts,

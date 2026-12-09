@@ -132,25 +132,63 @@ npm run bench:recall -- --download --capa records --out /tmp/locomo.json
 
 ## Resultados (2026-12-09)
 
-| capa | R@5 | R@1 | MRR@5 | p50 | p95 |
+| configuración | R@5 | R@1 | MRR@5 | p50 | p95 |
 |---|---|---|---|---|---|
-| **records** (capa de recuperación) | **50,1%** | 26,6% | 0,353 | 45 ms | 100 ms |
+| records, sin rerank | 50,1% | 26,6% | 0,353 | 45 ms | 100 ms |
+| **records, con rerank** | **64,3%** | **47,1%** | **0,539** | 532 ms | 908 ms |
 | raw (control) | 50,5% | 27,1% | 0,356 | 39 ms | 97 ms |
 
-Por categoría (records):
+Por categoría:
 
-| categoría | preguntas | R@5 | MRR@5 |
-|---|---|---|---|
-| adversarial | 446 | 39,0% | 0,248 |
-| multi-hop | 282 | 44,3% | 0,296 |
-| open-domain | 92 | 29,3% | 0,183 |
-| single-hop | 841 | 55,1% | 0,397 |
-| temporal | 321 | 63,6% | 0,485 |
+| categoría | preguntas | R@5 sin rerank | R@5 con rerank | MRR con rerank |
+|---|---|---|---|---|
+| adversarial | 446 | 39,0% | **52,9%** | 0,433 |
+| multi-hop | 282 | 44,3% | **56,7%** | 0,456 |
+| open-domain | 92 | 29,3% | **40,2%** | 0,270 |
+| single-hop | 841 | 55,1% | **71,5%** | 0,611 |
+| temporal | 321 | 63,6% | **75,1%** | 0,647 |
 
 Ingesta de 5.882 turnos: **150 s** (25 ms/turno, embebido en lotes de 32).
 
 Resultados crudos: [`qa/bench-locomo-records.json`](qa/bench-locomo-records.json),
+[`qa/bench-locomo-rerank.json`](qa/bench-locomo-rerank.json),
 [`qa/bench-locomo-raw.json`](qa/bench-locomo-raw.json).
+
+### El reranker: +14,2 puntos, y un bug que el benchmark encontró
+
+`config.search.rerank` (cross-encoder `ms-marco-MiniLM-L-6-v2`, 23 MB en q8)
+re-puntúa el top-N del ranking híbrido. Resultado: **R@5 50,1% → 64,3%**,
+R@1 26,6% → 47,1%, MRR 0,353 → 0,539, a costa de 45 ms → 532 ms p50.
+
+El primer intento dio **R@5 48,7%: sin mejora**. El diagnóstico estaba en el
+arnés, no en el modelo: `search` pedía al repositorio `limite` filas y después
+"reordenaba" esas mismas 5. Reordenar lo que ya tenés no cambia el recall.
+El arreglo fue traer `max(limite, candidates)` candidatos y cortar **después**.
+Sin este benchmark, ese bug se habría shippeado como "el reranker no sirve".
+
+La palanca se puede prender por CLI o desde `/ui/config`:
+
+```sh
+amh config set search '{"min_similarity":0.3,"rerank":{"enabled":true,"model_id":"ms-marco-MiniLM-L-6-v2","candidates":20}}'
+```
+
+## Comparación con el estado del arte
+
+Misma métrica de retrieval (R@5, sin LLM en el camino de escritura):
+
+| sistema | R@5 | latencia |
+|---|---|---|
+| **AMH sin rerank** | 50,1% | 45 ms |
+| **AMH con rerank** | **64,3%** | 532 ms |
+| total-agent-memory, sin reranker | 60,7% | ~50 ms |
+| total-agent-memory, con cross-encoder | 74,6% | ~495–1.000 ms |
+
+Leemos: con rerank **superamos su configuración sin reranker** y quedamos
+~10 puntos abajo de su configuración con reranker, con latencia comparable.
+La diferencia restante no es del reranker (los dos usan cross-encoder) sino de
+lo que hay **antes**: ellos combinan 5 etapas con BM25 (stemming inglés),
+embeddings multi-representación y grafo; nosotros, vector + FTS `simple` +
+RRF. Ahí está el trabajo pendiente, y ahora se puede medir.
 
 ## Qué dicen estos números
 
@@ -179,16 +217,24 @@ que agreguemos tiene que pagarse en este número, y ahora se puede medir.
 **5. La fusión no es el cuello de botella.** De 990 hits dorados, 820 salieron
 por **ambas** ramas, 83 sólo por vector y 90 sólo por FTS. Las dos ramas
 coinciden casi siempre: no hay una rama "envenenando" el ranking, así que
-tocar los pesos de RRF no es la palanca.
+tocar los pesos de RRF no es la palanca. (Con rerank activo la foto cambia:
+4146 slots sólo-vector, 1444 sólo-FTS y 814 dorados por ambas — el cross-encoder
+reordena lo que RRF empataba.)
 
 ## Palancas, en orden de impacto esperado
 
-| palanca | por qué | cómo se mide |
-|---|---|---|
-| **Cross-encoder de rerank** sobre el top-20 de RRF | ataca open-domain/adversarial, donde falla el matching léxico; TAM reporta +14 puntos en su stack | mismo runner, `--rerank` |
-| **FTS con stemming** (`english` en vez de `simple`) | "moved" no matchea "move"; LoCoMo es inglés | ablated: migración + dos corridas |
-| **Multi-representación** (embeber también un resumen y keywords del record) | el curador ya produce keywords; hoy no se embeben | una corrida con el campo extra |
+| palanca | estado | evidencia |
+|---|---|---|---|
+| **Cross-encoder de rerank** | **hecho**: +14,2 pts (50,1% → 64,3%) | `--rerank 20` |
+| **FTS con stemming** (`english` en vez de `simple`) | pendiente: "moved" no matchea "move"; LoCoMo es inglés | migración + dos corridas |
+| **Multi-representación** (embeber resumen y keywords del record) | pendiente: el curador ya produce keywords y hoy no se embeben | una corrida con el campo extra |
+| **Ventana de candidatos más grande** | probado: con 50 candidatos y rerank de 50, R@1 52,3% y MRR 0,602 pero p50 983 ms | `--limite 50 --rerank 50` |
 | **Pesos de RRF** | **descartado por datos**: las ramas coinciden (§5) | — |
+
+Un techo medido, para no perseguir imposibles: **R@50 sin rerank es 82,8%**.
+O sea, en el 83% de las preguntas la respuesta correcta ya está entre los 50
+candidatos del RRF y lo que falla es el **orden** dentro de esos 50. Todo el
+margen hasta ~83% es ranking, no recall.
 
 Ninguna de estas se implementa sin antes/después con este runner. Ese es el
 punto de tenerlo: convierte "creo que mejora" en una tabla.

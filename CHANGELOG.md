@@ -120,6 +120,17 @@
   de si el hub tiene la ingesta cableada y del estado real (`ingest_state`):
   `pendiente` → `listo` cuando hay raws ingeridos, con `raws ingeridos` y
   `última pasada`. El banner de «siguiente paso» también lo incluye.
+- **Reranker (cross-encoder) opcional en `search`**: `config.search.rerank`
+  (activable desde `/ui/config` o `amh config set search`). Medido sobre
+  LoCoMo: **R@5 50,1% → 64,3%**, R@1 26,6% → 47,1%, MRR 0,353 → 0,539, con
+  latencia 45 → 532 ms p50. Es *fail-open*: si el modelo no carga, `search`
+  devuelve el orden de RRF. Los hits exponen `rerank_score` cuando se aplicó.
+  El benchmark encontró un bug en el primer intento: se reordenaban los mismos
+  `limite` hits que ya venían, así que no cambiaba nada; ahora se piden
+  `max(limite, candidates)` al repositorio y se corta después.
+- **Benchmark de recuperación reproducible** (`npm run bench:recall`) sobre
+  LoCoMo con R@5/R@1/MRR, latencia y desglose por categoría, más tests
+  herméticos del propio arnés. Resultados en `docs/bench.md`.
 - **Cierre de las 5 brechas de producción** (`docs/produccion.md` §4):
   `install-service --system` (con `--user-name`/`--group`/`--memory-max`/
   `--health-port`), `Restart=always` en la unit generada, `GET /health`

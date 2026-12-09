@@ -191,7 +191,7 @@ describe("CLI: amh config set (D2)", () => {
         dataDir,
       );
       expect(r.code).toBe(0);
-      expect(await readSearch(dataDir)).toEqual({ min_similarity: 0.28 });
+      expect(await readSearch(dataDir)).toMatchObject({ min_similarity: 0.28 });
 
       // Merge parcial: conserva min_similarity y agrega max_vector_only.
       const r2 = await runConfig(
@@ -199,7 +199,7 @@ describe("CLI: amh config set (D2)", () => {
         dataDir,
       );
       expect(r2.code).toBe(0);
-      expect(await readSearch(dataDir)).toEqual({
+      expect(await readSearch(dataDir)).toMatchObject({
         min_similarity: 0.28,
         max_vector_only: 2,
       });
@@ -218,7 +218,7 @@ describe("CLI: amh config set (D2)", () => {
       expect(r.code).toBe(1);
       expect(r.out).toContain("min_similarity");
       // Sigue el default sembrado por ensureDefaults.
-      expect(await readSearch(dataDir)).toEqual({ min_similarity: 0.3 });
+      expect(await readSearch(dataDir)).toMatchObject({ min_similarity: 0.3 });
       expect(existsSync(path.join(dataDir, "hub.lock"))).toBe(false);
     } finally {
       await rm(dataDir, { recursive: true, force: true });
