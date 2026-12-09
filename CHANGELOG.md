@@ -120,6 +120,10 @@
   de si el hub tiene la ingesta cableada y del estado real (`ingest_state`):
   `pendiente` → `listo` cuando hay raws ingeridos, con `raws ingeridos` y
   `última pasada`. El banner de «siguiente paso» también lo incluye.
+- **Multi-representación: medida y descartada por ahora.** Se implementó una
+  cuarta rama vectorial con vistas de keywords y se midió en LoCoMo: **R@5
+  58,5% → 53,2%**, MRR −20% (dilución del ranking). Revertida entera; el
+  experimento queda documentado en `docs/bench.md` con su resultado crudo.
 - **Segunda rama de texto con stemming inglés** (migración 010, índice GIN de
   expresión + tercera lista en la fusión RRF): **R@5 50,1% → 58,5%** y MRR
   0,353 → 0,425, sin LLM ni modelos nuevos, con 45 → 98 ms. No reemplaza a

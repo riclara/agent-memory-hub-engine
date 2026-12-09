@@ -195,6 +195,45 @@ La palanca se puede prender por CLI o desde `/ui/config`:
 amh config set search '{"min_similarity":0.3,"rerank":{"enabled":true,"model_id":"ms-marco-MiniLM-L-6-v2","candidates":20}}'
 ```
 
+## Multi-representación: medido, no aporta (y no se shippeó)
+
+La técnica de moda en el resto del mercado: vectorizar cada record **varias
+veces** (texto, keywords, resumen, preguntas hipotéticas) y fusionar todas las
+listas. `total-agent-memory` la declara como una de sus ventajas.
+
+Se implementó y se midió, con keywords **sintéticas** (TF de términos de
+contenido por turno, determinista: el benchmark no puede llamar a un LLM) y una
+cuarta rama vectorial sobre la vista:
+
+| config | R@5 | R@1 | MRR@5 |
+|---|---|---|---|
+| base (stemming) | **58,5%** | **32,9%** | **0,425** |
+| + vista de keywords | 53,2% | 22,9% | 0,339 |
+
+**Empeora**: −5,3 puntos de R@5, −10 de R@1. No es un bug del arnés (mismas
+condiciones, sólo se agregó la rama): es **dilución**. Con cuatro listas en el
+RRF, una vista redundante con el texto —palabras frecuentes del mismo turno—
+aporta candidatos que *parecen* parecidos y secuestran el top-1: el MRR cae
+20%, que es la firma de "promueve ruido", no de "no encuentra".
+
+Resultado crudo: [`qa/bench-locomo-views.json`](qa/bench-locomo-views.json).
+
+### Qué implica para la versión completa (preguntas hipotéticas)
+
+- **No se hace por ahora.** Lo medido dice que agregar listas redundantes al
+  RRF cuesta caro; para que valga, la vista tiene que ser **abstractiva**
+  (preguntas que el hecho responde, resumen comprimido), no una bolsa de
+  palabras del propio texto.
+- El proxy tiene un límite honesto: keywords TF ≠ keywords destiladas por un
+  LLM. Pero la carga de la prueba quedó del lado de la técnica: hoy no hay
+  evidencia de que sume, y sí de que el mecanismo puede restar.
+- Si se retoma, el orden es: (1) generar las vistas con el curador sobre un
+  corpus chico, (2) medir con `--views` sobre ese corpus **con las keywords
+  reales**, (3) recién ahí decidir.
+
+El código se revirtió entero (tabla `record_views`, rama, etapa del curador y
+comando `amh index views`): no se shippea infraestructura sin evidencia.
+
 ## Comparación con el estado del arte
 
 Misma métrica de retrieval (R@5, sin LLM en el camino de escritura):
