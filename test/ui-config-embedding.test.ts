@@ -52,7 +52,9 @@ function app() {
 
 async function csrf(a: ReturnType<typeof app>): Promise<string> {
   const html = await (
-    await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+    await a.request("/ui/config?tab=embeddings", {
+        headers: { Host: "127.0.0.1:8787" },
+      })
   ).text();
   const m = /name="csrf" value="([^"]+)"/.exec(html);
   if (!m) throw new Error("sin csrf");
@@ -78,7 +80,9 @@ describe("/ui/config · Embeddings", () => {
                array_fill(0.01::real, ARRAY[384])::vector,'t')`,
     );
     const html = await (
-      await app().request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+      await app().request("/ui/config?tab=embeddings", {
+        headers: { Host: "127.0.0.1:8787" },
+      })
     ).text();
     expect(html).toContain("t-embeddings");
     expect(html).toContain("fake-model");
@@ -172,7 +176,9 @@ describe("/ui/config · modelo y goteo", () => {
     const a = app();
     await post(a, { csrf: await csrf(a), model_id: "bge-m3" });
     let html = await (
-      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+      await a.request("/ui/config?tab=embeddings", {
+        headers: { Host: "127.0.0.1:8787" },
+      })
     ).text();
     expect(html).toMatch(/Cambio de modelo pendiente/);
     expect(html).toContain("amh reindex");
@@ -181,7 +187,9 @@ describe("/ui/config · modelo y goteo", () => {
     const cfg = (await getConfig(store.pg, "embedding")) as { embedding_next?: unknown };
     expect(cfg.embedding_next).toBeUndefined();
     html = await (
-      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+      await a.request("/ui/config?tab=embeddings", {
+        headers: { Host: "127.0.0.1:8787" },
+      })
     ).text();
     expect(html).not.toMatch(/Cambio de modelo pendiente/);
   });
@@ -243,7 +251,9 @@ describe("/ui/config · respaldo local", () => {
       fallback_local: "1",
     });
     let html = await (
-      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+      await a.request("/ui/config?tab=embeddings", {
+        headers: { Host: "127.0.0.1:8787" },
+      })
     ).text();
     expect(html).toContain("si el servidor falla, calcular en esta máquina");
     expect(html).toMatch(/name="fallback_local"[^>]*checked/);
@@ -258,7 +268,9 @@ describe("/ui/config · respaldo local", () => {
     };
     expect(cfg.fallback_local).toBe(false);
     html = await (
-      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+      await a.request("/ui/config?tab=embeddings", {
+        headers: { Host: "127.0.0.1:8787" },
+      })
     ).text();
     expect(html).not.toMatch(/name="fallback_local"[^>]*checked/);
   });
@@ -268,7 +280,9 @@ describe("/ui/config · URL condicional y modelos del servidor", () => {
   it("con provider local NO se renderiza el campo de URL", async () => {
     const a = app();
     const html = await (
-      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+      await a.request("/ui/config?tab=embeddings", {
+        headers: { Host: "127.0.0.1:8787" },
+      })
     ).text();
     const bloque = html.slice(
       html.indexOf("embedding-server-fields"),
@@ -286,7 +300,9 @@ describe("/ui/config · URL condicional y modelos del servidor", () => {
       html.slice(html.indexOf("t-embeddings"), html.indexOf("t-busqueda"));
     const local = seccion(
       await (
-        await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+        await a.request("/ui/config?tab=embeddings", {
+        headers: { Host: "127.0.0.1:8787" },
+      })
       ).text(),
     );
     // El campo `url` del curador existe en otra sección: se mira sólo la de
@@ -296,7 +312,7 @@ describe("/ui/config · URL condicional y modelos del servidor", () => {
 
     const http = seccion(
       await (
-        await a.request("/ui/config?emb=http", {
+        await a.request("/ui/config?emb=http&tab=embeddings", {
           headers: { Host: "127.0.0.1:8787" },
         })
       ).text(),
@@ -377,7 +393,9 @@ describe("/ui/config · el modelo elegido no 'vuelve al primero'", () => {
     const a = app();
     await post(a, { csrf: await csrf(a), model_id: "bge-m3" });
     const html = await (
-      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+      await a.request("/ui/config?tab=embeddings", {
+        headers: { Host: "127.0.0.1:8787" },
+      })
     ).text();
     const select = /<select name="model_id">(.*?)<\/select>/s.exec(html)?.[1] ?? "";
     // La opción con `selected` es la pendiente...
@@ -411,7 +429,9 @@ describe("/ui/config · modelos fuera del catálogo", () => {
     });
     expect(res.status).toBe(303);
     const html = await (
-      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+      await a.request("/ui/config?tab=embeddings", {
+        headers: { Host: "127.0.0.1:8787" },
+      })
     ).text();
     const select = /<select name="model_id">(.*?)<\/select>/s.exec(html)?.[1] ?? "";
     // Está en la lista (aunque no sea del catálogo) y con `selected`: antes el

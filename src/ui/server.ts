@@ -29,6 +29,8 @@ import {
   reviewView,
   searchView,
   settingsView,
+  CONFIG_TABS,
+  type ConfigTab,
   trackDetailView,
   tracksListView,
   type RecordsFilters,
@@ -947,7 +949,7 @@ export function createUiApp(
       values: SettingsFormValues,
       // N2: el draft se calcula con thunk para que `draftForForm` no se
       // evalúe si el error no es de validación (se tira antes).
-      opts?: { draft?: () => string | undefined },
+      opts?: { draft?: () => string | undefined; tab?: ConfigTab },
     ): Promise<Response> => {
       if (!(err instanceof ToolError) || err.code !== "validation") throw err;
       const snapshot = await settings.snapshot();
@@ -956,6 +958,9 @@ export function createUiApp(
           flash: { errors: err.message.split("; ") },
           values,
           draft: opts?.draft?.(),
+          // Sin esto, un error te devolvía a la primera pestaña y perdías el
+          // contexto de qué estabas editando.
+          tab: opts?.tab,
           csrf: csrfToken,
         }),
         400,
@@ -1069,6 +1074,11 @@ export function createUiApp(
         const snapshot = await settings.snapshot();
         const saved = c.req.query("saved") ?? "";
         const ok = SAVED_MESSAGES[saved];
+        // Pestaña activa: una sección por página, con su único Guardar.
+        const tabParam = c.req.query("tab") ?? "";
+        const tab = CONFIG_TABS.some((t) => t.id === tabParam)
+          ? (tabParam as ConfigTab)
+          : undefined;
         // `?emb=http|local`: borrador de "dónde se calculan". Navegar con un
         // link (sin JS) muestra los campos de servidor; se persiste al guardar.
         const emb = c.req.query("emb");
@@ -1092,6 +1102,9 @@ export function createUiApp(
         return settingsView(snapshot, {
           flash: ok ? { ok } : undefined,
           values: draftEmb,
+                  tab:
+            tab ??
+            (emb === "http" || emb === "local" ? "embeddings" : undefined),
           csrf: csrfToken,
         });
       }),
@@ -1114,7 +1127,7 @@ export function createUiApp(
           clearApiKey: b.clear_api_key,
         });
         if (b.draft) drafts.delete(b.draft);
-        return c.redirect("/ui/config?saved=curator", 303);
+        return c.redirect("/ui/config?saved=curator&tab=curador", 303);
       } catch (err) {
         return renderWithError(
           c,
@@ -1126,7 +1139,7 @@ export function createUiApp(
               timeout_ms: b.timeout_ms ?? "",
             },
           },
-          { draft: () => draftForForm(b) },
+          { draft: () => draftForForm(b), tab: "curador" },
         );
       }
     });
@@ -1150,7 +1163,7 @@ export function createUiApp(
           clearApiKey: b.clear_api_key,
         });
         if (b.draft) drafts.delete(b.draft);
-        return c.redirect("/ui/config?saved=decision", 303);
+        return c.redirect("/ui/config?saved=decision&tab=decisiones", 303);
       } catch (err) {
         return renderWithError(
           c,
@@ -1164,7 +1177,7 @@ export function createUiApp(
               low: b.low ?? "",
             },
           },
-          { draft: () => draftForForm(b) },
+          { draft: () => draftForForm(b), tab: "decisiones" },
         );
       }
     });
@@ -1360,6 +1373,7 @@ export function createUiApp(
                 flash: { ok: `${found.detail}. Elegí el modelo y guardá.` },
                 values: { embedding: embeddingDraft(b, "http") },
                 embeddingModels: found.models,
+                tab: "embeddings",
                 csrf: csrfToken,
               }),
             );
@@ -1371,6 +1385,7 @@ export function createUiApp(
                   errors: [err instanceof Error ? err.message : String(err)],
                 },
                 values: { embedding: embeddingDraft(b, "http") },
+                tab: "embeddings",
                 csrf: csrfToken,
               }),
               400,
@@ -1399,11 +1414,19 @@ export function createUiApp(
               ? undefined
               : Number(b.vectorize_interval_ms) * 60_000,
         });
-        return c.redirect("/ui/config?saved=embedding", 303);
+        return c.redirect("/ui/config?saved=embedding&tab=embeddings", 303);
       } catch (err) {
-        return renderWithError(c, err, {
-          embedding: embeddingDraft(b, b.provider === "http" ? "http" : "local"),
-        });
+        return renderWithError(
+          c,
+          err,
+          {
+            embedding: embeddingDraft(
+              b,
+              b.provider === "http" ? "http" : "local",
+            ),
+          },
+          { tab: "embeddings" },
+        );
       }
     });
 
@@ -1422,16 +1445,21 @@ export function createUiApp(
           rerankCandidates: b.rerank_candidates,
           rerankModel: b.rerank_model,
         });
-        return c.redirect("/ui/config?saved=search", 303);
+        return c.redirect("/ui/config?saved=search&tab=busqueda", 303);
       } catch (err) {
-        return renderWithError(c, err, {
-          search: {
-            min_similarity: b.min_similarity ?? "",
-            rerank_enabled: b.rerank_enabled === "1",
-            rerank_candidates: b.rerank_candidates ?? "",
-            rerank_model: b.rerank_model ?? "ms-marco-MiniLM-L-6-v2",
+        return renderWithError(
+          c,
+          err,
+          {
+            search: {
+              min_similarity: b.min_similarity ?? "",
+              rerank_enabled: b.rerank_enabled === "1",
+              rerank_candidates: b.rerank_candidates ?? "",
+              rerank_model: b.rerank_model ?? "ms-marco-MiniLM-L-6-v2",
+            },
           },
-        });
+          { tab: "busqueda" },
+        );
       }
     });
 
@@ -1452,18 +1480,23 @@ export function createUiApp(
           archiveDir: b.archive_dir,
           dirs: b.dirs,
         });
-        return c.redirect("/ui/config?saved=ingest", 303);
+        return c.redirect("/ui/config?saved=ingest&tab=ingesta", 303);
       } catch (err) {
-        return renderWithError(c, err, {
-          ingest: {
-            enabled: b.enabled === "1",
-            window_days: b.window_days ?? "",
-            retention_days: b.retention_days ?? "",
-            cap_chars: b.cap_chars ?? "",
-            archive_dir: b.archive_dir ?? "",
-            dirs: b.dirs ?? "",
+        return renderWithError(
+          c,
+          err,
+          {
+            ingest: {
+              enabled: b.enabled === "1",
+              window_days: b.window_days ?? "",
+              retention_days: b.retention_days ?? "",
+              cap_chars: b.cap_chars ?? "",
+              archive_dir: b.archive_dir ?? "",
+              dirs: b.dirs ?? "",
+            },
           },
-        });
+          { tab: "ingesta" },
+        );
       }
     });
 
@@ -1477,14 +1510,19 @@ export function createUiApp(
       }
       try {
         await settings.updateSchedule({ cron: b.cron, enabled: b.enabled });
-        return c.redirect("/ui/config?saved=schedule", 303);
+        return c.redirect("/ui/config?saved=schedule&tab=horario", 303);
       } catch (err) {
-        return renderWithError(c, err, {
-          schedule: {
-            cron: b.cron ?? "",
-            enabled: b.enabled === "1",
+        return renderWithError(
+          c,
+          err,
+          {
+            schedule: {
+              cron: b.cron ?? "",
+              enabled: b.enabled === "1",
+            },
           },
-        });
+          { tab: "horario" },
+        );
       }
     });
   }

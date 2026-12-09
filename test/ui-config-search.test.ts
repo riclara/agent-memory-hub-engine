@@ -67,7 +67,9 @@ const post = async (a: ReturnType<typeof app>, body: Record<string, string>) =>
 describe("/ui/config · sección Búsqueda", () => {
   it("la página muestra el estado actual y el dato medido", async () => {
     const html = await (
-      await app().request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+      await app().request("/ui/config?tab=busqueda", {
+        headers: { Host: "127.0.0.1:8787" },
+      })
     ).text();
     expect(html).toContain("t-busqueda");
     expect(html).toContain("Piso de similitud");

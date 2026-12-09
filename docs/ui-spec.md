@@ -295,3 +295,21 @@ Los DTO de `review_queue` son aditivos: suman `accion_sugerida` y
 - Grafos de relaciones visuales (typeahead de backlinks).
 - Export a vault MD.
 - Cambiar el modelo de embeddings desde la UI (requiere reindexar, D4).
+## Pestañas de `/ui/config`
+
+La configuración se separa en **una sección por pestaña**, para que cada
+formulario tenga su único botón de guardar y no haya dudas de qué se está
+guardando:
+
+| pestaña | `tab=` | formulario |
+|---|---|---|
+| Curador | `curador` | `/ui/config/curator` (+ probar / ver modelos) |
+| Decisiones | `decisiones` | `/ui/config/decision` (+ probar) |
+| Horario | `horario` | `/ui/config/schedule` |
+| Embeddings | `embeddings` | `/ui/config/embedding` (+ detectar modelos del servidor) |
+| Búsqueda | `busqueda` | `/ui/config/search` |
+| Ingesta | `ingesta` | `/ui/config/ingest` |
+
+Es navegación por **links** (`/ui/config?tab=…`), no JS: el CSP del hub es
+`default-src 'none'` y bloquea scripts. El redirect después de guardar y los
+re-render de error conservan la pestaña, así no se pierde el contexto.

@@ -228,6 +228,11 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; margin:
 /* Etiquetas de valor (no estado): permisos, tipo */
 .chip { display: inline-block; font-size: var(--fs-xs); padding: 2px 6px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2); white-space: nowrap; }
 .chip.mono { font-family: var(--mono); }
+/* Pestañas de /ui/config: navegación por links (sin JS, el CSP bloquea scripts). */
+.tabs { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0 0 var(--space-4); padding: 0 0 var(--space-3); border-bottom: 1px solid var(--border); }
+.tabs .chip { text-decoration: none; padding: 6px 12px; font-size: var(--fs-sm); }
+.tabs .chip:hover { background: var(--accent-bg); color: var(--accent); border-color: var(--accent); }
+.tabs .chip--active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
 .chips { display: flex; flex-wrap: wrap; gap: var(--s1); }
 
 /* ---------- 9. Tablas ---------- */

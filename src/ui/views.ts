@@ -1197,6 +1197,37 @@ function apiKeyField(hasApiKey: boolean, label: string): string {
         <code>Authorization: Bearer &lt;key&gt;</code>. Nunca se vuelve a mostrar en la UI.</p>`;
 }
 
+/**
+ * Pestañas de configuración.
+ *
+ * Es navegación por links (`/ui/config?tab=…`), no JS: el CSP es
+ * `default-src 'none'`. Cada pestaña muestra UNA sección con SU único botón de
+ * guardar, que es el punto: con seis formularios en una página era fácil
+ * apretar el que no era.
+ */
+export const CONFIG_TABS = [
+  { id: "curador", label: "Curador" },
+  { id: "decisiones", label: "Decisiones" },
+  { id: "horario", label: "Horario" },
+  { id: "embeddings", label: "Embeddings" },
+  { id: "busqueda", label: "Búsqueda" },
+  { id: "ingesta", label: "Ingesta" },
+] as const;
+
+export type ConfigTab = (typeof CONFIG_TABS)[number]["id"];
+
+function configTabs(active: ConfigTab): string {
+  const items = CONFIG_TABS.map(
+    (t) =>
+      `<a class="chip${t.id === active ? " chip--active" : ""}" href="/ui/config?tab=${t.id}"${
+        t.id === active ? ' aria-current="page"' : ""
+      }>${esc(t.label)}</a>`,
+  ).join("\n      ");
+  return `<nav class="tabs" aria-label="Secciones de configuración">
+      ${items}
+    </nav>`;
+}
+
 function schedulePreview(s: SettingsSnapshot): string {
   try {
     const runs = nextRuns(parseCron(s.schedule.cron), new Date(), 3);
@@ -1237,9 +1268,14 @@ export function settingsView(
     draft?: string;
     /** Modelos de embeddings descubiertos en el servidor (dropdown). */
     embeddingModels?: { model_id: string; dim: number }[];
+    /** Pestaña activa (una sección por vez). */
+    tab?: ConfigTab;
   } = {},
 ): string {
   const v = opts.values ?? {};
+  const tab: ConfigTab = CONFIG_TABS.some((t) => t.id === opts.tab)
+    ? (opts.tab as ConfigTab)
+    : "curador";
   const curator = v.curator ?? {
     url: s.curator.url,
     model: s.curator.model,
@@ -1317,10 +1353,11 @@ export function settingsView(
       title: "Configuración",
       sub: "Los cambios se guardan en la base del hub y aplican en la próxima corrida. El schedule se re-lee cada 30 s, sin reiniciar.",
     })}
+    ${configTabs(tab)}
     ${flashBlock}
     <div class="layout layout--single"><div class="layout__main">
 
-    ${section({
+    ${tab !== "curador" ? "" : section({
       id: "t-modelos",
       title: "Modelos del curador",
       children: `
@@ -1369,9 +1406,16 @@ export function settingsView(
         </div>
         <p class="hint">Probar y ver modelos usan los valores de este
           formulario (no hace falta guardar) y no persisten nada.</p>`,
-      })}
+      })}`,
+    })}
 
-      <h3>Decision provider (Jev/System One)</h3>
+    ${tab !== "decisiones" ? "" : section({
+      id: "t-decisiones",
+      title: "Decisiones (dictámenes)",
+      children: `
+      <p class="section__lead">Quién responde «¿es duplicado? ¿se contradicen?
+        ¿se corroboran?». Es un provider aparte del LLM que destila: puede ser
+        el mismo servidor o uno distinto.</p>
       ${form({
         action: "/ui/config/decision",
         hidden,
@@ -1430,7 +1474,7 @@ export function settingsView(
       })}`,
     })}
 
-    ${section({
+    ${tab !== "horario" ? "" : section({
       id: "t-horario",
       title: "Horario del curador",
       children: `
@@ -1468,7 +1512,7 @@ export function settingsView(
       })}`,
     })}
 
-    ${section({
+    ${tab !== "embeddings" ? "" : section({
       id: "t-embeddings",
       title: "Embeddings (dónde se calculan)",
       children: `
@@ -1563,7 +1607,7 @@ export function settingsView(
       })}`,
     })}
 
-    ${section({
+    ${tab !== "busqueda" ? "" : section({
       id: "t-busqueda",
       title: "Búsqueda",
       children: `
@@ -1632,7 +1676,7 @@ export function settingsView(
       })}`,
     })}
 
-    ${section({
+    ${tab !== "ingesta" ? "" : section({
       id: "t-ingesta",
       title: "Ingesta y retención",
       children: `

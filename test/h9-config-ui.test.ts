@@ -99,8 +99,12 @@ describe("H9: vista /ui/config", () => {
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain('action="/ui/config/curator"');
-    expect(html).toContain('action="/ui/config/decision"');
-    expect(html).toContain('action="/ui/config/schedule"');
+    // Decisiones tiene su propia pestaña: una sección, un Guardar.
+    const decisiones = await (await req("/ui/config?tab=decisiones")).text();
+    expect(decisiones).toContain('action="/ui/config/decision"');
+    // El horario vive en su propia pestaña (una sección por página).
+    const horario = await (await req("/ui/config?tab=horario")).text();
+    expect(horario).toContain('action="/ui/config/schedule"');
     expect(html).toContain("qwen-35b");
     expect(html).toContain("5000");
     expect(html).toContain("fake-model");
@@ -129,7 +133,8 @@ describe("H9: guardar modelos del curador", () => {
       timeout_ms: "60000",
     });
     expect(res.status).toBe(303);
-    expect(res.headers.get("location")).toBe("/ui/config?saved=curator");
+    // El redirect conserva la pestaña para no perder el contexto.
+    expect(res.headers.get("location")).toBe("/ui/config?saved=curator&tab=curador");
 
     const cfg = (await getConfig(store.pg, "curator")) as Record<string, unknown>;
     expect(cfg.url).toBe("https://api.deepseek.com/v1/chat/completions");
@@ -217,7 +222,7 @@ describe("H9: guardar decision provider", () => {
   });
 
   it("acepta umbrales decimales (step=any en el form)", async () => {
-    const html = await (await req("/ui/config")).text();
+    const html = await (await req("/ui/config?tab=decisiones")).text();
     expect(html).toContain('name="high"');
     expect(html).toContain('step="any"');
 
@@ -266,7 +271,8 @@ describe("H9: guardar horario del curador", () => {
     const cfg = (await getConfig(store.pg, "schedule")) as Record<string, unknown>;
     expect(cfg).toEqual({ cron: "*/15 * * * *", enabled: true });
 
-    const html = await (await req("/ui/config?saved=schedule")).text();
+    // El flash vive en la pestaña del horario.
+    const html = await (await req("/ui/config?saved=schedule&tab=horario")).text();
     expect(html).toContain("Horario del curador guardado");
     expect(html).toContain("Próximas corridas");
   });
@@ -1281,7 +1287,8 @@ describe("H9-fix: key/URL + guard SSRF (P1-2)", () => {
 
 describe("H9: /ui/config — ingesta y retención", () => {
   it("renderiza el formulario con los valores actuales", async () => {
-    const html = await (await req("/ui/config")).text();
+    // La ingesta tiene su propia pestaña.
+    const html = await (await req("/ui/config?tab=ingesta")).text();
     expect(html).toContain("Ingesta y retención");
     expect(html).toContain('action="/ui/config/ingest"');
     expect(html).toContain('name="window_days"');
