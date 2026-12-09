@@ -24,7 +24,7 @@
  *   provider local: el servidor no sabe si el texto es consulta o pasaje.
  */
 import type { EmbeddingProvider } from "./provider.js";
-import { EMBED_PREFIXES } from "./catalog.js";
+import { EMBED_PREFIXES, splitWindows } from "./catalog.js";
 
 export interface HttpEmbeddingConfig {
   model_id: string;
@@ -71,12 +71,21 @@ export class HttpEmbeddingProvider implements EmbeddingProvider {
     const prefijo = EMBED_PREFIXES[this.config.model_id] ?? null;
     // Los prefijos de documento; el de consulta lo aplica quien busque (el
     // servicio envuelve el provider, igual que en el camino local).
-    const entradas = texts.map((t) => {
-      const conPrefijo = prefijo === null ? t : prefijo.passage + t;
-      return conPrefijo.length > this.maxChars
-        ? conPrefijo.slice(0, this.maxChars)
-        : conPrefijo;
-    });
+    const conPrefijo = texts.map((t) =>
+      prefijo === null ? t : prefijo.passage + t,
+    );
+    // Ventanas CONTIGUAS, igual que el provider local: un raw de 6.000
+    // caracteres no cabe en un vector y truncarlo descarta evidencia. Se
+    // mandan todas las ventanas en UN request y se promedian del lado del
+    // cliente.
+    const ventanas = conPrefijo.map((t) => splitWindows(t, this.maxChars));
+    const maxVentanas = Math.max(...ventanas.map((v) => v.length));
+    const entradas: string[] = [];
+    for (let k = 0; k < maxVentanas; k += 1) {
+      for (const v of ventanas) {
+        if (v[k] !== undefined) entradas.push(v[k]);
+      }
+    }
     const res = await fetch(joinUrl(this.config.url, "embeddings"), {
       method: "POST",
       headers: {
@@ -106,7 +115,7 @@ export class HttpEmbeddingProvider implements EmbeddingProvider {
     const ordenados = data.every((d) => typeof d.index === "number")
       ? [...data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
       : data;
-    return ordenados.map((d, i) => {
+    const todos = ordenados.map((d, i) => {
       const vec = d.embedding;
       if (!Array.isArray(vec)) {
         throw new Error(`embeddings HTTP: el vector ${i} no es un array`);
@@ -119,6 +128,27 @@ export class HttpEmbeddingProvider implements EmbeddingProvider {
       }
       return Float32Array.from(vec as number[]);
     });
+    if (maxVentanas === 1) return todos;
+    // Promedio + renormalizar por texto (mismo criterio que el provider local).
+    const out: Float32Array[] = [];
+    let cursor = 0;
+    for (const v of ventanas) {
+      const acc = new Float32Array(this.dim);
+      for (let k = 0; k < v.length; k += 1) {
+        const vec = todos[cursor];
+        cursor += 1;
+        for (let d = 0; d < this.dim; d += 1) acc[d] += vec[d];
+      }
+      let norma = 0;
+      for (let d = 0; d < this.dim; d += 1) {
+        acc[d] /= v.length;
+        norma += acc[d] * acc[d];
+      }
+      const n = Math.sqrt(norma) || 1;
+      for (let d = 0; d < this.dim; d += 1) acc[d] /= n;
+      out.push(acc);
+    }
+    return out;
   }
 }
 

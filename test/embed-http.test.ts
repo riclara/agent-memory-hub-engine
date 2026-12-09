@@ -102,7 +102,7 @@ describe("embeddings HTTP", () => {
     await expect(provider().embed(["x"])).rejects.toThrow(/HTTP 503/);
   });
 
-  it("aplica prefijos del modelo y recorta al tope de caracteres", async () => {
+  it("aplica prefijos y manda VENTANAS contiguas (no trunca)", async () => {
     const p = new HttpEmbeddingProvider({
       model_id: "multilingual-e5-small",
       dim: 4,
@@ -110,8 +110,34 @@ describe("embeddings HTTP", () => {
       max_chars: 12,
     });
     await p.embed(["texto de documento largo"]);
-    // prefijo "passage: " (9) + recorte a 12 → 12 chars en total.
-    expect(ultimoBody?.input?.[0]).toBe("passage: tex");
+    const entradas = ultimoBody?.input ?? [];
+    // prefijo "passage: " + texto, partido en ventanas de ≤12 chars que
+    // cubren TODO (mismo criterio que el provider local: no se pierde texto).
+    expect(entradas.length).toBeGreaterThan(1);
+    expect(entradas.join("")).toBe("passage: texto de documento largo");
+    for (const e of entradas) expect(e.length).toBeLessThanOrEqual(12);
+  });
+
+  it("promedia las ventanas y devuelve UN vector unitario por texto", async () => {
+    responder = (body) => ({
+      status: 200,
+      // Cada ventana recibe el mismo vector [1,0,0,0]: el promedio debe ser
+      // el mismo y quedar normalizado.
+      json: {
+        data: (body.input ?? []).map((_, i) => ({
+          index: i,
+          embedding: [2, 0, 0, 0],
+        })),
+      },
+    });
+    const p = new HttpEmbeddingProvider({
+      model_id: "bge-m3",
+      dim: 4,
+      url: baseUrl,
+      max_chars: 10,
+    });
+    const [vec] = await p.embed(["un texto suficientemente largo para partir"]);
+    expect(Array.from(vec).map((x) => Math.round(x * 100) / 100)).toEqual([1, 0, 0, 0]);
   });
 
   it("la factory despacha por provider y el default es local", () => {
