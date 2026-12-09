@@ -1487,16 +1487,21 @@ export function settingsView(
           max: 500,
           hint: "Cuántos por cada tick. 0 = apagado.",
         })}
-        ${selectField({
-          label: "Dónde se calculan",
-          name: "provider",
-          options: [
-            { value: "local", label: "en esta máquina (in-process)", selected: embedding.provider !== "http" },
-            { value: "http", label: "en un servidor propio (OpenAI-compatible)", selected: embedding.provider === "http" },
-          ],
-          hint: "Un servidor propio (vLLM, TEI, Ollama o LiteLLM) saca la carga del CPU local.",
-          attrs: 'hx-post="/ui/config/embedding/fields" hx-trigger="change" hx-target="#embedding-server-fields" hx-swap="innerHTML"',
-        })}
+        ${/**
+         * Sin JS a propósito: el CSP es `default-src 'none'` y el layout sólo
+         * carga htmx si la vista lo pide, así que un `<select hx-post>` no
+         * hace nada. Dos links navegan con `?emb=`, que es un borrador: los
+         * campos de servidor aparecen al elegirlo, y se persiste al guardar.
+         */ ""}
+        <div class="field">
+          <label>Dónde se calculan</label>
+          <p class="hint">
+            ${embedding.provider === "http"
+              ? `<strong>en un servidor propio (OpenAI-compatible)</strong> · <a href="/ui/config?emb=local">cambiar a esta máquina</a>`
+              : `<strong>en esta máquina (in-process)</strong> · <a href="/ui/config?emb=http">calcular en un servidor propio</a>`}
+          </p>
+          <input type="hidden" name="provider" value="${embedding.provider === "http" ? "http" : "local"}">
+        </div>
         <div id="embedding-server-fields">
           ${embeddingServerFields({
             provider: embedding.provider === "http" ? "http" : "local",

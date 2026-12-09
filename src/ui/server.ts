@@ -29,7 +29,6 @@ import {
   reviewView,
   searchView,
   settingsView,
-  embeddingServerFields,
   trackDetailView,
   tracksListView,
   type RecordsFilters,
@@ -1042,8 +1041,29 @@ export function createUiApp(
         const snapshot = await settings.snapshot();
         const saved = c.req.query("saved") ?? "";
         const ok = SAVED_MESSAGES[saved];
+        // `?emb=http|local`: borrador de "dónde se calculan". Navegar con un
+        // link (sin JS) muestra los campos de servidor; se persiste al guardar.
+        const emb = c.req.query("emb");
+        const draftEmb =
+          emb === "http" || emb === "local"
+            ? {
+                embedding: {
+                  provider: emb,
+                  url: snapshot.embedding.url,
+                  timeout_ms:
+                    snapshot.embedding.timeout_ms === null
+                      ? ""
+                      : String(snapshot.embedding.timeout_ms),
+                  model_id: snapshot.embedding.model_id,
+                  vectorize_batch: String(snapshot.vectors.batch),
+                  vectorize_interval_ms: String(snapshot.vectors.interval_ms),
+                  fallback_local: snapshot.embedding.fallbackLocal,
+                },
+              }
+            : undefined;
         return settingsView(snapshot, {
           flash: ok ? { ok } : undefined,
+          values: draftEmb,
           csrf: csrfToken,
         });
       }),
@@ -1285,25 +1305,6 @@ export function createUiApp(
           }),
         decisionValues(b),
         draftForForm(b),
-      );
-    });
-
-    // Fragmento: los campos de servidor sólo existen si se eligió servidor.
-    // htmx lo pide al cambiar el <select>, sin recargar la página.
-    app.post("/ui/config/embedding/fields", auth, async (c) => {
-      const b = await readForm(c);
-      if (!validCsrf(b.csrf)) {
-        return c.text("Forbidden: token CSRF inválido o ausente.", 403);
-      }
-      return c.html(
-        embeddingServerFields({
-          provider: b.provider === "http" ? "http" : "local",
-          url: b.url ?? "",
-          timeout_ms: b.timeout_ms ?? "",
-          fallback_local: b.fallback_local !== "0",
-          hasApiKey: b.has_api_key === "1",
-          csrf: csrfToken,
-        }),
       );
     });
 

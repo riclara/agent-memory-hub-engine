@@ -278,26 +278,36 @@ describe("/ui/config · URL condicional y modelos del servidor", () => {
     expect(bloque).not.toContain('name="url"');
   });
 
-  it("el fragmento de htmx muestra u oculta los campos según el provider", async () => {
+  it("elegir servidor es un link sin JS: ?emb=http muestra los campos", async () => {
     const a = app();
-    const post = (body: Record<string, string>) =>
-      a.request("/ui/config/embedding/fields", {
-        method: "POST",
-        headers: {
-          Host: "127.0.0.1:8787",
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-        body: new URLSearchParams(body).toString(),
-      });
-    const csrfTok = await csrf(a);
-    const local = await (await post({ csrf: csrfTok, provider: "local" })).text();
+    // Sin JS (el CSP es default-src 'none'): la elección es un link con
+    // `?emb=`, que actúa como borrador hasta guardar.
+    const seccion = (html: string) =>
+      html.slice(html.indexOf("t-embeddings"), html.indexOf("t-busqueda"));
+    const local = seccion(
+      await (
+        await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+      ).text(),
+    );
+    // El campo `url` del curador existe en otra sección: se mira sólo la de
+    // embeddings.
     expect(local).not.toContain('name="url"');
-    expect(local).toContain("se calculan en esta máquina");
+    expect(local).toContain("/ui/config?emb=http");
 
-    const http = await (await post({ csrf: csrfTok, provider: "http" })).text();
+    const http = seccion(
+      await (
+        await a.request("/ui/config?emb=http", {
+          headers: { Host: "127.0.0.1:8787" },
+        })
+      ).text(),
+    );
     expect(http).toContain('name="url"');
-    expect(http).toContain("localhost:4000/v1");
+    expect(http).toContain("http://localhost:4000/v1");
     expect(http).toContain("si el servidor falla, calcular en esta máquina");
+    expect(http).toContain('/ui/config?emb=local');
+    // El borrador NO se guarda hasta apretar Guardar.
+    const cfg = (await getConfig(store.pg, "embedding")) as { provider?: string };
+    expect(cfg.provider).not.toBe("http");
   });
 
   it("detectar modelos: lista los que responden /embeddings y trae la dim", async () => {

@@ -125,6 +125,7 @@ Una fila por módulo. "Es dueño de" es lo que nadie más debería escribir.
 | **MCP** | `src/mcp/server.ts`, `tools.ts` | transporte Streamable HTTP, 12 tools, sesiones, validación de input | las sesiones MCP | se supera `server.maxSessions` |
 | **UI** | `src/ui/server.ts` | rutas `/ui`, `auth` por token, CSRF, allowlist de Host/Origin | el token de sesión y el CSRF | Host/Origin no permitido |
 | **Reranker** | `src/embeddings/reranker.ts`, `rerank-models.ts` | cross-encoder opcional: re-puntúa el top-N de RRF (medido: +17 pts de R@5) | nada persistente (lee `config.search`) | el modelo no carga → fail-open con el orden de RRF |
+| **UI: interacción** | `src/ui/views.ts` | formularios y links; **sin JS**: el CSP es `default-src 'none'` y el layout sólo carga htmx si la vista lo pide, así que toda interacción es navegación o POST | — | — |
 | **UI: vistas** | `src/ui/views.ts`, `render.ts`, `components.tsx` | HTML server-rendered, markdown escapado | nada (funciones puras) | markdown malformado (se escapa, no rompe) |
 | **Settings** | `src/settings/` | `/ui/config` + probes de conectividad | nada persistente (guardan via `config`) | el provider no responde (se reporta) |
 | **Guard SSRF** | `src/net/probe-guard.ts` | validar a qué host se puede probar conectividad | nada | el host no está en `probe_allowed_hosts` |
