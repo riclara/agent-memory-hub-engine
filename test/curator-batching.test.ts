@@ -42,3 +42,13 @@ describe("splitByChars", () => {
     expect(new Set(flat.map((x) => x.id)).size).toBe(20);
   });
 });
+
+describe("reserva de tiempo para las etapas narrativas", () => {
+  it("batchReserveMs: 20% con tope de 2 min, y 0 con timeouts cortos", async () => {
+    const { batchReserveMs } = await import("../src/curator/pipeline.js");
+    expect(batchReserveMs(0)).toBe(0);
+    expect(batchReserveMs(30_000)).toBe(0); // timeout corto: no reserva
+    expect(batchReserveMs(300_000)).toBe(60_000); // 20%
+    expect(batchReserveMs(1_800_000)).toBe(120_000); // tope
+  });
+});

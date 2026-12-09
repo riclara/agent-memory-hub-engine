@@ -227,6 +227,14 @@ de insertarse (misma ronda o la siguiente).
 - **Timeout HTTP del provider** (`config.curator.http_timeout_ms`, default
   180 s): con los 60 s fijos, un `distill` de 20 raws reales fallaba siempre.
   Es distinto del timeout de la corrida (`timeout_ms`).
+- **Reserva para las etapas narrativas (E2E dic2026):** con un backlog
+  grande, el bucle de lotes consumía el timeout completo y `estados`/
+  `tracks`/`profile` **no corrían nunca** (medido: 120 raws curados → 0
+  tracks). Ahora, con timeouts ≥1 min, el bucle de lotes se corta al 80 %
+  del presupuesto (tope de reserva: 2 min) y esas etapas corren siempre con
+  lo que haya. No es un fallo: el watermark marca el avance y lo pendiente se
+  procesa en la próxima corrida (se loguea una línea avisando). Con timeouts
+  cortos (<1 min) no se reserva, para no dejar los lotes sin tiempo.
 - **Timeout cooperativo (deuda H8 cerrada):** `config.curator.timeout_ms`
   (default de todas las corridas; **default 30 min**, `0` = sin timeout)
   y `run_curator.timeout_ms` / `amh curate --timeout-ms` (sobreescriben

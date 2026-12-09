@@ -1929,3 +1929,43 @@ describe("escala: el I/O de red del curador corre FUERA de la transacción", () 
     expect(job.error).toContain("run_curator excedió 200 ms");
   });
 });
+
+// --- Reserva de tiempo para las etapas narrativas ------------------------
+//
+// E2E dic2026: con un backlog grande, el bucle de lotes se comía el timeout
+// completo y tracks/profile nunca corrían (120 raws curados → 0 tracks).
+// Ahora el bucle se corta antes del timeout y esas etapas siempre tienen turno.
+
+describe("curador: el bucle de lotes reserva tiempo para tracks/profile", () => {
+  it("si el deadline corta los lotes, tracks y profile IGUAL corren (job done)", async () => {
+    await service.capture({ texto: "raw uno" });
+    await service.capture({ texto: "raw dos" });
+    await service.remember({ texto: "un record previo para narrar", tipo: "fact" });
+
+    const { resumen, jobId } = await runCurator(deps(), {
+      tareas: ["destilar", "tracks", "profile"],
+      // deadline ya vencido = el bucle no toma trabajo (reserva agotada)
+      batchDeadlineAt: Date.now(),
+    });
+
+    expect(resumen.raw_procesados).toBe(0); // no destiló: se cortó por reserva
+    expect(llm.trackCalls.length).toBe(1); // tracks corrió igual
+    expect(llm.profileCalls.length).toBe(1); // profile también
+    expect(resumen.profile_refrescado).toBe(true);
+    const job = await store.pg.query<{ status: string }>(
+      "SELECT status FROM jobs WHERE id = $1",
+      [jobId],
+    );
+    expect(job.rows[0].status).toBe("done"); // no es un fallo: queda pendiente
+  });
+
+  it("sin deadline, el mismo escenario destila los raws", async () => {
+    await service.capture({ texto: "raw uno" });
+    await service.capture({ texto: "raw dos" });
+    const { resumen } = await runCurator(deps(), {
+      tareas: ["destilar", "tracks", "profile"],
+    });
+    expect(resumen.raw_procesados).toBe(2);
+    expect(llm.trackCalls.length).toBe(1);
+  });
+});

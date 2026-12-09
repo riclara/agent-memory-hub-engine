@@ -120,6 +120,12 @@
   de si el hub tiene la ingesta cableada y del estado real (`ingest_state`):
   `pendiente` → `listo` cuando hay raws ingeridos, con `raws ingeridos` y
   `última pasada`. El banner de «siguiente paso» también lo incluye.
+- **El curador reserva tiempo para tracks/profile**: con un backlog grande el
+  bucle de lotes se comía el timeout entero y las etapas narrativas no corrían
+  nunca (E2E: 120 raws → 0 tracks). Ahora el bucle se corta al 80 % del
+  presupuesto (reserva con tope de 2 min, solo con timeouts ≥1 min), las
+  etapas corren siempre y lo pendiente queda para la próxima corrida
+  (`batchReserveMs`, log avisando).
 - **Ingesta en las tres vías del curador**: `buildCuratorDeps(..., { dataDir })`
   instala los ganchos `beforeRun` (ingesta) y `afterRun` (retención) en las
   deps, así el ciclo también corre cuando el curador se dispara por MCP

@@ -106,6 +106,12 @@ export interface CuratorDeps {
 export interface RunCuratorOptions {
   tareas?: CuratorTask[];
   batchSize?: number;
+  /**
+   * Test seam: epoch ms en el que el bucle de lotes deja de tomar trabajo
+   * (lo normal es que `runCurator` lo derive del timeout reservando tiempo
+   * para las etapas narrativas).
+   */
+  batchDeadlineAt?: number;
   /** Timeout de ESTA corrida (ms; 0 = sin timeout). Si se omite, vale `deps.timeoutMs`. */
   timeoutMs?: number;
 }
@@ -207,16 +213,39 @@ export async function runCurator(
           )
         : null;
     timer?.unref?.();
-    return runCuratorInner(deps, opts, ac.signal).finally(() => {
+    // Reserva para las etapas narrativas (estados/tracks/profile): el bucle de
+    // lotes se corta ANTES del timeout para que esas etapas corran siempre.
+    // Sin esto, con un backlog grande el bucle se come el timeout entero y
+    // tracks/profile no corren nunca (medido en el E2E: 120 raws → 0 tracks).
+    const reserveMs = batchReserveMs(timeoutMs);
+    const batchDeadlineAt =
+      opts.batchDeadlineAt ??
+      (timeoutMs > 0
+        ? Date.now() + timeoutMs - reserveMs
+        : Number.POSITIVE_INFINITY);
+    return runCuratorInner(deps, opts, ac.signal, batchDeadlineAt).finally(() => {
       if (timer !== null) clearTimeout(timer);
     });
   });
+}
+
+/**
+ * Cuánto tiempo se reserva al final de la corrida para las etapas narrativas.
+ *
+ * Solo aplica con timeouts "de verdad" (≥1 min): reserva el 20 % con tope de
+ * 2 min. Con timeouts cortos (tests, corridas manuales chicas) no se reserva
+ * para no dejar el bucle de lotes sin tiempo.
+ */
+export function batchReserveMs(timeoutMs: number): number {
+  if (timeoutMs < 60_000) return 0;
+  return Math.min(120_000, Math.floor(timeoutMs * 0.2));
 }
 
 async function runCuratorInner(
   deps: CuratorDeps,
   opts: RunCuratorOptions,
   signal: AbortSignal,
+  batchDeadlineAt: number = Number.POSITIVE_INFINITY,
 ): Promise<RunCuratorResult> {
   const tareas = new Set<CuratorTask>(opts.tareas ?? [...CURATOR_TASKS]);
   for (const t of tareas) {
@@ -270,7 +299,7 @@ async function runCuratorInner(
   try {
     const haceLotes = tareas.has("destilar") || tareas.has("reconciliar");
     if (haceLotes) {
-      await runBatchLoop(deps, batchSize, resumen, signal, jobId);
+      await runBatchLoop(deps, batchSize, resumen, signal, jobId, batchDeadlineAt);
     }
     throwIfAborted(signal);
     if (tareas.has("estados")) await runEstados(deps, resumen, signal);
@@ -433,7 +462,11 @@ async function runBatchLoop(
   resumen: CuratorSummary,
   signal: AbortSignal,
   jobId: string,
+  deadlineAt: number = Number.POSITIVE_INFINITY,
 ): Promise<void> {
+  // ¿Se cortó por reserva de tiempo (no por timeout real)? Se loguea para que
+  // el operador sepa que quedan raws para la próxima corrida.
+  let cortadoPorReserva = false;
   const llm = requireLLM(deps);
   // Repositorio de LECTURA de la fase 1: conexión raíz, sin tx abierta.
   const readMem = new PgMemoryRepository(deps.pg as unknown as SqlExecutor);
@@ -441,6 +474,13 @@ async function runBatchLoop(
   for (;;) {
     // Timeout antes de leer el lote: si ya expiró, no se abre nada.
     throwIfAborted(signal);
+    // Deadline de la fase de lotes: se corta ANTES del timeout de la corrida
+    // para que estados/tracks/profile alcancen a correr. No es un error: lo
+    // pendiente se procesa en la próxima corrida (el watermark es el avance).
+    if (Date.now() >= deadlineAt) {
+      cortadoPorReserva = true;
+      break;
+    }
     const probe = new CuratorStore(deps.pg as unknown as SqlExecutor);
     const raws = await probe.listRawAfter(cursor, batchSize);
     if (raws.length === 0) break;
@@ -507,6 +547,12 @@ async function runBatchLoop(
       cursor = cursorLote;
       resumen.raw_procesados += grupo.length;
     }
+  }
+  if (cortadoPorReserva) {
+    console.warn(
+      "[amh] curador: se reservó tiempo para estados/tracks/profile; " +
+        "quedan raws pendientes para la próxima corrida",
+    );
   }
 }
 
