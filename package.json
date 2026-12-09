@@ -46,6 +46,7 @@
     "calibrate": "tsx tools/calibrate.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "bench:scale": "tsx tools/bench-scale.mts",
+    "bench:recall": "tsx tools/bench-recall.mts",
     "bench:lock": "tsx tools/bench-lock.mts"
   },
   "dependencies": {

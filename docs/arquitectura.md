@@ -577,6 +577,10 @@ De síntoma a componente, con el comando concreto.
 | La base creció y no baja | espacio no reclamado | `VACUUM FULL` (bloquea) — ver [`ingesta.md`](ingesta.md) §8 |
 | Quiero ver por qué un record existe | provenance | `get {id}` o `/ui/records/:id` |
 
+Para medir recuperación sobre un dataset público (LoCoMo), `npm run
+bench:recall` — arnés en `tools/bench-recall.mts`, resultados y método en
+[`bench.md`](bench.md).
+
 Tests como documentación ejecutable: `test/h1..h9` son las historias del
 diseño, `test/ingest-*`, `test/ui-*`, `test/raw-archive`, `test/backup-restore`
 cubren los subsistemas, y `npm run test:hermetic` (516 tests) es lo que tiene

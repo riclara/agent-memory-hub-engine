@@ -93,3 +93,102 @@ O sea: constante respecto del tamaño de `records` (depende solo de
 Insertar 50k raws/records con HNSW tardó 128 s (≈390 filas/s en WASM), y
 todo el hub comparte una conexión. Estimación: cómodo hasta ~100–300k
 raws; por encima de ~500k conviene Postgres gestionado.
+
+---
+
+# Recuperación sobre un dataset público (LoCoMo)
+
+Hasta acá, la afirmación "los records recuperan y los raws no" se apoyaba en
+**cinco consultas de control** sobre nuestro propio corpus. Con eso se justifica
+un diseño; no se publica un número. Este apartado es el número, y es
+reproducible: el runner está en `tools/bench-recall.mts` y el dataset se baja
+con un comando.
+
+## Método
+
+```sh
+npm run bench:recall -- --download --capa records --out /tmp/locomo.json
+```
+
+- **Dataset**: LoCoMo (`snap-research/locomo`, `data/locomo10.json`,
+  sha256 `79fa87e9…`). 10 conversaciones, 5.882 turnos, 1.986 preguntas; se
+  evalúan las **1.982 con evidencia** (las 4 sin evidencia no son evaluables y
+  contarlas como fallo sería trampa).
+- **Unidad = un turno**. **Sin destilar con LLM.** Se mide la *capa de
+  recuperación* (embed + FTS + RRF), no el curador. Es el único modo de que el
+  resultado sea reproducible sin API keys, y es lo que miden los demás.
+- La fecha de la sesión va en el texto del turno (`[7 May 2023] Caroline: …`):
+  321 de las preguntas son temporales y sin la fecha no son respondibles por
+  ninguna capa.
+- `dia_id` se namespacea por conversación (`conv0:D1:3`): en LoCoMo los ids se
+  repiten en cada conversación.
+- **Camino de producción**: `MemoryService.search` con el `config.search` real
+  (piso de similitud 0.3 incluido; bajarlo a 0 no cambió nada: 43,1% vs 43,1%
+  en la primera conversación).
+- Métrica principal **R@5 (recall_any)** — la misma que reporta
+  `total-agent-memory` — más R@1, MRR@5, latencia y desglose por categoría.
+- Máquina: la misma de desarrollo (CPU x86-64, Node 24). Modelo
+  `paraphrase-multilingual-MiniLM-L12-v2` q8.
+
+## Resultados (2026-12-09)
+
+| capa | R@5 | R@1 | MRR@5 | p50 | p95 |
+|---|---|---|---|---|---|
+| **records** (capa de recuperación) | **50,1%** | 26,6% | 0,353 | 45 ms | 100 ms |
+| raw (control) | 50,5% | 27,1% | 0,356 | 39 ms | 97 ms |
+
+Por categoría (records):
+
+| categoría | preguntas | R@5 | MRR@5 |
+|---|---|---|---|
+| adversarial | 446 | 39,0% | 0,248 |
+| multi-hop | 282 | 44,3% | 0,296 |
+| open-domain | 92 | 29,3% | 0,183 |
+| single-hop | 841 | 55,1% | 0,397 |
+| temporal | 321 | 63,6% | 0,485 |
+
+Ingesta de 5.882 turnos: **150 s** (25 ms/turno, embebido en lotes de 32).
+
+Resultados crudos: [`qa/bench-locomo-records.json`](qa/bench-locomo-records.json),
+[`qa/bench-locomo-raw.json`](qa/bench-locomo-raw.json).
+
+## Qué dicen estos números
+
+**1. El control raw ≈ records es una validación del método, no un problema.**
+Con la misma unidad (un turno), la tabla no cambia el resultado: manda el
+**texto** de la unidad, no dónde se guarda. Que la destilación ayuda se midió
+en nuestro corpus (records 2/3 vs raws 0/3), y es lo que LoCoMo *no* puede
+medir sin un LLM en el camino de escritura.
+
+**2. No estamos a la altura del mejor número público de retrieval.** El
+proyecto `total-agent-memory` reporta en LoCoMo, con su stack (SQLite FTS5 +
+FastEmbed + grafo), **R@5 60,7% sin reranker y 74,6% con cross-encoder**
+(medido por ellos sobre la misma métrica de retrieval). Nosotros: **50,1%**.
+La diferencia es de 10 a 24 puntos, y es real.
+
+**3. El desglose dice dónde está el agujero.** single-hop (55%) y temporal
+(64%) están bien; **open-domain (29%) y adversarial (39%) son el lastre**. Son
+justo las preguntas que no comparten vocabulario con el turno dorado: las que
+dependen de entender la pregunta, no de matchear palabras. Un reranker ataca
+exactamente eso.
+
+**4. La latencia es una ventaja clara.** 45 ms p50 contra los ~495 ms–1 s del
+stack con cross-encoder de TAM (y ~50 ms sin él). Cualquier mejora de calidad
+que agreguemos tiene que pagarse en este número, y ahora se puede medir.
+
+**5. La fusión no es el cuello de botella.** De 990 hits dorados, 820 salieron
+por **ambas** ramas, 83 sólo por vector y 90 sólo por FTS. Las dos ramas
+coinciden casi siempre: no hay una rama "envenenando" el ranking, así que
+tocar los pesos de RRF no es la palanca.
+
+## Palancas, en orden de impacto esperado
+
+| palanca | por qué | cómo se mide |
+|---|---|---|
+| **Cross-encoder de rerank** sobre el top-20 de RRF | ataca open-domain/adversarial, donde falla el matching léxico; TAM reporta +14 puntos en su stack | mismo runner, `--rerank` |
+| **FTS con stemming** (`english` en vez de `simple`) | "moved" no matchea "move"; LoCoMo es inglés | ablated: migración + dos corridas |
+| **Multi-representación** (embeber también un resumen y keywords del record) | el curador ya produce keywords; hoy no se embeben | una corrida con el campo extra |
+| **Pesos de RRF** | **descartado por datos**: las ramas coinciden (§5) | — |
+
+Ninguna de estas se implementa sin antes/después con este runner. Ese es el
+punto de tenerlo: convierte "creo que mejora" en una tabla.

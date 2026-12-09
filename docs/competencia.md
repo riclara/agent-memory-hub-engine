@@ -353,7 +353,7 @@ guíe la puesta en marcha de una memoria personal.
 
 | punto | quién gana | por qué importa | qué haría |
 |---|---|---|---|
-| **Benchmark público** | TAM (reproducible), Mem0/Zep (vendor) | sin número, "mejor" es opinión | runner propio de R@5 sobre corpus público + publicar el resultado, sea el que sea |
+| **Benchmark público** | TAM (60,7% R@5 sin reranker, 74,6% con) | **medido: 50,1% R@5 en LoCoMo** (`bench.md`) — 10 a 24 puntos abajo | reranker y FTS con stemming, medidos con el mismo runner |
 | **Reranker** | TAM (cross-encoder ONNX), Basic Memory | +14 puntos de R@5 en su medición | etapa opcional con un cross-encoder local |
 | **Temporalidad** | Zep/Graphiti | "¿qué era verdad en marzo?" | `valid_from`/`valid_to` en `record_relations` |
 | **Multi-usuario / scopes** | Mem0 (user/agent/session) | apps SaaS con muchos usuarios | fuera de alcance por diseño; sí conviene `agent_id` más explícito |
@@ -362,11 +362,12 @@ guíe la puesta en marcha de una memoria personal.
 | **Comunidad y madurez** | todos | confianza, issues resueltos | tiempo y releases estables |
 | **Ingesta de documentos** | Cognee (30+ conectores) | corpus PDF/Slack/Notion | no es el problema; no copiar |
 
-Un punto más, incómodo: **nuestro número de retrieval (2/3 en cinco
-consultas) es una muestra chica**. Sirve para justificar el diseño (records >
-raws), no para afirmar superioridad. Hasta no correr un benchmark público, la
-afirmación honesta es: *"recupera mejor que un RAG de transcripts en nuestro
-corpus, y no sabemos cómo se compara en LoCoMo"*.
+**Actualización (2026-12-09): ya hay benchmark.** Corre el runner
+`tools/bench-recall.mts` sobre LoCoMo: **R@5 50,1%** con 45 ms de latencia
+p50 ([`bench.md`](bench.md)). Sigue por debajo de `total-agent-memory`
+(60,7% sin reranker, 74,6% con), así que la afirmación honesta es: *"mejor
+gobierno y captura sin fricción; retrieval por debajo del estado del arte,
+con un arnés para cerrar la brecha y medirla"*.
 
 ## 6. Qué robar, en orden de retorno
 

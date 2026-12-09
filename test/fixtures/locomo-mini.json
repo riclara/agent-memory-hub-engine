@@ -1,0 +1,113 @@
+[
+ {
+  "sample_id": "fixture-1",
+  "conversation": {
+   "speaker_a": "Caroline",
+   "speaker_b": "Melanie",
+   "session_1_date_time": "7 May 2023",
+   "session_1": [
+    {
+     "speaker": "Caroline",
+     "dia_id": "D1:1",
+     "text": "I went to the LGBTQ support group today, it was great."
+    },
+    {
+     "speaker": "Melanie",
+     "dia_id": "D1:2",
+     "text": "That is wonderful, how did it feel?"
+    },
+    {
+     "speaker": "Caroline",
+     "dia_id": "D1:3",
+     "text": "I adopted a golden retriever puppy called Toby."
+    },
+    {
+     "speaker": "Melanie",
+     "dia_id": "D1:4",
+     "text": "My brother works as a pastry chef in Lisbon."
+    },
+    {
+     "speaker": "Caroline",
+     "dia_id": "D1:5",
+     "text": "I started learning to play the cello last winter."
+    },
+    {
+     "speaker": "Melanie",
+     "dia_id": "D1:6",
+     "text": "We booked a camping trip to the Dolomites for August."
+    },
+    {
+     "speaker": "Caroline",
+     "dia_id": "D1:7",
+     "text": "My laptop screen cracked during the flight to Denver."
+    },
+    {
+     "speaker": "Melanie",
+     "dia_id": "D1:8",
+     "text": "The quarterly budget review is scheduled for Friday."
+    }
+   ],
+   "session_2_date_time": "12 June 2023",
+   "session_2": [
+    {
+     "speaker": "Melanie",
+     "dia_id": "D2:1",
+     "text": "Toby the golden retriever chewed my slippers again."
+    },
+    {
+     "speaker": "Caroline",
+     "dia_id": "D2:2",
+     "text": "I finally finished the cello recital piece, Bach suite one."
+    }
+   ]
+  },
+  "qa": [
+   {
+    "question": "When did Caroline go to the LGBTQ support group?",
+    "answer": "7 May 2023",
+    "evidence": [
+     "D1:1"
+    ],
+    "category": 2
+   },
+   {
+    "question": "What is the name of Caroline's golden retriever puppy?",
+    "answer": "Toby",
+    "evidence": [
+     "D1:3"
+    ],
+    "category": 4
+   },
+   {
+    "question": "What instrument did Caroline start learning?",
+    "answer": "cello",
+    "evidence": [
+     "D1:5"
+    ],
+    "category": 4
+   },
+   {
+    "question": "Where does Melanie's brother work as a pastry chef?",
+    "answer": "Lisbon",
+    "evidence": [
+     "D1:4"
+    ],
+    "category": 1
+   },
+   {
+    "question": "Which city flight cracked Caroline's laptop screen?",
+    "answer": "Denver",
+    "evidence": [
+     "D1:7"
+    ],
+    "category": 1
+   },
+   {
+    "question": "\u00bfCu\u00e1l es la capital de Francia?",
+    "answer": "Par\u00eds",
+    "evidence": [],
+    "category": 3
+   }
+  ]
+ }
+]
