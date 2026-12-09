@@ -379,47 +379,70 @@ llama en cada turno, aceptable para una búsqueda "profunda" ocasional.
 ## ¿Con qué modelo vectorizamos?
 
 El reranker no vectoriza: eso lo hace el modelo de **embeddings**, que está
-sellado en `index_meta` y afecta *todas* las búsquedas. Nunca se había
-comparado contra nada. Ahora se puede, con `--embed-model` en los dos bancos
-(re-vectoriza una copia del corpus; si la dimensión cambia, ajusta la columna
-en la copia).
+sellado en `index_meta` y afecta *todas* las búsquedas. `--embed-model` en los
+dos bancos permite comparar modelos re-vectorizando una copia del corpus (si
+la dimensión cambia, ajusta la columna en la copia: pgvector solo permite el
+`ALTER` con los valores en `NULL`).
 
-**Español** (115 pares del corpus real):
+### Tabla completa
 
-| modelo | dims | R@5 | R@1 | MRR | búsqueda p50 | re-vectorizar 440 records |
-|---|---|---|---|---|---|---|
-| `paraphrase-multilingual-MiniLM-L12-v2` (actual) | 384 | 85,2% | 57,4% | 0,690 | 108 ms | — |
-| `multilingual-e5-small` | 384 | 87,8% | 60,9% | 0,712 | 111 ms | 40 s |
-| `paraphrase-multilingual-mpnet-base-v2` | 768 | 87,0% | 63,5% | 0,737 | 137 ms | 108 s |
-| **`bge-m3`** | 1024 | **91,3%** | **67,8%** | **0,774** | 226 ms | 340 s |
+| modelo | dims | ES R@5 | ES R@1 | ES MRR | EN R@5 | EN R@1 | EN MRR | consulta p50 | embebido |
+|---|---|---|---|---|---|---|---|---|---|
+| `paraphrase-multilingual-MiniLM-L12-v2` (actual) | 384 | 85,2% | 57,4% | 0,690 | 58,4% | 33,7% | 0,429 | 108 ms | 1× |
+| `multilingual-e5-small` | 384 | 87,8% | 60,9% | 0,712 | 56,2% | 34,5% | 0,425 | 111 ms | 2× |
+| `paraphrase-multilingual-mpnet-base-v2` | 768 | 87,0% | 63,5% | 0,737 | — | — | — | 137 ms | 2,6× |
+| **`bge-m3`** | 1024 | **91,3%** | 67,8% | 0,774 | 58,8% | 37,6% | 0,456 | 226 ms | 8× |
+| `Qwen/Qwen3-Embedding-0.6B` | 1024 | 88,7% | 63,5% | 0,737 | **59,4%** | **38,6%** | **0,464** | 492 ms | 13× |
 
-**Inglés** (LoCoMo, 3 conversaciones, sin rerank):
+`embebido` = tiempo relativo contra el actual (ES: 440 records; EN: 1.451
+unidades de LoCoMo). Absolutos: MiniLM 10 s / 41 s · bge-m3 340 s / 347 s ·
+Qwen3 538 s / 639 s.
 
-| modelo | R@5 | R@1 | MRR | búsqueda p50 | ingesta 1.451 unidades |
-|---|---|---|---|---|---|
-| MiniLM (actual) | 58,4% | 33,7% | 0,429 | 75 ms | 41 s |
-| `multilingual-e5-small` | 56,2% | 34,5% | 0,425 | 76 ms | 89 s |
-| **`bge-m3`** | **58,8%** | **37,6%** | **0,456** | 159 ms | 347 s |
+### Qwen3-Embedding 0.6B: el más fuerte en inglés, no en español
 
-## Qué se decide (y qué costaría)
+Era la duda razonable — es el modelo nuevo y más citado. Medido, en **este**
+corpus:
 
-- **`e5-small` es un empate**: gana en español (+2,6 R@5), pierde en inglés
-  (−2,2) y duplica el tiempo de embebido. No justifica el cambio.
-- **`bge-m3` gana en los dos idiomas**, y gana más donde importa (español:
-  +6,1 R@5, +10,4 R@1). Pero el precio es concreto:
-  - migración a `vector(1024)` (columnas de `records` y `raw_entries`) + un
-    comando `amh reindex` que hoy no existe;
-  - modelo de ~600 MB en vez de 113 MB (más RAM);
-  - **8,5× más lento embebiendo** (1.451 unidades: 41 s → 347 s; con un corpus
-    de 3.700 raws, la ingesta inicial pasa de ~25 min a ~3,5 h);
-  - el doble de latencia de búsqueda (108 → 226 ms);
-  - 4 KB por vector en vez de 1,5 KB.
-- **Quedarse con MiniLM** sigue siendo defendible: cero migración, cero
-  riesgo, y el reranker multilingüe recupera parte de la diferencia (93,0% con
-  bge-reranker sobre los vectores de MiniLM, ver arriba).
+- **Español: pierde con `bge-m3`** (88,7% vs 91,3% de R@5; 63,5% vs 67,8% de
+  R@1). Es el idioma de producción.
+- **Inglés: gana por poco** (59,4% vs 58,8% de R@5, 38,6% vs 37,6% de R@1).
+  La diferencia entra en el ruido de una muestra de 495 preguntas.
+- **Cuesta el doble por consulta** (492 ms vs 226 ms) y **1,9× más embebido**.
 
-No se cambió el default: la decisión pide una migración y re-indexado
-completo, y eso es una decisión de producto, no de tuning.
+Detalles que importan si alguna vez se adopta: usa **last-token pooling** (no
+mean: con mean degrada en silencio) y una **instrucción de tarea en la
+consulta**. Ambas cosas están implementadas en el provider
+(`POOLING`/`EMBED_PREFIXES`), no en el arnés.
+
+Esto cierra la nota de [`diseno.md`](diseno.md) D3, que lo había descartado
+"por 1-3 s por embed": medido, **1,2 s por texto**. La intuición era correcta.
+
+### Combinaciones con reranker (español, 115 pares)
+
+| configuración | R@5 | R@1 | MRR | p50 |
+|---|---|---|---|---|
+| MiniLM (solo) | 85,2% | 57,4% | 0,690 | 108 ms |
+| **bge-m3 (solo)** | **91,3%** | 67,8% | 0,774 | **226 ms** |
+| MiniLM + bge-reranker ×8 | 89,6% | 66,1% | 0,758 | 2.033 ms |
+| MiniLM + bge-reranker ×20 | 93,0% | 68,7% | 0,789 | 5.690 ms |
+| **bge-m3 + bge-reranker ×8** | **93,0%** | **72,2%** | **0,810** | 2.228 ms |
+
+Leemos: `bge-m3` **sin reranker** ya supera a MiniLM con reranker en R@5
+(91,3% vs 89,6%) y llega en 226 ms. Con reranker encima, es la mejor calidad
+absoluta (R@1 72,2%, MRR 0,810) al mismo costo que MiniLM + reranker ×8.
+
+### Decisión (sin cambiar el default)
+
+Nada se cambió: migrar a 1024d es una decisión de producto (migración +
+`amh reindex` que hoy no existe + 8× más tiempo de ingesta), no de tuning.
+Los caminos, ordenados por costo:
+
+| camino | R@5 ES | latencia | costo de implementación |
+|---|---|---|---|
+| quedarse con MiniLM | 85,2% | 108 ms | cero |
+| MiniLM + reranker bge ×8 | 89,6% | 2,0 s | cero (ya está, es config) |
+| bge-m3 solo | 91,3% | 226 ms | migración + `amh reindex` + modelo 1,2 GB |
+| bge-m3 + reranker bge ×8 | 93,0% | 2,2 s | lo anterior + config |
 
 ## Pendiente que este banco deja abierto
 

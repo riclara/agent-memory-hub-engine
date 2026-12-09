@@ -24,6 +24,17 @@ const REPOS: Record<string, string> = {
   "paraphrase-multilingual-mpnet-base-v2":
     "Xenova/paraphrase-multilingual-mpnet-base-v2",
   "bge-m3": "Xenova/bge-m3",
+  // Qwen3-Embedding 0.6B: 1024d, el modelo más fuerte de la comparativa
+  // (docs/bench.md). Usa LAST-TOKEN pooling y una instrucción en la query.
+  "Qwen/Qwen3-Embedding-0.6B": "onnx-community/Qwen3-Embedding-0.6B-ONNX",
+};
+
+/**
+ * Pooling por modelo. Qwen3-Embedding se entrenó con last-token pooling:
+ * usar mean degrada el vector en silencio (no falla, solo empeora).
+ */
+const POOLING: Record<string, "mean" | "last_token"> = {
+  "Qwen/Qwen3-Embedding-0.6B": "last_token",
 };
 
 /**
@@ -36,6 +47,13 @@ export const EMBED_PREFIXES: Record<
   { query: string; passage: string }
 > = {
   "multilingual-e5-small": { query: "query: ", passage: "passage: " },
+  // Qwen3-Embedding: la instrucción de tarea va SOLO en la consulta; los
+  // documentos se embeben crudos. Sin ella el modelo funciona peor.
+  "Qwen/Qwen3-Embedding-0.6B": {
+    query:
+      "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ",
+    passage: "",
+  },
 };
 
 export class TransformersEmbeddingProvider implements EmbeddingProvider {
@@ -74,7 +92,10 @@ export class TransformersEmbeddingProvider implements EmbeddingProvider {
   async embed(texts: string[]): Promise<Float32Array[]> {
     if (texts.length === 0) return [];
     const pipe = await this.ensurePipeline();
-    const out = await pipe(texts, { pooling: "mean", normalize: true });
+    const out = await pipe(texts, {
+      pooling: POOLING[this.modelId] ?? "mean",
+      normalize: true,
+    });
     const data = out.data as Float32Array;
     // M10: validar forma de la salida antes de trocearla.
     if (data.length !== texts.length * this.dim) {

@@ -1,0 +1,24 @@
+{
+  "benchmark": "es-real-corpus",
+  "dataset": {
+    "pares": 115,
+    "modo": "normal",
+    "origen": "data dir real (no se commitea)"
+  },
+  "config": {
+    "limite": 5,
+    "embedModel": "Qwen/Qwen3-Embedding-0.6B",
+    "rerank": null
+  },
+  "metricas": {
+    "pares": 115,
+    "r5": 0.887,
+    "r1": 0.6348,
+    "mrr": 0.7368,
+    "fallos": 13,
+    "consultas_sin_resultados": 0,
+    "latencia_p50_ms": 492,
+    "latencia_p95_ms": 822
+  },
+  "fecha": "2026-12-09T18:38:55.539Z"
+}

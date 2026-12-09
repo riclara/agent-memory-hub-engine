@@ -42,6 +42,9 @@ orca workers, etc.). Los agentes consultan y escriben memorias vía MCP.
   vectorizar la query en cada búsqueda.
 - Se descarta el modelo del paper (Qwen3-Embedding-0.6B): inviable
   in-process para búsqueda interactiva (1–3 s por embed en CPU).
+  **Verificado en dic 2026** (`bench.md`): **1,2 s por texto** y 492 ms por
+  consulta, y en nuestro corpus español rinde *peor* que `bge-m3`. La
+  intuición era correcta; ahora hay número.
 
 ### D4. Reglas anti-corrupción
 1. Interface `EmbeddingProvider`: `embed(texts[]) => float32[][]`.

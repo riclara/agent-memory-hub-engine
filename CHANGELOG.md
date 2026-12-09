@@ -120,6 +120,12 @@
   de si el hub tiene la ingesta cableada y del estado real (`ingest_state`):
   `pendiente` → `listo` cuando hay raws ingeridos, con `raws ingeridos` y
   `última pasada`. El banner de «siguiente paso» también lo incluye.
+- **Qwen3-Embedding 0.6B medido y descartado**: en español rinde peor que
+  `bge-m3` (88,7% vs 91,3% de R@5) y cuesta el doble por consulta (492 ms) y
+  1,9× más embebido; en inglés gana por 0,6 puntos (dentro del ruido). Cierra
+  por medición la nota de `diseno.md` D3 ("1-3 s por embed": son 1,2 s).
+  Se implementó el soporte de *last-token pooling* y las instrucciones de
+  consulta en el provider.
 - **Comparación de modelos de embeddings** (`--embed-model` en ambos
   benchmarks). Medido: `bge-m3` (1024d) gana en español (+6,1 R@5, +10,4 R@1)
   y en inglés (+0,4 R@5, +3,9 R@1), pero exige migración a `vector(1024)`,

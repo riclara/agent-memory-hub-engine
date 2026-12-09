@@ -50,6 +50,7 @@ const EMBED_DIMS: Record<string, number> = {
   "multilingual-e5-small": 384,
   "paraphrase-multilingual-mpnet-base-v2": 768,
   "bge-m3": 1024,
+  "Qwen/Qwen3-Embedding-0.6B": 1024,
 };
 
 interface Args {
