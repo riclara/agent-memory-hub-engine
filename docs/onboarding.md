@@ -47,6 +47,23 @@ puntos de R@5 y +10,4 de R@1 en español sobre el anterior
 historial grande (3.700 raws) tarda ~4 h; corré en tandas si la máquina es
 compartida (`amh reindex --limit 400`).
 
+#### El goteo: el hub queda usable antes de terminar de indexar
+
+Vectorizar la evidencia (raws) lleva horas; los hechos (records) llevan
+segundos. El hub procesa en ese orden y completa el resto de a poco, en
+background, sin bloquear el servicio:
+
+| capa | qué es | cuándo |
+|---|---|---|
+| records | lo que usa la búsqueda | primero, segundos |
+| tracks | contexto narrativo | después |
+| raws | evidencia | goteo: 50 cada 5 min |
+
+El progreso se ve en **`/ui/config` → Embeddings** (por capa, con lo que falta)
+y el ritmo se ajusta con `config.embedding.vectorize_batch` (0 = apagado) y
+`vectorize_interval_ms`. Para empujar una tanda a mano con el hub parado:
+`amh vectorize --limit 200`.
+
 Si preferís velocidad de indexado sobre calidad de recuperación, cambiá a
 `paraphrase-multilingual-MiniLM-L12-v2` (384d) con
 `amh config set embedding '{"model_id":"paraphrase-multilingual-MiniLM-L12-v2","dim":384}'`

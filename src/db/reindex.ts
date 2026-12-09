@@ -272,18 +272,19 @@ export async function reindexEmbeddings(
     total: report.records.pendientes,
     limit: opts.limit,
   });
-  report.raws.hechos = await reembed(pg, provider, spec("raw_entries"), {
-    batch,
-    log,
-    total: report.raws.pendientes,
-    limit: opts.limit,
-  });
-  // Tracks: el curador los vectoriza al consolidar; acá se rellenan los que
-  // quedaron sin vector (o los que el DDL vació).
+  // Tracks antes que raws: son contexto narrativo (lo que el agente lee) y
+  // son pocos. Los raws son la evidencia y son miles: van al final, y con
+  // `limit` se pueden dejar para el goteo en background.
   report.tracks.hechos = await reembed(pg, provider, spec("topic_tracks"), {
     batch,
     log,
     total: report.tracks.pendientes,
+    limit: opts.limit,
+  });
+  report.raws.hechos = await reembed(pg, provider, spec("raw_entries"), {
+    batch,
+    log,
+    total: report.raws.pendientes,
     limit: opts.limit,
   });
 

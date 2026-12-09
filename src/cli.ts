@@ -11,6 +11,7 @@ import { openStore, StoreLockedError } from "./db/store.js";
 import { MemoryService, PgMemoryRepository } from "./memory/index.js";
 import { archiveDir, archiveOldRaws } from "./memory/archive.js";
 import { reindexEmbeddings } from "./db/reindex.js";
+import { vectorizePending, vectorStats } from "./memory/vectorize.js";
 import type { SqlExecutor } from "./memory/repository.js";
 import { createUiApp } from "./ui/index.js";
 import {
@@ -29,6 +30,7 @@ import {
   validateSearchValue,
   validateServerValue,
   validateIngestValue,
+  DEFAULT_CONFIG,
   type ConfigKey,
 } from "./config.js";
 import {
@@ -474,6 +476,55 @@ program
       log: (m) => console.log(m),
     }).catch((err) => console.warn(`[amh] ingesta automática: ${String(err)}`));
 
+    // Goteo de vectores (config.embedding.vectorize_*): records primero, raws
+    // de a tandas. Corre DENTRO del hub porque PGlite admite un solo dueño y
+    // así el progreso no requiere parar el servicio. Best-effort y sin
+    // solaparse consigo mismo.
+    const goteo = { busy: false };
+    const tickGoteo = async () => {
+      if (goteo.busy) return;
+      goteo.busy = true;
+      try {
+        const cfg = (await getConfig(store.pg, "embedding")) as
+          | (EmbeddingConfig & { vectorize_batch?: number })
+          | null;
+        const batch = cfg?.vectorize_batch ?? 50;
+        if (batch <= 0 || cfg === null) return;
+        const stats = await vectorStats(store.pg);
+        if (stats.pending === 0) return;
+        const r = await vectorizePending(store.pg, provider, { limit: batch });
+        if (r.hechos.records + r.hechos.tracks + r.hechos.raws > 0) {
+          console.log(
+            `[amh] goteo: +${r.hechos.records} records, +${r.hechos.tracks} tracks, +${r.hechos.raws} raws · quedan ${r.restantes}`,
+          );
+        }
+      } catch (err) {
+        console.warn(`[amh] goteo de vectores: ${String(err)}`);
+      } finally {
+        goteo.busy = false;
+      }
+    };
+    const primerIntervalo = (async () => {
+      const cfg = (await getConfig(store.pg, "embedding")) as
+        | (EmbeddingConfig & { vectorize_interval_ms?: number })
+        | null;
+      return cfg?.vectorize_interval_ms ?? 300_000;
+    })();
+    void primerIntervalo.then((ms) => {
+      if (ms <= 0) {
+        console.log(
+          "· goteo de vectores desactivado (config.embedding.vectorize_interval_ms = 0)",
+        );
+        return;
+      }
+      // Arranca en el próximo tick (no al inicio: primero que el hub sirva).
+      const timer = setInterval(() => void tickGoteo(), ms);
+      timer.unref?.();
+      console.log(
+        `· goteo de vectores activo: hasta ${(DEFAULT_CONFIG.embedding as { vectorize_batch: number }).vectorize_batch} cada ${Math.round(ms / 60000)} min`,
+      );
+    });
+
     console.log("Ctrl-C para salir.");
     const shutdown = async () => {
       await store.close();
@@ -888,6 +939,59 @@ program
       } catch (err) {
         console.warn(`· Ingesta/retención: no se pudo inspeccionar (${String(err)})`);
       }
+    } finally {
+      await store.close();
+    }
+  });
+
+// Vectorización incremental: procesa una tanda de lo pendiente, en orden de
+// prioridad (records → tracks → raws). Es el mismo motor que usa el goteo del
+// hub y el que se puede correr a mano tras un `amh reindex --limit`.
+program
+  .command("vectorize")
+  .description(
+    "Vectoriza una tanda de pendientes (records primero, raws al final)",
+  )
+  .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
+  .option("--limit <n>", "cuántos vectores en esta tanda", "200")
+  .option("--batch <n>", "tamaño de lote de embeddings", "8")
+  .action(async (opts) => {
+    let store;
+    try {
+      store = await openStore(opts.dataDir);
+    } catch (err) {
+      if (err instanceof StoreLockedError) {
+        console.error(
+          `✗ ${err.message}\n  El goteo ya corre dentro del hub; si querés hacerlo a mano, paralo primero.`,
+        );
+      } else {
+        console.error(`✗ No se pudo abrir el data dir: ${String(err)}`);
+      }
+      process.exit(1);
+    }
+    try {
+      const cfg = (await getConfig(store.pg, "embedding")) as EmbeddingConfig & {
+        provider?: string;
+        url?: string;
+      };
+      const before = await vectorStats(store.pg);
+      if (before.pending === 0) {
+        console.log("✓ No hay nada pendiente");
+        return;
+      }
+      console.log(
+        `· pendientes: ${before.records.pending} records · ${before.tracks.pending} tracks · ${before.raws.pending} raws`,
+      );
+      const provider = createEmbeddingProvider(cfg as never, opts.dataDir);
+      const t0 = Date.now();
+      const r = await vectorizePending(store.pg, provider, {
+        limit: Number(opts.limit),
+        batch: Number(opts.batch),
+        log: (m) => console.log(m),
+      });
+      console.log(
+        `✓ ${r.hechos.records} records · ${r.hechos.tracks} tracks · ${r.hechos.raws} raws en ${Math.round((Date.now() - t0) / 1000)}s · quedan ${r.restantes}`,
+      );
     } finally {
       await store.close();
     }

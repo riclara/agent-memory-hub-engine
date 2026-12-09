@@ -36,6 +36,12 @@ export interface MemoryRepository {
   getRecord(id: string): Promise<RecordRow | null>;
   getRawEntry(id: string): Promise<RawEntryRow | null>;
   insertRecord(row: InsertRecordRow): Promise<void>;
+  /** Actualiza el vector de una fila (vectorización incremental). */
+  setEmbedding(
+    table: "records" | "topic_tracks" | "raw_entries",
+    id: string,
+    embedding: Float32Array,
+  ): Promise<void>;
   updateRecordFields(id: string, fields: UpdateRecordFields): Promise<void>;
   insertRawEntry(row: InsertRawEntryRow): Promise<void>;
   /**
@@ -408,6 +414,19 @@ export class PgMemoryRepository implements MemoryRepository {
        SET text = $2, embedding = $3::vector, archived_at = NULL
        WHERE id = $1`,
       [id, text, vecToSql(embedding)],
+    );
+  }
+
+  async setEmbedding(
+    table: "records" | "topic_tracks" | "raw_entries",
+    id: string,
+    embedding: Float32Array,
+  ): Promise<void> {
+    // El nombre de tabla nunca viene de afuera sin validar: el tipo lo acota
+    // a tres literales, así que interpolarlo es seguro.
+    await this.exec.query(
+      `UPDATE ${table} SET embedding = $2::vector WHERE id = $1`,
+      [id, vecToSql(embedding)],
     );
   }
 

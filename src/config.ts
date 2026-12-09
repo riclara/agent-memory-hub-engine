@@ -95,6 +95,10 @@ export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
     // precio es la ingesta (4,35 s por raw largo contra 0,12 s).
     model_id: DEFAULT_EMBED_MODEL,
     dim: EMBED_MODEL_DIMS[DEFAULT_EMBED_MODEL],
+    // Goteo: records primero (el hub queda usable), raws de a tandas en
+    // background. 0 = apagado (reindexar a mano con `amh reindex`).
+    vectorize_batch: 50,
+    vectorize_interval_ms: 300_000,
   },
   // D6/D12: LLM generativo local (OpenAI-compatible).
   // `timeout_ms`: timeout por corrida de `run_curator` (ms). Máximo
@@ -202,6 +206,8 @@ export function validateEmbeddingValue(value: unknown): string[] {
     api_key?: unknown;
     timeout_ms?: unknown;
     max_chars?: unknown;
+    vectorize_batch?: unknown;
+    vectorize_interval_ms?: unknown;
   } | null;
   if (
     !embedding ||
@@ -228,7 +234,7 @@ export function validateEmbeddingValue(value: unknown): string[] {
         `config.embedding.provider inválido (${String(prov)}): "local" | "http"`,
       );
     }
-    if (prov === "http") {
+      if (prov === "http") {
       if (
         typeof embedding?.url !== "string" ||
         !/^https?:\/\//.test(embedding.url.trim())
@@ -258,9 +264,29 @@ export function validateEmbeddingValue(value: unknown): string[] {
       }
     }
   }
+  // Goteo en background: cuántos vectores por tanda y cada cuánto.
+  if (embedding?.vectorize_batch !== undefined) {
+    if (
+      !isFiniteNumber(embedding.vectorize_batch) ||
+      !Number.isInteger(embedding.vectorize_batch) ||
+      embedding.vectorize_batch < 0 ||
+      embedding.vectorize_batch > 500
+    ) {
+      errors.push("config.embedding.vectorize_batch inválido (entero 0-500; 0 = apagado)");
+    }
+  }
+  if (embedding?.vectorize_interval_ms !== undefined) {
+    if (
+      !isFiniteNumber(embedding.vectorize_interval_ms) ||
+      embedding.vectorize_interval_ms < 0
+    ) {
+      errors.push("config.embedding.vectorize_interval_ms inválido (ms ≥ 0)");
+    }
+  }
   for (const k of Object.keys(embedding ?? {})) {
     if (
-      !["model_id", "dim", "provider", "url", "api_key", "timeout_ms", "max_chars"].includes(k)
+      !["model_id", "dim", "provider", "url", "api_key", "timeout_ms", "max_chars",
+        "vectorize_batch", "vectorize_interval_ms"].includes(k)
     ) {
       errors.push(`config.embedding: clave desconocida "${k}"`);
     }
@@ -908,9 +934,15 @@ export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
   // La dimensión real de la data debe coincidir (cubre datos insertados
   // sin index_meta, p.ej. imports).
   if (embedding && isFiniteNumber(embedding.dim)) {
+    // Filtrar NULL: con vectorización incremental (goteo) o raws archivados
+    // hay filas sin vector a propósito, y `vector_dims(NULL)` es NULL. Sin el
+    // filtro, el hub se negaba a arrancar con pendientes ("dim null").
     const dims = await pg.query<{ dim: number }>(
       `SELECT DISTINCT vector_dims(embedding) AS dim FROM records
-       UNION SELECT DISTINCT vector_dims(embedding) FROM raw_entries`,
+         WHERE embedding IS NOT NULL
+       UNION
+       SELECT DISTINCT vector_dims(embedding) FROM raw_entries
+         WHERE embedding IS NOT NULL`,
     );
     for (const row of dims.rows) {
       if (row.dim !== embedding.dim) {

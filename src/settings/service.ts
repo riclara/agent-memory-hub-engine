@@ -19,8 +19,10 @@ import {
   systemOneUrl,
 } from "../curator/providers.js";
 import { ToolError } from "../memory/errors.js";
+import { vectorStats } from "../memory/vectorize.js";
 import {
   DEFAULT_INGEST,
+  validateEmbeddingValue,
   validateIngestValue,
   validateSearchValue,
 } from "../config.js";
@@ -35,6 +37,12 @@ import {
 export interface EmbeddingSettings {
   model_id: string;
   dim: number;
+  /** Hay API key guardada (nunca se devuelve el valor). */
+  hasApiKey: boolean;
+  /** `local` = in-process; `http` = servidor OpenAI-compatible propio. */
+  provider: "local" | "http";
+  url: string;
+  timeout_ms: number | null;
 }
 
 export interface CuratorSettings {
@@ -87,6 +95,15 @@ export interface LastCuratorJob {
 
 export interface SettingsSnapshot {
   embedding: EmbeddingSettings;
+  /** Progreso de vectorización (records primero, raws al final). */
+  vectors: {
+    records: { ready: number; pending: number };
+    tracks: { ready: number; pending: number };
+    raws: { ready: number; pending: number };
+    pending: number;
+    batch: number;
+    interval_ms: number;
+  };
   curator: CuratorSettings;
   decision: DecisionSettings;
   schedule: ScheduleSettings;
@@ -272,8 +289,20 @@ export class SettingsService {
 
   async snapshot(): Promise<SettingsSnapshot> {
     const embedding = (await getConfig(this.pg, "embedding")) as
-      | { model_id?: string; dim?: number }
+      | {
+          model_id?: string;
+          dim?: number;
+          provider?: string;
+          url?: string;
+          api_key?: string;
+          timeout_ms?: number;
+          vectorize_batch?: number;
+          vectorize_interval_ms?: number;
+        }
       | null;
+    // Progreso real de vectorización: la fuente de verdad es el esquema
+    // (embedding IS NULL = pendiente), así que sobrevive reinicios.
+    const vectors = await vectorStats(this.pg);
     const curator = (await getConfig(this.pg, "curator")) as
       | CuratorConfig
       | null;
@@ -305,6 +334,10 @@ export class SettingsService {
       embedding: {
         model_id: embedding?.model_id ?? "(sin configurar)",
         dim: embedding?.dim ?? 0,
+        hasApiKey: Boolean(embedding?.api_key && embedding.api_key.trim()),
+        provider: embedding?.provider === "http" ? "http" : "local",
+        url: embedding?.url ?? "",
+        timeout_ms: embedding?.timeout_ms ?? null,
       },
       curator: {
         url: curator?.url ?? "",
@@ -357,6 +390,14 @@ export class SettingsService {
               ? (search as { rerank: { candidates: number } }).rerank.candidates
               : 20,
         },
+      },
+      vectors: {
+        records: vectors.records,
+        tracks: vectors.tracks,
+        raws: vectors.raws,
+        pending: vectors.pending,
+        batch: embedding?.vectorize_batch ?? 50,
+        interval_ms: embedding?.vectorize_interval_ms ?? 300_000,
       },
       dedupe: {
         remember_threshold: dedupe?.remember_threshold ?? 0.5,
@@ -641,6 +682,50 @@ export class SettingsService {
     const errors = validateSearchValue(next);
     if (errors.length > 0) throw validationError(errors);
     await setConfig(this.pg, "search", next);
+  }
+
+  /**
+   * Dónde se calculan los embeddings (no CUÁL modelo: cambiar modelo o
+   * dimensión requiere migrar el esquema y re-vectorizar, y eso se hace con
+   * `amh reindex` con el hub parado, no desde un formulario).
+   */
+  async updateEmbedding(input: {
+    provider?: string;
+    url?: string;
+    apiKey?: string;
+    timeoutMs?: number | string;
+    vectorizeBatch?: number | string;
+    vectorizeIntervalMs?: number | string;
+  }): Promise<void> {
+    const current =
+      ((await getConfig(this.pg, "embedding")) as Record<string, unknown> | null) ??
+      {};
+    const provider = input.provider === "http" ? "http" : "local";
+    const num = (v: unknown, fallback: unknown): unknown =>
+      v === undefined || v === "" ? fallback : Number(v);
+    const next: Record<string, unknown> = {
+      ...current,
+      provider,
+      url: input.url === undefined ? current.url : input.url.trim(),
+      timeout_ms: num(input.timeoutMs, current.timeout_ms),
+      // Vacío = conservar la que había (no se borra una key por dejar el
+      // campo en blanco, igual que en curator/decision).
+      ...(input.apiKey !== undefined && input.apiKey.trim() !== ""
+        ? { api_key: input.apiKey.trim() }
+        : {}),
+      vectorize_batch: num(input.vectorizeBatch, current.vectorize_batch),
+      vectorize_interval_ms: num(
+        input.vectorizeIntervalMs,
+        current.vectorize_interval_ms,
+      ),
+    };
+    if (provider === "local") {
+      delete next.url;
+      delete next.timeout_ms;
+    }
+    const errors = validateEmbeddingValue(next);
+    if (errors.length > 0) throw validationError(errors);
+    await setConfig(this.pg, "embedding", next);
   }
 
   async updateIngest(input: IngestUpdateInput): Promise<void> {

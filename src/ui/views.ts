@@ -212,6 +212,45 @@ ${emptyHub}
 
 // --- Lista de records --------------------------------------------------
 
+/**
+ * Progreso de vectorización: records (la capa de búsqueda) primero, raws
+ * (evidencia) al final en goteo. El porcentaje se calcula sobre lo que ya
+ * tiene vector, así que es honesto aunque el hub esté a medio indexar.
+ */
+function vectorsBlock(s: SettingsSnapshot): string {
+  const fila = (
+    label: string,
+    v: { ready: number; pending: number },
+    nota: string,
+  ): string => {
+    const total = v.ready + v.pending;
+    const pct = total === 0 ? 100 : Math.round((v.ready / total) * 100);
+    return `<tr>
+      <td>${label}</td>
+      <td>${v.ready.toLocaleString("es-AR")} / ${total.toLocaleString("es-AR")}</td>
+      <td>${pct}%${v.pending > 0 ? ` · faltan ${v.pending.toLocaleString("es-AR")}` : ""}</td>
+      <td class="hint">${nota}</td>
+    </tr>`;
+  };
+  const goteo =
+    s.vectors.batch <= 0
+      ? "goteo apagado"
+      : `goteo: ${s.vectors.batch} cada ${Math.round(s.vectors.interval_ms / 60000)} min`;
+  return `<table class="table">
+    <thead><tr><th>capa</th><th>vectorizados</th><th>estado</th><th></th></tr></thead>
+    <tbody>
+      ${fila("records", s.vectors.records, "lo que usa la búsqueda")}
+      ${fila("tracks", s.vectors.tracks, "contexto narrativo")}
+      ${fila("raws", s.vectors.raws, "evidencia: se completa de a poco")}
+    </tbody>
+  </table>
+  <p class="hint">${goteo}. Se procesa en ese orden: los records primero, así
+    el hub queda usable sin esperar a los raws.
+    ${s.vectors.pending === 0 ? "No hay nada pendiente." : `Pendientes en total: ${s.vectors.pending.toLocaleString("es-AR")}.`}
+    Para forzar una tanda: <code>amh vectorize</code> con el hub parado, o
+    <code>amh reindex</code> para todo.</p>`;
+}
+
 function recordsForm(f: RecordsFilters): string {
   return formRow({
     action: "/ui/records",
@@ -1025,6 +1064,11 @@ export interface SettingsFormValues {
     archive_dir: string;
     dirs: string;
   };
+  embedding?: {
+    provider: string;
+    url: string;
+    timeout_ms: string;
+  };
   search?: {
     min_similarity: string;
     rerank_enabled: boolean;
@@ -1120,6 +1164,11 @@ export function settingsView(
     cap_chars: String(s.ingest.cap_chars),
     archive_dir: s.ingest.archive_dir,
     dirs: s.ingest.dirs.join("\n"),
+  };
+  const embedding = v.embedding ?? {
+    provider: s.embedding.provider,
+    url: s.embedding.url,
+    timeout_ms: s.embedding.timeout_ms === null ? "" : String(s.embedding.timeout_ms),
   };
   const search = v.search ?? {
     min_similarity: String(s.search.min_similarity),
@@ -1313,6 +1362,49 @@ export function settingsView(
         children: `${lastJobBlock(s.lastJob)}
         <p class="hint">Para forzar una corrida ahora:
           <code>amh curate</code> o la tool MCP <code>run_curator</code>.</p>`,
+      })}`,
+    })}
+
+    ${section({
+      id: "t-embeddings",
+      title: "Embeddings (dónde se calculan)",
+      children: `
+      <p class="section__lead">Modelo: <strong>${s.embedding.model_id}</strong>
+        (${s.embedding.dim}d)${s.embedding.provider === "http" ? " · calculado en un servidor" : " · calculado en esta máquina"}.</p>
+      ${vectorsBlock(s)}
+      ${form({
+        action: "/ui/config/embedding",
+        hidden,
+        children: `
+        ${selectField({
+          label: "Dónde se calculan",
+          name: "provider",
+          options: [
+            { value: "local", label: "en esta máquina (in-process)", selected: embedding.provider !== "http" },
+            { value: "http", label: "en un servidor propio (OpenAI-compatible)", selected: embedding.provider === "http" },
+          ],
+          hint: "Un servidor propio (vLLM, TEI, Ollama o LiteLLM) saca la carga del CPU local.",
+        })}
+        ${field({
+          label: "URL del servidor",
+          name: "url",
+          value: embedding.url,
+          placeholder: "http://pico:4000/v1",
+          hint: "Sólo si elegís servidor. Debe exponer POST /embeddings.",
+        })}
+        ${apiKeyField(s.embedding.hasApiKey, "API key del servidor (opcional)")}
+        ${field({
+          label: "Timeout (ms)",
+          name: "timeout_ms",
+          value: embedding.timeout_ms,
+          type: "number",
+          min: 1000,
+          hint: "Default 120000. Lotes grandes en un servidor lento tardan.",
+        })}
+        <p class="hint">Cambiar de <strong>modelo</strong> o de dimensión no se
+          hace acá: exige migrar el esquema y re-vectorizar. Se hace con el hub
+          parado: <code>amh reindex --model &lt;id&gt;</code>.</p>
+        <div class="form__actions">${btn({ variant: "primary", children: "Guardar" })}</div>`,
       })}`,
     })}
 

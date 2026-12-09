@@ -229,6 +229,8 @@ const SAVED_MESSAGES: Record<string, string> = {
   decision: "Decision provider guardado.",
   schedule: "Horario del curador guardado. Aplica en el próximo tick (≤30 s).",
   ingest: "Ingesta y retención guardadas.",
+  embedding:
+    "Embeddings guardados. Cambiar dónde se calculan no requiere reindexar; para cambiar de modelo usá `amh reindex` con el hub parado.",
   search:
     "Búsqueda guardada. El rerank aplica en la próxima búsqueda (el modelo se descarga la primera vez).",
 };
@@ -1283,6 +1285,35 @@ export function createUiApp(
         decisionValues(b),
         draftForForm(b),
       );
+    });
+
+    app.post("/ui/config/embedding", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      try {
+        await settings.updateEmbedding({
+          provider: b.provider,
+          url: b.url,
+          apiKey: b.api_key,
+          timeoutMs: b.timeout_ms,
+          vectorizeBatch: b.vectorize_batch,
+          vectorizeIntervalMs: b.vectorize_interval_ms,
+        });
+        return c.redirect("/ui/config?saved=embedding", 303);
+      } catch (err) {
+        return renderWithError(c, err, {
+          embedding: {
+            provider: b.provider ?? "local",
+            url: b.url ?? "",
+            timeout_ms: b.timeout_ms ?? "",
+          },
+        });
+      }
     });
 
     app.post("/ui/config/search", auth, async (c) => {
