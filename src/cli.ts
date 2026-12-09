@@ -1030,8 +1030,12 @@ program
       process.exit(1);
     }
     try {
-      const actual = (await getConfig(store.pg, "embedding")) as EmbeddingConfig | null;
-      const modelId = opts.model ?? actual?.model_id;
+      const actual = (await getConfig(store.pg, "embedding")) as
+        | (EmbeddingConfig & { embedding_next?: { model_id: string; dim: number } })
+        | null;
+      // Prioridad: `--model` explícito > cambio aplazado desde la UI > el activo.
+      const modelId =
+        opts.model ?? actual?.embedding_next?.model_id ?? actual?.model_id;
       if (modelId === undefined) {
         console.error(
           "✗ No hay modelo de embeddings configurado: corré `amh init` o pasá --model",
@@ -1076,6 +1080,16 @@ program
           console.log(
             `  aviso: ${r.raws.archivados} raws archivados quedaron sin vector (su texto está en archive/; restaurá uno con 'amh raw restore <id>')`,
           );
+        }
+        if (actual?.embedding_next !== undefined) {
+          // El cambio aplazado ya se aplicó: limpiarlo para que la UI no siga
+          // mostrando "pendiente".
+          const cfg = (await getConfig(store.pg, "embedding")) as Record<string, unknown>;
+          const { embedding_next: _drop, ...resto } = cfg as {
+            embedding_next?: unknown;
+          } & Record<string, unknown>;
+          await setConfig(store.pg, "embedding", resto);
+          console.log("  cambio de modelo pendiente: aplicado y limpiado");
         }
         console.log("  arrancá el hub con: amh start");
       }

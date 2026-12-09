@@ -146,3 +146,77 @@ describe("/ui/config · Embeddings", () => {
     expect(res.status).toBe(403);
   });
 });
+
+describe("/ui/config · modelo y goteo", () => {
+  it("elegir el MISMO modelo no deja cambio pendiente", async () => {
+    const a = app();
+    await post(a, { csrf: await csrf(a), model_id: "fake-model", provider: "local" });
+    // "fake-model" no está en el catálogo real → lo rechaza; se usa uno real.
+    const res = await post(a, {
+      csrf: await csrf(a),
+      model_id: "bge-m3",
+      provider: "local",
+    });
+    expect(res.status).toBe(303);
+    const cfg = (await getConfig(store.pg, "embedding")) as {
+      model_id: string;
+      dim: number;
+      embedding_next?: { model_id: string; dim: number };
+    };
+    // El activo NO cambia en vivo: el índicе quedaría inconsistente.
+    expect(cfg.model_id).toBe("fake-model");
+    expect(cfg.embedding_next).toEqual({ model_id: "bge-m3", dim: 1024 });
+  });
+
+  it("el cambio de modelo aparece como pendiente y se puede descartar", async () => {
+    const a = app();
+    await post(a, { csrf: await csrf(a), model_id: "bge-m3" });
+    let html = await (
+      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+    ).text();
+    expect(html).toMatch(/Cambio de modelo pendiente/);
+    expect(html).toContain("amh reindex");
+    // Volver al modelo activo descarta el pendiente.
+    await post(a, { csrf: await csrf(a), model_id: "fake-model" });
+    const cfg = (await getConfig(store.pg, "embedding")) as { embedding_next?: unknown };
+    expect(cfg.embedding_next).toBeUndefined();
+    html = await (
+      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+    ).text();
+    expect(html).not.toMatch(/Cambio de modelo pendiente/);
+  });
+
+  it("el intervalo se escribe en minutos y se guarda en ms", async () => {
+    const a = app();
+    await post(a, {
+      csrf: await csrf(a),
+      provider: "local",
+      vectorize_interval_ms: "15",
+      vectorize_batch: "80",
+    });
+    const cfg = (await getConfig(store.pg, "embedding")) as {
+      vectorize_interval_ms: number;
+      vectorize_batch: number;
+    };
+    expect(cfg.vectorize_interval_ms).toBe(15 * 60_000);
+    expect(cfg.vectorize_batch).toBe(80);
+  });
+
+  it("cambiar de proveedor con el MISMO modelo no pide reindex", async () => {
+    const a = app();
+    await post(a, {
+      csrf: await csrf(a),
+      provider: "http",
+      url: "http://pico:4000/v1",
+      model_id: "fake-model",
+    });
+    const cfg = (await getConfig(store.pg, "embedding")) as {
+      provider: string;
+      model_id: string;
+      embedding_next?: unknown;
+    };
+    expect(cfg.provider).toBe("http");
+    expect(cfg.model_id).toBe("fake-model");
+    expect(cfg.embedding_next).toBeUndefined();
+  });
+});

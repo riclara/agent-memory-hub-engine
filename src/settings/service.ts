@@ -20,6 +20,7 @@ import {
 } from "../curator/providers.js";
 import { ToolError } from "../memory/errors.js";
 import { vectorStats } from "../memory/vectorize.js";
+import { EMBED_MODEL_DIMS } from "../embeddings/rerank-models.js";
 import {
   DEFAULT_INGEST,
   validateEmbeddingValue,
@@ -43,6 +44,10 @@ export interface EmbeddingSettings {
   provider: "local" | "http";
   url: string;
   timeout_ms: number | null;
+  /** Modelo elegido en la UI y todavía sin aplicar (requiere `amh reindex`). */
+  next: { model_id: string; dim: number } | null;
+  /** Catálogo de modelos disponibles con su dimensión. */
+  available: { model_id: string; dim: number; active: boolean }[];
 }
 
 export interface CuratorSettings {
@@ -290,6 +295,7 @@ export class SettingsService {
   async snapshot(): Promise<SettingsSnapshot> {
     const embedding = (await getConfig(this.pg, "embedding")) as
       | {
+          embedding_next?: { model_id: string; dim: number };
           model_id?: string;
           dim?: number;
           provider?: string;
@@ -303,6 +309,9 @@ export class SettingsService {
     // Progreso real de vectorización: la fuente de verdad es el esquema
     // (embedding IS NULL = pendiente), así que sobrevive reinicios.
     const vectors = await vectorStats(this.pg);
+    const embeddingNext = (
+      embedding as { embedding_next?: { model_id: string; dim: number } } | null
+    )?.embedding_next;
     const curator = (await getConfig(this.pg, "curator")) as
       | CuratorConfig
       | null;
@@ -338,6 +347,12 @@ export class SettingsService {
         provider: embedding?.provider === "http" ? "http" : "local",
         url: embedding?.url ?? "",
         timeout_ms: embedding?.timeout_ms ?? null,
+        next: (embeddingNext as { model_id: string; dim: number } | undefined) ?? null,
+        available: Object.entries(EMBED_MODEL_DIMS).map(([id, dim]) => ({
+          model_id: id,
+          dim,
+          active: id === (embedding?.model_id ?? ""),
+        })),
       },
       curator: {
         url: curator?.url ?? "",
@@ -696,6 +711,8 @@ export class SettingsService {
     timeoutMs?: number | string;
     vectorizeBatch?: number | string;
     vectorizeIntervalMs?: number | string;
+    /** Modelo elegido en la UI. Si difiere del activo, queda APLAZADO. */
+    modelId?: string;
   }): Promise<void> {
     const current =
       ((await getConfig(this.pg, "embedding")) as Record<string, unknown> | null) ??
@@ -722,6 +739,26 @@ export class SettingsService {
     if (provider === "local") {
       delete next.url;
       delete next.timeout_ms;
+    }
+    // Cambio de modelo: NO se aplica en vivo (el sello rechazaría escrituras
+    // hasta re-vectorizar todo). Se registra como `embedding_next` y
+    // `amh reindex` lo aplica con el hub parado.
+    const activo = String(current.model_id ?? "");
+    if (input.modelId !== undefined && input.modelId !== "") {
+      if (input.modelId === activo) {
+        // Elegir el modelo que ya está activo descarta un cambio pendiente.
+        // No se valida contra el catálogo: el activo puede ser un modelo
+        // legado que ya no está en la lista.
+        delete next.embedding_next;
+      } else {
+        const dim = EMBED_MODEL_DIMS[input.modelId];
+        if (dim === undefined) {
+          throw validationError([
+            `modelo desconocido: ${input.modelId}. Conocidos: ${Object.keys(EMBED_MODEL_DIMS).join(", ")}`,
+          ]);
+        }
+        next.embedding_next = { model_id: input.modelId, dim };
+      }
     }
     const errors = validateEmbeddingValue(next);
     if (errors.length > 0) throw validationError(errors);

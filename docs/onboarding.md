@@ -59,6 +59,17 @@ background, sin bloquear el servicio:
 | tracks | contexto narrativo | después |
 | raws | evidencia | goteo: 50 cada 5 min |
 
+Todo esto se ajusta desde **`/ui/config` → Embeddings**: modelo, intervalo del
+goteo (en minutos), vectores por tanda, y dónde se calculan.
+
+Hay una distinción que el formulario respeta:
+
+- **Cambiar dónde se calculan** (local ↔ servidor propio) con el **mismo
+  modelo**: no requiere reindexar, los vectores son compatibles.
+- **Cambiar de modelo**: queda *pendiente* y se aplica con
+  `amh reindex` (hub parado). Hasta entonces el hub sigue con el modelo activo
+  y la UI muestra el aviso.
+
 El progreso se ve en **`/ui/config` → Embeddings** (por capa, con lo que falta)
 y el ritmo se ajusta con `config.embedding.vectorize_batch` (0 = apagado) y
 `vectorize_interval_ms`. Para empujar una tanda a mano con el hub parado:

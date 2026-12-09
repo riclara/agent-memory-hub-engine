@@ -1301,8 +1301,14 @@ export function createUiApp(
           url: b.url,
           apiKey: b.api_key,
           timeoutMs: b.timeout_ms,
+          modelId: b.model_id,
           vectorizeBatch: b.vectorize_batch,
-          vectorizeIntervalMs: b.vectorize_interval_ms,
+          // El formulario pide MINUTOS; la config guarda ms.
+          vectorizeIntervalMs:
+            b.vectorize_interval_ms === undefined ||
+            b.vectorize_interval_ms === ""
+              ? undefined
+              : Number(b.vectorize_interval_ms) * 60_000,
         });
         return c.redirect("/ui/config?saved=embedding", 303);
       } catch (err) {
@@ -1311,6 +1317,9 @@ export function createUiApp(
             provider: b.provider ?? "local",
             url: b.url ?? "",
             timeout_ms: b.timeout_ms ?? "",
+            model_id: b.model_id ?? "",
+            vectorize_batch: b.vectorize_batch ?? "",
+            vectorize_interval_ms: b.vectorize_interval_ms ?? "",
           },
         });
       }

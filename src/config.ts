@@ -208,6 +208,7 @@ export function validateEmbeddingValue(value: unknown): string[] {
     max_chars?: unknown;
     vectorize_batch?: unknown;
     vectorize_interval_ms?: unknown;
+    embedding_next?: unknown;
   } | null;
   if (
     !embedding ||
@@ -283,10 +284,36 @@ export function validateEmbeddingValue(value: unknown): string[] {
       errors.push("config.embedding.vectorize_interval_ms inválido (ms ≥ 0)");
     }
   }
+  // Cambio de modelo APLAZADO: la UI lo registra acá y `amh reindex` lo
+  // aplica con el hub parado. No se toca `model_id` en vivo porque el sello
+  // (`index_meta`) rechazaría escrituras hasta re-vectorizar todo.
+  if (embedding?.embedding_next !== undefined && embedding.embedding_next !== null) {
+    const n = embedding.embedding_next as { model_id?: unknown; dim?: unknown };
+    if (typeof n !== "object" || Array.isArray(n)) {
+      errors.push("config.embedding.embedding_next inválido (objeto)");
+    } else {
+      if (
+        typeof n.model_id !== "string" ||
+        !(n.model_id in EMBED_MODEL_DIMS)
+      ) {
+        errors.push(
+          `config.embedding.embedding_next.model_id desconocido (${String(n.model_id)}). Conocidos: ${Object.keys(EMBED_MODEL_DIMS).join(", ")}`,
+        );
+      }
+      if (!isFiniteNumber(n.dim) || !Number.isInteger(n.dim) || n.dim <= 0) {
+        errors.push("config.embedding.embedding_next.dim inválido (entero > 0)");
+      }
+      for (const k of Object.keys(n)) {
+        if (!["model_id", "dim"].includes(k)) {
+          errors.push(`config.embedding.embedding_next: clave desconocida "${k}"`);
+        }
+      }
+    }
+  }
   for (const k of Object.keys(embedding ?? {})) {
     if (
       !["model_id", "dim", "provider", "url", "api_key", "timeout_ms", "max_chars",
-        "vectorize_batch", "vectorize_interval_ms"].includes(k)
+        "vectorize_batch", "vectorize_interval_ms", "embedding_next"].includes(k)
     ) {
       errors.push(`config.embedding: clave desconocida "${k}"`);
     }

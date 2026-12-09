@@ -1068,6 +1068,9 @@ export interface SettingsFormValues {
     provider: string;
     url: string;
     timeout_ms: string;
+    model_id: string;
+    vectorize_batch: string;
+    vectorize_interval_ms: string;
   };
   search?: {
     min_similarity: string;
@@ -1169,6 +1172,9 @@ export function settingsView(
     provider: s.embedding.provider,
     url: s.embedding.url,
     timeout_ms: s.embedding.timeout_ms === null ? "" : String(s.embedding.timeout_ms),
+    model_id: s.embedding.model_id,
+    vectorize_batch: String(s.vectors.batch),
+    vectorize_interval_ms: String(s.vectors.interval_ms),
   };
   const search = v.search ?? {
     min_similarity: String(s.search.min_similarity),
@@ -1369,13 +1375,50 @@ export function settingsView(
       id: "t-embeddings",
       title: "Embeddings (dónde se calculan)",
       children: `
-      <p class="section__lead">Modelo: <strong>${s.embedding.model_id}</strong>
+      <p class="section__lead">Modelo activo: <strong>${s.embedding.model_id}</strong>
         (${s.embedding.dim}d)${s.embedding.provider === "http" ? " · calculado en un servidor" : " · calculado en esta máquina"}.</p>
+      ${
+        s.embedding.next === null
+          ? ""
+          : `<p class="notice"><strong>Cambio de modelo pendiente:</strong> ${s.embedding.next.model_id}
+             (${s.embedding.next.dim}d). Se aplica re-vectorizando con el hub parado:
+             <code>amh reindex</code>. Hasta entonces se sigue usando ${s.embedding.model_id}.</p>`
+      }
+      <p class="hint">Cambiar solo <strong>dónde</strong> se calculan (local ↔ servidor)
+        con el <strong>mismo modelo</strong> no requiere reindexar: los vectores son
+        compatibles. Cambiar de <strong>modelo</strong> sí: hay que re-vectorizar.</p>
       ${vectorsBlock(s)}
       ${form({
         action: "/ui/config/embedding",
         hidden,
         children: `
+        ${selectField({
+          label: "Modelo de embeddings",
+          name: "model_id",
+          options: s.embedding.available.map((m) => ({
+            value: m.model_id,
+            label: `${m.model_id} · ${m.dim}d${m.active ? " (activo)" : ""}`,
+            selected: (embedding.model_id || s.embedding.model_id) === m.model_id,
+          })),
+          hint: "Cambiar de modelo queda pendiente hasta correr `amh reindex`.",
+        })}
+        ${field({
+          label: "Intervalo del goteo (min)",
+          name: "vectorize_interval_ms",
+          value: String(Math.round(Number(embedding.vectorize_interval_ms || 0) / 60000) || 5),
+          type: "number",
+          min: 0,
+          hint: "Cada cuánto vectoriza pendientes en background. 0 = apagado.",
+        })}
+        ${field({
+          label: "Vectores por tanda",
+          name: "vectorize_batch",
+          value: embedding.vectorize_batch,
+          type: "number",
+          min: 0,
+          max: 500,
+          hint: "Cuántos por cada tick. 0 = apagado.",
+        })}
         ${selectField({
           label: "Dónde se calculan",
           name: "provider",
