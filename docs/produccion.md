@@ -178,7 +178,7 @@ After=network.target
 [Service]
 Type=simple
 ExecStart=<node> <prefix>/lib/node_modules/agent-memory-hub-engine/dist/cli.js start --data-dir <dataDir>
-Restart=on-failure
+Restart=always
 RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
@@ -187,9 +187,11 @@ PrivateTmp=true
 WantedBy=default.target
 ```
 
-**Recomendado ajustar** (hoy no lo genera): `Restart=always` — un
-`process.exit(0)` no se reinicia con `on-failure` — y `MemoryMax`, porque
-el pico medido es **976 MB** (RSS 790 MB con el modelo cargado):
+`Restart=always` (y no `on-failure`) porque un `process.exit(0)` no se
+reinicia con `on-failure` y el hub quedaría muerto.
+
+**Recomendado ajustar** (hoy no lo genera en la unit de usuario): `MemoryMax`,
+porque el pico medido es **976 MB** (RSS 790 MB con el modelo cargado):
 
 ```sh
 systemctl --user edit agent-memory-hub   # override sin tocar el unit
@@ -204,67 +206,57 @@ TimeoutStopSec=30
 
 ### 2.B Unit de sistema
 
+También la genera el CLI (con `--system`), así no se desincroniza del binario:
+
+```sh
+sudo node "$(which amh)" install-service --system \
+  --data-dir /var/lib/agent-memory-hub \
+  --user-name amh --group amh \
+  --memory-max 1536M \
+  --health-port 8787
+
+# El usuario del servicio y su data dir:
+sudo useradd --system --home-dir /var/lib/agent-memory-hub \
+     --shell /usr/sbin/nologin amh        # si no existe
+sudo install -d -o amh -g amh -m 0750 /var/lib/agent-memory-hub
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now agent-memory-hub
+sudo systemctl status agent-memory-hub
+curl -fsS http://127.0.0.1:8787/health
+```
+
+Sin root, `--system` se niega a escribir: generá la unit con `--out <archivo>`
+y movela vos (o corré el comando con `sudo`).
+
+Unit resultante:
+
 ```ini
-# /etc/systemd/system/agent-memory-hub.service
 [Unit]
-Description=Agent Memory Hub (MCP + UI)
+Description=Agent Memory Hub Engine (MCP + UI)
 After=network-online.target
 Wants=network-online.target
-# evita crash-loop: 3 arranques por minuto como máximo
-StartLimitIntervalSec=60
-StartLimitBurst=3
 
 [Service]
 Type=simple
 User=amh
 Group=amh
-WorkingDirectory=/var/lib/agent-memory-hub
-
-# OJO: con Node, no con un wrapper de shell. Ruta del Node DEL SISTEMA
-# (/home/*/... no es válido para un usuario de servicio).
-ExecStart=/usr/local/bin/node /usr/local/lib/node_modules/agent-memory-hub-engine/dist/cli.js start --data-dir /var/lib/agent-memory-hub
-
+ExecStart=<node> <prefix>/lib/node_modules/agent-memory-hub-engine/dist/cli.js start --data-dir /var/lib/agent-memory-hub
 Restart=always
 RestartSec=5
-TimeoutStopSec=30
-KillSignal=SIGTERM
-
-# Crea /var/lib/agent-memory-hub con dueño User:Group y permite escribir
-# ahí bajo ProtectSystem=strict (ahí viven los datos Y el modelo).
-StateDirectory=agent-memory-hub
-StateDirectoryMode=0750
-
-# Allowlists para DNS rebinding desde la config/entorno
-Environment=AMH_ALLOWED_HOSTS=hub.local
-
-# Pico medido 976 MB (incluye cache de página del modelo). Ajustar al host.
-MemoryHigh=1200M
-MemoryMax=1536M
-
 NoNewPrivileges=true
 PrivateTmp=true
-PrivateDevices=true
-ProtectSystem=strict
-ProtectHome=true
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-RestrictNamespaces=true
-LockPersonality=true
+MemoryMax=1536M
+ExecStartPost=/bin/sh -c 'curl -fsS http://127.0.0.1:8787/health >/dev/null'
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-```sh
-sudo systemctl daemon-reload
-sudo systemctl enable --now agent-memory-hub
-sudo systemctl status agent-memory-hub
-journalctl -u agent-memory-hub -f
-```
-
----
+`ExecStartPost` (con `--health-port`) hace que el arranque falle si `/health`
+no responde: systemd reintenta en vez de dejar un servicio "activo" que no
+sirve. Si preferís crash-loop protection explícita, agregá
+`StartLimitIntervalSec=60` / `StartLimitBurst=3` con `systemctl edit`.
 
 ## 3. Operación (runbook)
 
@@ -273,10 +265,11 @@ journalctl -u agent-memory-hub -f
 | Estado | `systemctl [--user] status agent-memory-hub` |
 | Logs | `journalctl [--user] -u agent-memory-hub -f` (el hub loguea a stdout; journald rota) |
 | Reiniciar | `systemctl [--user] restart agent-memory-hub` |
-| Salud | `curl -fsS http://127.0.0.1:8787/ui -o /dev/null` (no hay `/health`; ver §4) |
+| Salud | `curl -fsS http://127.0.0.1:8787/health` (barato, sin token; §4.A) |
 | Corrida manual del curador | `amh curate --tareas destilar,reconciliar --timeout-ms 1800000` |
-| Backup | **con el servicio parado** (PGlite admite un solo dueño): `systemctl stop … && tar czf amh-$(date +%F).tgz -C /var/lib agent-memory-hub && systemctl start …` |
-| Restore | parar, restaurar el directorio completo, arrancar |
+| Backup | **con el servicio parado** (PGlite admite un solo dueño): `systemctl stop … && amh backup --out /var/backups/amh-$(date +%F).tar.gz && systemctl start …` |
+| Restore | `systemctl stop … && amh restore --from <backup> && systemctl start …` (`--force` mueve el data dir viejo a un lado) |
+| Diagnóstico read-only | `amh doctor --no-migrate` |
 
 Semántica que ya está resuelta en el código (no hay que hacer nada):
 
@@ -311,16 +304,63 @@ no está en disco. Nunca compilar sobre un servicio corriendo: `stop` →
 
 ---
 
-## 4. Lo que falta en el código para que esto sea de una pieza
+## 4. Operación: health, backup y diagnóstico
 
-1. **`install-service --system`** (`--user amh --group amh --memory-max`):
-   hoy solo genera la unit de usuario; la de sistema es copy/paste de §2.B
-   y se puede desincronizar del binario real.
-2. **`Restart=always`** en la unit generada (hoy `on-failure`).
-3. **`GET /health`** barato (`SELECT 1` + versión + uptime) para
-   `ExecStartPost`/monitor externo; hoy el único chequeo es `/ui`, que
-   renderiza la UI y pega a la base.
-4. **`amh doctor --no-migrate`**: hoy `doctor` aplica migraciones, así que
-   no sirve como diagnóstico read-only en producción.
-5. **`amh backup` / `amh restore`** (PGlite expone `dumpDataDir()`): hoy
-   el backup es un `tar` manual con el servicio parado.
+Las cinco brechas que tenía esta doc ya están en el código.
+
+### 4.A `GET /health`
+
+Chequeo barato (`SELECT 1` + versión + uptime), **sin token**: lo llama un
+monitor externo o el `ExecStartPost` de la unit, que no tienen credenciales.
+Sí pasa por la allowlist de `Host` (DNS rebinding) y no expone nada de la
+memoria.
+
+```sh
+curl -fsS http://127.0.0.1:8787/health
+# {"ok":true,"status":"ok","version":"0.3.0","uptime_s":42,"db":"ok",
+#  "mcp":{"ever_connected":true,"active_sessions":2}}
+```
+
+`503` + `"status":"degraded"` si la base no responde: sirve para alertar.
+
+### 4.B `amh backup` / `amh restore`
+
+Snapshot consistente vía PGlite (`dumpDataDir`/`loadDataDir`), no un `tar`
+casero: el tar de un directorio de Postgres abierto puede llevarse páginas a
+medio escribir. **Requiere el servicio parado** (el data dir es de un solo
+dueño); el CLI lo detecta y te lo dice.
+
+```sh
+sudo systemctl stop agent-memory-hub
+amh backup --out /var/backups/amh-$(date +%F).tar.gz
+sudo systemctl start agent-memory-hub
+```
+
+Medido en el data dir real (3.700 raws, 42 records): **154 MB y 10 s**, y el
+restore **4 s** con conteos idénticos.
+
+Qué incluye: la base, `archive/` (la **única** copia del texto de los raws
+archivados) y `models/` (el modelo cacheado, ~130 MB; es un cache, si falta se
+re-descarga). Al lado queda un manifiesto `<backup>.json` con sha256,
+migraciones y conteos.
+
+Restaurar:
+
+```sh
+sudo systemctl stop agent-memory-hub
+amh restore --from /var/backups/amh-2026-12-09.tar.gz
+# si el data dir tiene contenido: --force lo mueve a <dir>.bak-<fecha>
+sudo systemctl start agent-memory-hub
+```
+
+Nada se borra: `--force` renombra el data dir anterior. Un backup cuyo sha256
+no coincide con su manifiesto se rechaza.
+
+### 4.C `amh doctor --no-migrate`
+
+Diagnóstico de **solo lectura**: no aplica migraciones pendientes, las
+reporta y sale con código 1. Es el modo para un chequeo en producción.
+
+```sh
+amh doctor --no-migrate
+```

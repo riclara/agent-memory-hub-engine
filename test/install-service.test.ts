@@ -47,7 +47,9 @@ describe("buildServiceUnit", () => {
       expect(unit).toContain(section);
     }
     expect(unit).toContain("ExecStart=");
-    expect(unit).toContain("Restart=on-failure");
+    // Gap #2 de docs/produccion.md: el hub es un daemon; `on-failure`
+    // dejaba el servicio muerto tras un apagado "limpio" inesperado.
+    expect(unit).toContain("Restart=always");
     expect(unit).toContain("NoNewPrivileges=true");
     expect(unit).toContain("PrivateTmp=true");
     expect(unit).toContain("WantedBy=default.target");
@@ -69,6 +71,80 @@ describe("buildServiceUnit", () => {
     const unit = buildServiceUnit({ ...base, dataDir: "/srv/50%/hub" });
     expect(unit).toContain("/srv/50%%/hub");
   });
+});
+
+describe("install-service --system (gap #1 de docs/produccion.md)", () => {
+  const base = {
+    execPath: "/usr/bin/node",
+    cliPath: "/opt/amh/dist/cli.js",
+    dataDir: "/var/lib/amh",
+    system: true,
+  };
+
+  it("corre como servicio del host: User/Group y multi-user.target", () => {
+    const unit = buildServiceUnit({ ...base, user: "amh" });
+    expect(unit).toContain("User=amh");
+    expect(unit).toContain("Group=amh");
+    expect(unit).toContain("WantedBy=multi-user.target");
+    expect(unit).not.toContain("default.target");
+    // La red tiene que estar arriba antes de abrir el data dir.
+    expect(unit).toContain("After=network-online.target");
+  });
+
+  it("Group default = usuario; overrides explícitos mandan", () => {
+    expect(buildServiceUnit({ ...base, user: "hub" })).toContain("Group=hub");
+    const u = buildServiceUnit({ ...base, user: "hub", group: "hubgrp" });
+    expect(u).toContain("User=hub");
+    expect(u).toContain("Group=hubgrp");
+  });
+
+  it("MemoryMax solo si se pide", () => {
+    expect(buildServiceUnit({ ...base })).not.toContain("MemoryMax");
+    expect(buildServiceUnit({ ...base, memoryMax: "512M" })).toContain(
+      "MemoryMax=512M",
+    );
+  });
+
+  it("ExecStartPost con /health cuando se pasa --health-port", () => {
+    expect(buildServiceUnit({ ...base })).not.toContain("ExecStartPost");
+    const u = buildServiceUnit({ ...base, healthPort: 8787 });
+    expect(u).toContain("ExecStartPost=");
+    expect(u).toContain("http://127.0.0.1:8787/health");
+  });
+
+  it("la unit de sistema también pasa systemd-analyze verify", async () => {
+    const probe = await execFileAsync("systemd-analyze", ["--version"]).catch(
+      () => null,
+    );
+    if (probe === null) return;
+    const dir = await mkdtemp(path.join(os.tmpdir(), "amh-unit-sys-"));
+    try {
+      const unitPath = path.join(dir, "amh-sys.service");
+      await writeFile(
+        unitPath,
+        buildServiceUnit({
+          execPath: process.execPath,
+          cliPath: path.join(dir, "my cli.js"),
+          dataDir: path.join(dir, "data 50%"),
+          system: true,
+          user: "amh",
+          memoryMax: "256M",
+          healthPort: 8787,
+        }),
+      );
+      let out = "";
+      try {
+        const r = await execFileAsync("systemd-analyze", ["verify", unitPath]);
+        out = `${r.stdout}${r.stderr}`;
+      } catch (e) {
+        const err = e as { stdout?: string; stderr?: string };
+        out = `${err.stdout ?? ""}${err.stderr ?? ""}`;
+      }
+      expect(out).not.toContain("amh-sys.service");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe("install-service: la unit generada pasa systemd-analyze verify", () => {

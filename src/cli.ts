@@ -322,8 +322,24 @@ program
       const migRes = await store.pg.query<{ n: number }>(
         "SELECT count(*)::int AS n FROM schema_migrations",
       );
+      const startedAt = Date.now();
       const uiApp = createUiApp(uiService, {
         token: bind.token,
+        // GET /health: `SELECT 1` + versión + uptime, sin token.
+        health: {
+          version: VERSION,
+          startedAt,
+          ping: async () => {
+            await store.pg.query("SELECT 1");
+            return true;
+          },
+          mcpStats: () =>
+            mcpHandler?.stats() ?? {
+              activeSessions: 0,
+              everConnected: false,
+              lastActivity: null,
+            },
+        },
         allowedHosts: allow.allowedHosts,
         allowedOrigins: allow.allowedOrigins,
         // H9: /ui/config (modelos del curador + schedule).
@@ -442,23 +458,48 @@ program
 program
   .command("install-service")
   .description(
-    "Genera una unit systemd (de usuario) para correr el hub como servicio",
+    "Genera una unit systemd (de usuario, o de sistema con --system) para correr el hub como servicio",
   )
   .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
+  .option(
+    "--system",
+    "unit de SISTEMA (/etc/systemd/system, corre como servicio del host; requiere root)",
+  )
+  .option("--user-name <name>", "usuario del servicio (solo --system)", "amh")
+  .option(
+    "--group <name>",
+    "grupo del servicio (solo --system; default: el mismo usuario)",
+  )
+  .option("--memory-max <size>", "MemoryMax de systemd (solo --system), p.ej. 512M")
+  .option(
+    "--health-port <n>",
+    "agrega ExecStartPost con curl a /health en ese puerto",
+  )
   .option(
     "--out <file>",
     "ruta del unit (default ~/.config/systemd/user/agent-memory-hub.service)",
   )
   .action(async (opts) => {
+    const system = opts.system === true;
     const out =
       opts.out ??
-      path.join(
-        os.homedir(),
-        ".config",
-        "systemd",
-        "user",
-        "agent-memory-hub.service",
+      (system
+        ? "/etc/systemd/system/agent-memory-hub.service"
+        : path.join(
+            os.homedir(),
+            ".config",
+            "systemd",
+            "user",
+            "agent-memory-hub.service",
+          ));
+    // El chequeo de root solo aplica a la ruta por defecto: con `--out` el
+    // usuario escribe donde pueda (y mueve la unit él mismo).
+    if (system && opts.out === undefined && process.getuid?.() !== 0) {
+      console.error(
+        "✗ --system escribe en /etc/systemd/system: corré con sudo, o generá la unit en un archivo con --out y movela vos.",
       );
+      process.exit(1);
+    }
     // El CLI ejecutable del paquete es dist/cli.js (bin `amh`). Se resuelve
     // relativo a este archivo para que la unit apunte a la instalación real.
     const here = path.dirname(fileURLToPath(import.meta.url));
@@ -472,16 +513,32 @@ program
       execPath: process.execPath,
       cliPath,
       dataDir: opts.dataDir,
+      system,
+      user: opts.userName,
+      group: opts.group,
+      memoryMax: opts.memoryMax,
+      healthPort: opts.healthPort === undefined ? undefined : Number(opts.healthPort),
     });
     await mkdir(path.dirname(out), { recursive: true });
     await writeFile(out, unit, "utf8");
     console.log(`Unit generado en ${out}`);
-    console.log("Activá el servicio con:");
-    console.log("  systemctl --user daemon-reload");
-    console.log("  systemctl --user enable --now agent-memory-hub");
-    console.log(
-      "(Si usa system-wide, mové la unit a /etc/systemd/system y ajustá WantedBy=multi-user.target)",
-    );
+    if (system) {
+      const user = opts.userName as string;
+      console.log("Antes de activarlo, el usuario del servicio necesita el data dir:");
+      console.log(
+        `  sudo useradd --system --home-dir ${opts.dataDir} --shell /usr/sbin/nologin ${user}  # si no existe`,
+      );
+      console.log(`  sudo install -d -o ${user} -g ${opts.group ?? user} -m 0750 ${opts.dataDir}`);
+      console.log("Activá el servicio con:");
+      console.log("  sudo systemctl daemon-reload");
+      console.log("  sudo systemctl enable --now agent-memory-hub");
+      console.log("  sudo systemctl status agent-memory-hub");
+      console.log("  curl -fsS http://127.0.0.1:8787/health");
+    } else {
+      console.log("Activá el servicio con:");
+      console.log("  systemctl --user daemon-reload");
+      console.log("  systemctl --user enable --now agent-memory-hub");
+    }
   });
 
 program
@@ -552,6 +609,10 @@ program
   .command("doctor")
   .description("Diagnostica data dir, migraciones, config e índice de embeddings")
   .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
+  .option(
+    "--no-migrate",
+    "diagnóstico de solo lectura: no aplica migraciones pendientes",
+  )
   .action(async (opts) => {
     let store;
     try {
@@ -591,6 +652,20 @@ program
       const pendientes = disponibles.filter(
         (f) => !aplicadas.rows.some((r) => r.name === f),
       );
+      if (pendientes.length > 0 && opts.migrate === false) {
+        // `--no-migrate`: en producción el diagnóstico no debe escribir. Se
+        // reporta y se corta acá: sin el schema las consultas de abajo
+        // fallarían con errores confusos.
+        console.error(`✗ Data dir: ${store.dataDir}`);
+        console.error(
+          `✗ Migraciones pendientes (${pendientes.length}): ${pendientes.join(", ")}`,
+        );
+        console.error(
+          "  Corré `amh doctor` (sin --no-migrate) o `amh start` para aplicarlas.",
+        );
+        process.exitCode = 1;
+        return;
+      }
       if (pendientes.length > 0) {
         console.log(`· Aplicando migraciones pendientes: ${pendientes.join(", ")}`);
         await migrate(store.pg);
@@ -765,6 +840,101 @@ program
       }
     } finally {
       await store.close();
+    }
+  });
+
+// Backup / restore del data dir (gap #5 de docs/produccion.md). El snapshot
+// lo produce PGlite (`dumpDataDir`) para que sea consistente; incluye la
+// base, el archivo de raws y el modelo cacheado.
+program
+  .command("backup")
+  .description(
+    "Backup consistente del data dir (base + archivo de raws + modelo) a un .tar.gz",
+  )
+  .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
+  .option(
+    "--out <file>",
+    "archivo de salida (default: ./amh-backup-<fecha>.tar.gz)",
+  )
+  .action(async (opts) => {
+    const stamp = new Date()
+      .toISOString()
+      .replace(/[:.]/g, "-")
+      .slice(0, 19);
+    const out =
+      opts.out ??
+      path.resolve(process.cwd(), `amh-backup-${stamp}.tar.gz`);
+    let store;
+    try {
+      // Sin `migrate: false`: el backup lleva el schema al día (y así el
+      // manifiesto dice qué migraciones tiene).
+      store = await openStore(opts.dataDir);
+    } catch (err) {
+      if (err instanceof StoreLockedError) {
+        console.error(
+          `✗ ${err.message}\n  Pará el servicio antes de respaldar: sudo systemctl stop agent-memory-hub`,
+        );
+      } else {
+        console.error(`✗ No se pudo abrir el data dir: ${String(err)}`);
+      }
+      process.exit(1);
+    }
+    try {
+      const { createBackup } = await import("./db/backup.js");
+      const manifest = await createBackup({
+        dataDir: opts.dataDir,
+        out,
+        version: VERSION,
+        store,
+      });
+      console.log(`✓ Backup en ${out}`);
+      console.log(
+        `  ${(manifest.bytes / 1024 / 1024).toFixed(1)} MB · ${manifest.counts.records} records · ` +
+          `${manifest.counts.rawEntries} raws · ${manifest.migraciones.length} migraciones`,
+      );
+      console.log(`  manifiesto: ${out}.json (sha256 ${manifest.sha256.slice(0, 12)}…)`);
+      console.log(
+        "  incluye el modelo de embeddings cacheado; al restaurar se puede borrar y se re-descarga.",
+      );
+    } finally {
+      await store.close();
+    }
+  });
+
+program
+  .command("restore")
+  .description("Restaura un backup hecho con `amh backup` en un data dir")
+  .requiredOption("--from <file>", "archivo .tar.gz del backup")
+  .option("--data-dir <dir>", "directorio de datos destino", DEFAULT_DATA_DIR)
+  .option(
+    "--force",
+    "si el data dir ya tiene contenido, lo mueve a <dir>.bak-<fecha> (no lo borra)",
+  )
+  .action(async (opts) => {
+    try {
+      const { restoreBackup } = await import("./db/backup.js");
+      const report = await restoreBackup({
+        from: opts.from,
+        dataDir: opts.dataDir,
+        force: opts.force === true,
+      });
+      console.log(`✓ Restaurado en ${report.dataDir}`);
+      if (report.previousDir !== null) {
+        console.log(`  el data dir anterior quedó en ${report.previousDir}`);
+      }
+      console.log(
+        `  ${report.counts.records} records · ${report.counts.rawEntries} raws · ` +
+          `${report.counts.reviewItems} review items · ${report.migraciones} migraciones`,
+      );
+      if (report.manifest !== null && report.manifest.version !== VERSION) {
+        console.log(
+          `  aviso: el backup es de la versión ${report.manifest.version} y este CLI es ${VERSION}.`,
+        );
+      }
+      console.log("  arrancá el hub con: amh start");
+    } catch (err) {
+      console.error(`✗ ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
     }
   });
 

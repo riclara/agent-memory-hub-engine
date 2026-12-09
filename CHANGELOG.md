@@ -120,6 +120,15 @@
   de si el hub tiene la ingesta cableada y del estado real (`ingest_state`):
   `pendiente` → `listo` cuando hay raws ingeridos, con `raws ingeridos` y
   `última pasada`. El banner de «siguiente paso» también lo incluye.
+- **Cierre de las 5 brechas de producción** (`docs/produccion.md` §4):
+  `install-service --system` (con `--user-name`/`--group`/`--memory-max`/
+  `--health-port`), `Restart=always` en la unit generada, `GET /health`
+  (barato, sin token, 503 si la base no responde), `amh doctor --no-migrate`
+  (diagnóstico read-only) y `amh backup`/`amh restore` (snapshot consistente
+  vía PGlite `dumpDataDir`/`loadDataDir`, con manifiesto sha256; probado en el
+  data dir real: 154 MB / 10 s backup, 4 s restore).
+- **Scan incremental con cache por archivo** (3.869 ms → 57 ms en un corpus
+  de 1.607 transcripts, 68×).
 - **La ventana narrativa es determinista y no erosiona evidencia** (2 bugs
   del E2E): tracks/profile ordenan por `(updated_at DESC, id DESC)` porque la
   ingesta inserta lotes con el mismo timestamp (43 grupos empatados medidos);

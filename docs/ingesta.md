@@ -224,6 +224,13 @@ Detalles de implementación que importan:
   dejó en **32 MB**. En régimen normal autovacuum reutiliza ese espacio (la
   base deja de crecer), pero no lo devuelve al disco: si necesitás achicar,
   hace falta un `VACUUM FULL` en ventana (lo bloquea).
+- **Scan incremental**: el escaneo guarda un cache por archivo
+  (`size`+`mtime`+parámetros de parseo), así que un segundo click en
+  `/ui/estado?scan=1` no re-parsea lo que no cambió. Medido con 1.607
+  transcripts: **3.869 ms → 57 ms (68×)**. Un archivo que crece se re-parsea
+  solo. `--since`/`--until` se redondean a la hora únicamente para la clave
+  del cache (el parseo usa el valor exacto): sin eso, un `since` recalculado
+  en cada llamada invalidaría todo.
 - **`enabled` NO apaga la retención**: `config.ingest.enabled` gatea solo la
   captura; el archivado depende de `retention_days`. (Bug encontrado en el
   E2E: con `enabled:false` la retención quedaba muda.)

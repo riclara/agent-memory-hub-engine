@@ -57,6 +57,11 @@ export interface UiAppOptions {
    * la ruta no existe y la UI queda como antes (los tests de H9 no cambian).
    */
   estado?: EstadoDeps;
+  /**
+   * `GET /health`: chequeo barato para `ExecStartPost` y monitores externos
+   * (docs/produccion.md §4). Sin esto la ruta no existe.
+   */
+  health?: HealthDeps;
   /** Data dir y (opcional) override del archivo de raws: habilita «Recuperar». */
   dataDir?: string;
   archiveDir?: string | null;
@@ -67,6 +72,16 @@ export interface UiAppOptions {
  * porque medir transcripts cuesta segundos: se ejecuta solo si el usuario
  * lo pide (`?scan=1`), nunca al abrir la página.
  */
+export interface HealthDeps {
+  version: string;
+  /** `Date.now()` del arranque del proceso (uptime). */
+  startedAt: number;
+  /** `SELECT 1` contra la base. Debe ser barato: lo llama un monitor. */
+  ping: () => Promise<boolean>;
+  /** Sesiones MCP activas / si alguna vez se conectó un cliente. */
+  mcpStats?: () => McpStats;
+}
+
 export interface EstadoDeps {
   dataDir: string;
   version: string;
@@ -361,6 +376,33 @@ export function createUiApp(
         );
       }
       await next();
+    });
+  }
+
+  // 0. Health (docs/produccion.md §4): sin token a propósito — un monitor
+  // externo y `ExecStartPost` no tienen cómo autenticarse — pero SÍ pasa por
+  // el middleware de Host/Origin de arriba (rebinding) y responde solo
+  // booleanos + versión: nada del contenido de la memoria.
+  if (opts.health) {
+    const health = opts.health;
+    app.get("/health", async (c) => {
+      const dbOk = await Promise.resolve(health.ping()).catch(() => false);
+      const mcp = health.mcpStats?.();
+      c.header("Cache-Control", "no-store");
+      return c.json(
+        {
+          ok: dbOk,
+          status: dbOk ? "ok" : "degraded",
+          version: health.version,
+          uptime_s: Math.round((Date.now() - health.startedAt) / 1000),
+          db: dbOk ? "ok" : "error",
+          mcp: {
+            ever_connected: mcp?.everConnected ?? false,
+            active_sessions: mcp?.activeSessions ?? 0,
+          },
+        },
+        dbOk ? 200 : 503,
+      );
     });
   }
 

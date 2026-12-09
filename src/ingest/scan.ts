@@ -12,12 +12,50 @@
 //   es inequívoco; se reporta aparte para que no sea silencioso.
 // - Los archivos que no producen turnos se cuentan: es la señal de que un
 //   harness cambió de formato (nunca falla en silencio).
-import { readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { collectStats, type FileStats, type ParseOptions } from "./format.js";
 import { detectSources, isTempPath, type SourceSpec } from "./registry.js";
 
 export const DEFAULT_CAP_CHARS = 6000;
+
+/**
+ * Cache de estadísticas por archivo, para que el escaneo incremental no
+ * re-parse los `.jsonl` que no cambiaron.
+ *
+ * Medido en el E2E: un corpus de 2.074 transcripts tardaba ~5 s por click en
+ * `/ui/estado?scan=1`, y el 99 % de los archivos son los mismos de la vez
+ * anterior. La clave es `(size, mtime)` + una `variant` con los parámetros de
+ * parseo (capChars, ventana, adapter): si cambia cualquiera, se re-parsea.
+ * Es derivado y reconstruible: si el cache se pierde, el escaneo es correcto,
+ * solo más lento.
+ */
+export interface ScanCacheEntry {
+  size: number;
+  mtimeMs: number;
+  variant: string;
+  stats: FileStats;
+}
+
+export interface ScanCache {
+  get(file: string): ScanCacheEntry | undefined;
+  set(file: string, entry: ScanCacheEntry): void;
+}
+
+/** Cache en memoria con tope de entradas (se vacía al pasarse). */
+export function createScanCache(maxEntries = 50_000): ScanCache {
+  const map = new Map<string, ScanCacheEntry>();
+  return {
+    get: (file) => map.get(file),
+    set: (file, entry) => {
+      if (map.size >= maxEntries) map.clear();
+      map.set(file, entry);
+    },
+  };
+}
+
+/** Cache del proceso: la UI la reusa entre clicks (y entre escaneos). */
+export const sharedScanCache = createScanCache();
 export const DEFAULT_WINDOW_DAYS = 90;
 
 export interface ScanSourceResult {
@@ -74,6 +112,8 @@ export interface ScanOptions {
   includeTemp?: boolean;
   /** Inyectable en tests para no depender de los adapters reales. */
   sources?: readonly SourceSpec[];
+  /** Cache de stats por archivo. `null` desactiva. Default: compartido. */
+  cache?: ScanCache | null;
 }
 
 export interface ScanResult {
@@ -91,6 +131,9 @@ export interface ScanResult {
   /** Archivos recorridos que no aportaron ningún turno. */
   filesWithoutTurns: number;
   filesScanned: number;
+  /** Archivos resueltos por el cache (no se re-parsearon). */
+  cacheHits: number;
+  cacheMisses: number;
   capChars: number;
   window: { since: number | null; until: number | null };
   /**
@@ -119,6 +162,18 @@ export async function listJsonl(dir: string): Promise<string[]> {
 
 function bump(target: Record<string, number>, from: Record<string, number>): void {
   for (const [k, v] of Object.entries(from)) target[k] = (target[k] ?? 0) + v;
+}
+
+/**
+ * `since`/`until` redondeados a la hora SOLO para la clave del cache.
+ *
+ * El parseo usa el valor exacto; esto evita que un `since` que se recalcula
+ * en cada llamada (`Date.now() - 90d`, como hace la UI) invalide todo el
+ * cache por microsegundos de diferencia. El desvío máximo es de una hora en
+ * el borde de una ventana de días.
+ */
+function hourBucket(ms: number | undefined): string {
+  return ms === undefined ? "" : String(Math.floor(ms / 3_600_000));
 }
 
 function minMax(
@@ -160,6 +215,46 @@ export async function scanTranscripts(
   const temp: ExcludedTemp = { origins: 0, turns: 0, cappedChars: 0 };
   let filesScanned = 0;
   let filesWithoutTurns = 0;
+  let cacheHits = 0;
+  let cacheMisses = 0;
+  const cache = opts.cache === null ? null : (opts.cache ?? sharedScanCache);
+
+  /** Stats del archivo, del cache si `(size, mtime, variant)` no cambió. */
+  const statsFor = async (
+    adapter: SourceSpec["adapter"],
+    file: string,
+    variant: string,
+  ): Promise<FileStats> => {
+    if (cache === null) {
+      cacheMisses += 1;
+      return collectStats(adapter, file, parseOpts);
+    }
+    let size: number;
+    let mtimeMs: number;
+    try {
+      const s = await stat(file);
+      size = s.size;
+      mtimeMs = s.mtimeMs;
+    } catch {
+      // Carrera con un archivo borrado: que `collectStats` decida.
+      cacheMisses += 1;
+      return collectStats(adapter, file, parseOpts);
+    }
+    const hit = cache.get(file);
+    if (
+      hit !== undefined &&
+      hit.size === size &&
+      hit.mtimeMs === mtimeMs &&
+      hit.variant === variant
+    ) {
+      cacheHits += 1;
+      return hit.stats;
+    }
+    cacheMisses += 1;
+    const stats = await collectStats(adapter, file, parseOpts);
+    cache.set(file, { size, mtimeMs, variant, stats });
+    return stats;
+  };
   const prefixCounts = new Map<string, number>();
 
   for (const src of sources) {
@@ -184,7 +279,11 @@ export async function scanTranscripts(
     for (const file of await listJsonl(src.dir)) {
       res.files += 1;
       filesScanned += 1;
-      const st: FileStats = await collectStats(src.adapter, file, parseOpts);
+      const st: FileStats = await statsFor(
+        src.adapter,
+        file,
+        `${src.adapter.id}|${capChars}|${hourBucket(opts.since)}|${hourBucket(opts.until)}`,
+      );
       res.firstTs = minMax(res.firstTs, st.firstTs);
       res.lastTs = maxMax(res.lastTs, st.lastTs);
       res.skippedByWindow += st.skippedByWindow;
@@ -287,6 +386,8 @@ export async function scanTranscripts(
     totals,
     filesWithoutTurns,
     filesScanned,
+    cacheHits,
+    cacheMisses,
     capChars,
     window: { since: opts.since ?? null, until: opts.until ?? null },
     topPrefixes,
