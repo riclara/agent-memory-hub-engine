@@ -71,6 +71,24 @@ export interface DecisionProvider {
     question: DecisionQuestion,
     opts?: ProviderCallOptions,
   ): Promise<Decision>;
+  /**
+   * Opcional: los TRES dictámenes sobre el mismo par (duplicado,
+   * contradicción, corroboración) en UNA sola llamada.
+   *
+   * Motivo (medido en E2E): en un hub personal el corpus es homogéneo —380 de
+   * 440 records tenían un vecino con similitud ≥0,60— así que la cascada de 3
+   * dictámenes se paga siempre: 2,6 llamadas por record. TypeSafe acepta
+   * varias preguntas por request; con esto son 3× menos llamadas con el mismo
+   * juicio. Los providers que no lo implementan caen al camino secuencial.
+   */
+  decideTriplet?(
+    pair: { nueva: string; existente: string },
+    opts?: ProviderCallOptions,
+  ): Promise<{
+    duplicate: Decision;
+    contradiction: Decision;
+    corroboration: Decision;
+  }>;
 }
 
 /** Opciones de llamada a un provider (aborto cooperativo + probes). */

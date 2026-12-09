@@ -510,6 +510,74 @@ export class TypeSafeDecisionProvider implements DecisionProvider {
     }
     return decision;
   }
+
+  /**
+   * Los TRES dictámenes sobre el mismo par en UNA llamada (System One acepta
+   * varias preguntas por request). Un solo `state` con las dos afirmaciones:
+   * la evidencia de la corroboración es la afirmación nueva.
+   *
+   * Medido en E2E: 2,6 llamadas por record sin esto (la cascada se paga
+   * siempre porque el corpus es homogéneo).
+   */
+  async decideTriplet(
+    pair: { nueva: string; existente: string },
+    opts?: ProviderCallOptions,
+  ): Promise<{
+    duplicate: Decision;
+    contradiction: Decision;
+    corroboration: Decision;
+  }> {
+    const res = (await postJson(
+      this.url,
+      {
+        model: this.model,
+        state: {
+          afirmacion_nueva: pair.nueva,
+          afirmacion_existente: pair.existente,
+        },
+        questions: {
+          duplicate: {
+            type: "noul",
+            instructions:
+              "Las dos afirmaciones expresan el mismo hecho, conocimiento o información (son duplicados)?",
+          },
+          contradiction: {
+            type: "noul",
+            instructions:
+              "Las dos afirmaciones se contradicen (no pueden ser verdaderas al mismo tiempo)?",
+          },
+          corroboration: {
+            type: "noul",
+            instructions:
+              "La afirmación nueva corrobora o respalda la existente?",
+          },
+        },
+      },
+      "decisión triple (TypeSafe/SystemOne)",
+      opts,
+      this.apiKey,
+    )) as { answers?: Record<string, TypeSafeAnswer> };
+
+    const answers = res.answers;
+    if (!answers || typeof answers !== "object") {
+      throw new ToolError("curator_unavailable", "TypeSafe: respuesta sin answers");
+    }
+    const pick = (key: string): Decision => {
+      const p = Number(answers[key]?.noul);
+      if (!Number.isFinite(p) || p < 0 || p > 1) {
+        throw new ToolError(
+          "curator_unavailable",
+          `TypeSafe: noul inválido para ${key} (${String(answers[key]?.noul)})`,
+        );
+      }
+      return { yes: p >= 0.5, confidence: p, reason: `typesafe noul=${p.toFixed(3)}` };
+    };
+    return {
+      duplicate: pick("duplicate"),
+      contradiction: pick("contradiction"),
+      corroboration: pick("corroboration"),
+    };
+  }
 }
 
 /**

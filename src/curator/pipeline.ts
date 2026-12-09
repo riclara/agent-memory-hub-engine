@@ -570,6 +570,54 @@ async function readWatermark(deps: CuratorDeps): Promise<Watermark | null> {
  * duplicado → contradicción → corroboración → store. Cada rama termina en
  * un conjunto de ops (inserts/links/transiciones/review) o en vacío.
  */
+/**
+ * Evaluador de dictámenes sobre un par (nueva vs existente).
+ *
+ * Si el provider soporta `decideTriplet`, los TRES dictámenes se piden en UNA
+ * llamada y se cachean; si no, cada `judge(kind)` delega al `decide` de
+ * siempre. La lógica de ramas de `prepareDistilled` no cambia: pide los
+ * mismos tres kinds en el mismo orden, solo que con el provider real salen
+ * de un único request (3× menos llamadas).
+ */
+function makeJudge(
+  decision: DecisionProvider,
+  nueva: string,
+  existente: string,
+  signal: AbortSignal,
+): (kind: "duplicate" | "contradiction" | "corroboration") => Promise<Decision> {
+  let cache: Partial<
+    Record<"duplicate" | "contradiction" | "corroboration", Decision>
+  > | null = null;
+  let prefetch: Promise<void> | null = null;
+
+  const run = async (): Promise<void> => {
+    if (decision.decideTriplet === undefined) return;
+    const t = await decision.decideTriplet({ nueva, existente }, { signal });
+    cache = { ...t };
+  };
+
+  return async (kind) => {
+    if (decision.decideTriplet === undefined) {
+      return decision.decide(
+        kind === "corroboration"
+          ? { kind, record: existente, evidence: [nueva] }
+          : { kind, a: nueva, b: existente },
+        { signal },
+      );
+    }
+    prefetch ??= run();
+    await prefetch;
+    const hit = cache?.[kind];
+    if (hit === undefined) {
+      throw new ToolError(
+        "curator_unavailable",
+        `el provider no devolvió el dictamen ${kind}`,
+      );
+    }
+    return hit;
+  };
+}
+
 async function prepareDistilled(
   mem: PgMemoryRepository,
   deps: CuratorDeps,
@@ -694,18 +742,20 @@ async function prepareDistilled(
     5,
   );
 
+  // Evaluador ÚNICO para el par (nueva, top): con un provider que soporta
+  // `decideTriplet`, los tres dictámenes sobre ese par salen de UNA llamada
+  // (2,6 → ~1 por record). Sin candidatos no se instancia ni se exige provider.
+  const topCandidato = candidatos[0];
+  const judge =
+    topCandidato === undefined
+      ? null
+      : makeJudge(requireDecision(deps), dValido.texto, topCandidato.text, signal);
+
   if (candidatos.length > 0) {
     const top = candidatos[0];
     const decision = requireDecision(deps);
     throwIfAborted(signal);
-    const dup = await decision.decide(
-      {
-        kind: "duplicate",
-        a: dValido.texto,
-        b: top.text,
-      },
-      { signal },
-    );
+    const dup = await judge!("duplicate");
     // P2-8: auditar el dictamen (antes de aplicar; el skip también).
     ops.push(
       auditOp("duplicate", dValido.texto, top.text, dup, [top.id], rawIds, decision.id),
@@ -782,14 +832,7 @@ async function prepareDistilled(
     const top = candidatos[0];
     const decision = requireDecision(deps);
     throwIfAborted(signal);
-    const con = await decision.decide(
-      {
-        kind: "contradiction",
-        a: dValido.texto,
-        b: top.text,
-      },
-      { signal },
-    );
+    const con = await judge!("contradiction");
     // P2-8: auditar el dictamen (antes de aplicar).
     ops.push(
       auditOp("contradiction", dValido.texto, top.text, con, [top.id], rawIds, decision.id),
@@ -871,14 +914,7 @@ async function prepareDistilled(
     // candidato existente se promueve a `verified` y el record destilado
     // entra como evidencia (relación `supports`).
     throwIfAborted(signal);
-    const cor = await decision.decide(
-      {
-        kind: "corroboration",
-        record: top.text,
-        evidence: [dValido.texto],
-      },
-      { signal },
-    );
+    const cor = await judge!("corroboration");
     // P2-8: auditar el dictamen (antes de aplicar).
     ops.push(
       auditOp("corroboration", top.text, dValido.texto, cor, [top.id], rawIds, decision.id),

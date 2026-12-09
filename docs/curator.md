@@ -227,6 +227,14 @@ de insertarse (misma ronda o la siguiente).
 - **Timeout HTTP del provider** (`config.curator.http_timeout_ms`, default
   180 s): con los 60 s fijos, un `distill` de 20 raws reales fallaba siempre.
   Es distinto del timeout de la corrida (`timeout_ms`).
+- **Tres dictámenes, una llamada (`decideTriplet`)**: el curador pregunta
+  duplicado → contradicción → corroboración sobre el mismo par. En un hub
+  personal el corpus es homogéneo (medido: 380 de 440 records tenían un vecino
+  con similitud ≥0,60), así que la cascada se paga **siempre**: 2,6 llamadas
+  al provider por record. System One acepta varias preguntas por request, así
+  que `TypeSafeDecisionProvider.decideTriplet` pide los tres en una sola
+  llamada y el pipeline los consume del cache (`makeJudge`). Los providers sin
+  `decideTriplet` siguen usando la cascada secuencial sin cambios.
 - **Reserva para las etapas narrativas (E2E dic2026):** con un backlog
   grande, el bucle de lotes consumía el timeout completo y `estados`/
   `tracks`/`profile` **no corrían nunca** (medido: 120 raws curados → 0

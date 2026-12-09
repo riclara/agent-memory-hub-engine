@@ -1969,3 +1969,118 @@ describe("curador: el bucle de lotes reserva tiempo para tracks/profile", () => 
     expect(llm.trackCalls.length).toBe(1);
   });
 });
+
+// --- Triplet de dictámenes: 3 preguntas, 1 llamada ----------------------
+//
+// Medido en E2E: en un hub personal el corpus es homogéneo (380/440 records
+// con vecino ≥0,60), así que la cascada duplicado→contradicción→corroboración
+// se paga SIEMPRE: 2,6 llamadas por record. TypeSafe acepta varias preguntas
+// por request, así que los tres dictámenes salen de una sola llamada.
+
+describe("curador: decideTriplet (una llamada para los tres dictámenes)", () => {
+  /** Provider que solo implementa el triplete (y cuenta las llamadas). */
+  class TripletProvider extends MockDecisionProvider {
+    tripletCalls = 0;
+    private answers: {
+      duplicate: Decision;
+      contradiction: Decision;
+      corroboration: Decision;
+    };
+
+    constructor(answers: {
+      duplicate: Decision;
+      contradiction: Decision;
+      corroboration: Decision;
+    }) {
+      super();
+      this.answers = answers;
+    }
+
+    override async decide(
+      question: DecisionQuestion,
+    ): Promise<Decision> {
+      // Si el pipeline cae acá con candidatos, NO está usando el triplete.
+      throw new Error(`decide() inesperado para kind=${question.kind}`);
+    }
+
+    async decideTriplet(): Promise<{
+      duplicate: Decision;
+      contradiction: Decision;
+      corroboration: Decision;
+    }> {
+      this.tripletCalls += 1;
+      return this.answers;
+    }
+  }
+
+  it("con candidato: UNA llamada resuelve duplicado/contradicción/corroboración", async () => {
+    const raw = await service.capture({ texto: "el hub usa PGlite" });
+    // Candidato existente (texto IDÉNTICO → similitud 1 con el embedding fake).
+    await service.remember({ texto: "el hub usa PGlite", tipo: "fact" });
+    // El destilado debe coincidir con el existente para que haya candidato.
+    llm.distilled = [
+      {
+        texto: "el hub usa PGlite",
+        tipo: "fact",
+        keywords: [],
+        raw_ids: [raw.id],
+        accion: "store",
+        target_id: null,
+      },
+    ];
+
+    const triplet = new TripletProvider({
+      duplicate: { yes: false, confidence: 0.1 },
+      contradiction: { yes: false, confidence: 0.1 },
+      corroboration: { yes: true, confidence: 0.95 },
+    });
+
+    const { resumen } = await runCurator({
+      ...deps(),
+      decision: triplet,
+    });
+
+    expect(triplet.tripletCalls).toBe(1); // una sola llamada al provider
+    expect(resumen.records_creados).toBe(1);
+    // La corroboración de confianza alta promueve el existente (P1-6).
+    expect(resumen.transiciones_estado).toBe(1);
+  });
+
+  it("sin candidatos NO se pide el triplete ni se exige provider", async () => {
+    await service.capture({ texto: "material único sobre un tema sin pares" });
+    const triplet = new TripletProvider({
+      duplicate: { yes: false, confidence: 0.1 },
+      contradiction: { yes: false, confidence: 0.1 },
+      corroboration: { yes: false, confidence: 0.1 },
+    });
+    const { resumen } = await runCurator({ ...deps(), decision: triplet });
+    expect(triplet.tripletCalls).toBe(0);
+    expect(resumen.records_creados).toBe(1);
+  });
+
+  it("un provider SIN decideTriplet sigue usando la cascada secuencial", async () => {
+    const raw = await service.capture({ texto: "el hub usa PGlite" });
+    await service.remember({ texto: "el hub usa PGlite", tipo: "fact" });
+    llm.distilled = [
+      {
+        texto: "el hub usa PGlite",
+        tipo: "fact",
+        keywords: [],
+        raw_ids: [raw.id],
+        accion: "store",
+        target_id: null,
+      },
+    ];
+    const seq = new MockDecisionProvider().script(
+      { yes: false, confidence: 0.1 }, // duplicate
+      { yes: false, confidence: 0.1 }, // contradiction
+      { yes: false, confidence: 0.1 }, // corroboration
+    );
+    await runCurator({ ...deps(), decision: seq });
+    expect(seq.calls.map((c) => c.kind)).toEqual([
+      "duplicate",
+      "contradiction",
+      "corroboration",
+    ]);
+  });
+});

@@ -120,6 +120,11 @@
   de si el hub tiene la ingesta cableada y del estado real (`ingest_state`):
   `pendiente` → `listo` cuando hay raws ingeridos, con `raws ingeridos` y
   `última pasada`. El banner de «siguiente paso» también lo incluye.
+- **Los tres dictámenes sobre un par van en UNA llamada**
+  (`DecisionProvider.decideTriplet`, implementado en el provider TypeSafe):
+  medido, 2,6 llamadas por record porque en un hub personal todo se parece a
+  todo. Mismo juicio, ~3× menos llamadas. Los providers sin el método siguen
+  con la cascada secuencial.
 - **El curador reserva tiempo para tracks/profile**: con un backlog grande el
   bucle de lotes se comía el timeout entero y las etapas narrativas no corrían
   nunca (E2E: 120 raws → 0 tracks). Ahora el bucle se corta al 80 % del
