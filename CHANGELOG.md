@@ -120,6 +120,9 @@
   de si el hub tiene la ingesta cableada y del estado real (`ingest_state`):
   `pendiente` → `listo` cuando hay raws ingeridos, con `raws ingeridos` y
   `última pasada`. El banner de «siguiente paso» también lo incluye.
+- **`config.ingest.enabled` ya no apaga la retención** (bug del E2E): gatea
+  solo la captura; el archivado depende de `retention_days`. Antes, apagar la
+  captura dejaba la retención muda en silencio.
 - **Los tres dictámenes sobre un par van en UNA llamada**
   (`DecisionProvider.decideTriplet`, implementado en el provider TypeSafe):
   medido, 2,6 llamadas por record porque en un hub personal todo se parece a

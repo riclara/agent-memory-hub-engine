@@ -171,7 +171,8 @@ amh doctor            # línea de estado de ingesta y de retención
 ```
 
 `retention_days: 0` desactiva el archivado; `enabled: false` apaga la captura
-automática (el botón del dashboard sigue disponible).
+automática (el botón del dashboard sigue disponible). Son **independientes**:
+podés apagar la captura y seguir archivando lo viejo.
 
 ## 8. Retención: tiering con archivo restaurable (nada se borra)
 
@@ -218,6 +219,14 @@ Detalles de implementación que importan:
 - **Lo que se pierde mientras está archivado**: el FTS del raw (la columna
   `tsv` se genera desde `text`) y ver el texto en la UI. Recuperable en un
   click, y el vector sigue ahí.
+- **El archivo NO achica la base**: medido con 2.074 raws → `base` 103 MB →
+  110 MB (el UPDATE deja tuplas muertas). Un `VACUUM FULL raw_entries` la
+  dejó en **32 MB**. En régimen normal autovacuum reutiliza ese espacio (la
+  base deja de crecer), pero no lo devuelve al disco: si necesitás achicar,
+  hace falta un `VACUUM FULL` en ventana (lo bloquea).
+- **`enabled` NO apaga la retención**: `config.ingest.enabled` gatea solo la
+  captura; el archivado depende de `retention_days`. (Bug encontrado en el
+  E2E: con `enabled:false` la retención quedaba muda.)
 
 ## 9. Lo que falta (y lo que ya no)
 

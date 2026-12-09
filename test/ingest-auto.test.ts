@@ -99,7 +99,7 @@ describe("config.ingest: política persistida", () => {
 });
 
 describe("runAutoIngest: se mantiene solo", () => {
-  it("con enabled=false no hace nada", async () => {
+  it("con enabled=false NO ingiere (la retención sigue su curso)", async () => {
     await seedPiSession("/proj/a", "s1", "2026-12-01T10:00:00Z");
     await setConfig(store.pg, "ingest", { enabled: false });
     const r = await runAutoIngest({
@@ -108,8 +108,11 @@ describe("runAutoIngest: se mantiene solo", () => {
       dataDir: path.join(home, "data"),
       home,
     });
-    expect(r.skipped).toBe(true);
+    // La captura está apagada: no ingiere nada.
+    expect(r.ingest).toBeNull();
     expect(await count("SELECT count(*)::int AS n FROM raw_entries")).toBe(0);
+    // Pero la retención (default 180 días) sigue activa: no está skipped.
+    expect(r.skipped).toBe(false);
   });
 
   it("con enabled=true ingiere los turnos nuevos", async () => {
@@ -409,5 +412,45 @@ describe("include_origins: puesta en marcha acotada a un proyecto", () => {
     expect(r.ingest?.filtered).toBe(1);
     const rows = await store.pg.query<{ origin: string }>("SELECT origin FROM raw_entries");
     expect(rows.rows[0].origin).toBe("pi:/proj/quiero");
+  });
+});
+
+describe("retención independiente de la captura (bug del E2E)", () => {
+  it("enabled=false NO apaga la retención", async () => {
+    await seedPiSession("/proj/a", "s1", "2026-12-01T10:00:00Z");
+    // Primero se ingesta con la captura activa.
+    await runAutoIngest({
+      pg: store.pg,
+      embeddings,
+      dataDir: path.join(home, "data"),
+      home,
+    });
+    await store.pg.query(
+      "UPDATE raw_entries SET created_at = now() - interval '30 days'",
+    );
+    // Ahora se apaga la CAPTURA y se pide retención de 1 día.
+    await setConfig(store.pg, "ingest", { enabled: false, retention_days: 1 });
+    const r = await runAutoIngest({
+      pg: store.pg,
+      embeddings,
+      dataDir: path.join(home, "data"),
+      home,
+    });
+    expect(r.ingest).toBeNull(); // no ingirió: la captura está apagada
+    expect(r.retention?.archived).toBe(1); // pero SÍ archivó
+    expect(r.skipped).toBe(false);
+  });
+
+  it("enabled=false + retention_days=0 → no hace nada", async () => {
+    await setConfig(store.pg, "ingest", { enabled: false, retention_days: 0 });
+    const r = await runAutoIngest({
+      pg: store.pg,
+      embeddings,
+      dataDir: path.join(home, "data"),
+      home,
+    });
+    expect(r.skipped).toBe(true);
+    expect(r.ingest).toBeNull();
+    expect(r.retention).toBeNull();
   });
 });

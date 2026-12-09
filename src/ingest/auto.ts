@@ -110,7 +110,14 @@ export async function runAutoIngest(
   const phases = opts.phases ?? "both";
   const log = deps.log ?? (() => {});
   const policy = await readIngestPolicy(deps.pg);
-  if (!policy.enabled && opts.force !== true) {
+  // `enabled` gatea SOLO la captura; la retención depende de `retention_days`.
+  // Antes, apagar la captura apagaba también el archivado en silencio (bug
+  // encontrado en el E2E: `enabled:false` → retention null).
+  const phaseIngest = phases === "both" || phases === "ingest";
+  const phaseRetention = phases === "both" || phases === "retention";
+  const wantsIngest = phaseIngest && (policy.enabled || opts.force === true);
+  const wantsRetention = phaseRetention && policy.retentionDays > 0;
+  if (!wantsIngest && !wantsRetention) {
     return { skipped: true, policy, ingest: null, retention: null };
   }
 
@@ -122,7 +129,7 @@ export async function runAutoIngest(
       : undefined;
 
   let ingest: BackfillSummary | null = null;
-  if (phases === "both" || phases === "ingest") {
+  if (wantsIngest) {
     ingest = await runBackfill(
       { pg: deps.pg, embeddings: deps.embeddings, agentId: deps.agentId },
       {
@@ -146,7 +153,7 @@ export async function runAutoIngest(
   }
 
   let retention: ArchiveSummary | null = null;
-  if ((phases === "both" || phases === "retention") && policy.retentionDays > 0) {
+  if (wantsRetention) {
     retention = await archiveOldRaws(deps.pg as never, {
       dataDir: deps.dataDir,
       olderThanDays: policy.retentionDays,
