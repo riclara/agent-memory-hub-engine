@@ -1160,6 +1160,9 @@ async function runTracks(
   }
   const records = await cur.listRecordsForCurator(100);
 
+  // La ventana narrativa: lo ÚNICO que el LLM ve. Sirve para no borrar
+  // evidencia de records que no tuvo a la vista (ver update de tracks).
+  const ventana = new Set(records.map((r) => r.id));
   const existing = await cur.listTracksLite();
   const proposals = await llm.consolidateTracks(
     // P2-11: el input lleva state (learning = tentativo en el prompt).
@@ -1214,7 +1217,15 @@ async function runTracks(
       // P1-7: validar uuids del LLM antes de la query (un id no-UUID
       // tumbaría la transacción entera) y reemplazar la evidencia.
       const validos = await c.filterExistingRecordIds(p.record_ids ?? []);
-      await c.replaceTrackEvidence(p.id as string, validos);
+      // E2E dic2026: el LLM solo vio la ventana (100 records). Reemplazar
+      // la evidencia a secas borraba los links a records viejos que nunca
+      // estuvieron en el prompt: en un hub grande la evidencia se erosionaba
+      // en cada corrida. Se conserva lo que el LLM no pudo juzgar y se
+      // reemplaza el resto (su dictamen sobre lo que SÍ vio se respeta).
+      const previos = await c.listTrackEvidenceIds(p.id as string);
+      const fueraDeVentana = previos.filter((id) => !ventana.has(id));
+      const fusion = [...new Set([...fueraDeVentana, ...validos])];
+      await c.replaceTrackEvidence(p.id as string, fusion);
       resumen.tracks_actualizados += 1;
     }
     for (const { p, vec } of nuevasConVec) {

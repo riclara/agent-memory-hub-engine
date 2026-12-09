@@ -120,6 +120,12 @@
   de si el hub tiene la ingesta cableada y del estado real (`ingest_state`):
   `pendiente` → `listo` cuando hay raws ingeridos, con `raws ingeridos` y
   `última pasada`. El banner de «siguiente paso» también lo incluye.
+- **La ventana narrativa es determinista y no erosiona evidencia** (2 bugs
+  del E2E): tracks/profile ordenan por `(updated_at DESC, id DESC)` porque la
+  ingesta inserta lotes con el mismo timestamp (43 grupos empatados medidos);
+  y actualizar un track ya no borra los links a records que el LLM no vio
+  (antes, con 440 records, 344 quedaban fuera del prompt y perdían su
+  evidencia en cada corrida).
 - **`config.ingest.enabled` ya no apaga la retención** (bug del E2E): gatea
   solo la captura; el archivado depende de `retention_days`. Antes, apagar la
   captura dejaba la retención muda en silencio.

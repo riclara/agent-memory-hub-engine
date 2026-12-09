@@ -2084,3 +2084,35 @@ describe("curador: decideTriplet (una llamada para los tres dictámenes)", () =>
     ]);
   });
 });
+
+describe("E2E dic2026: la ventana narrativa no borra evidencia que el LLM no vio", () => {
+  it("con >100 records, el link a un record fuera de la ventana sobrevive", async () => {
+    // 101 records: el más viejo queda FUERA de la ventana de tracks (100).
+    const viejo = await service.remember({ texto: "hecho viejo fuera de ventana", tipo: "fact" });
+    for (let i = 0; i < 100; i += 1) {
+      await service.remember({ texto: `hecho reciente ${i}`, tipo: "fact" });
+    }
+    const trackId = crypto.randomUUID();
+    await store.pg.query(
+      "INSERT INTO topic_tracks (id, title, summary, narrative) VALUES ($1, 't', 's', 'n')",
+      [trackId],
+    );
+    await store.pg.query(
+      "INSERT INTO track_evidence (track_id, record_id) VALUES ($1, $2)",
+      [trackId, viejo.id],
+    );
+    // El LLM ve solo la ventana y propone el track con un record reciente.
+    const reciente = await service.remember({ texto: "hecho reciente extra", tipo: "fact" });
+    llm.trackProposals = [
+      { id: trackId, titulo: "t", resumen: "s", narrativa: "n", record_ids: [reciente.id] },
+    ];
+    await runCurator(deps(), { tareas: ["tracks"] });
+    const ev = await store.pg.query<{ record_id: string }>(
+      "SELECT record_id FROM track_evidence WHERE track_id = $1 ORDER BY record_id",
+      [trackId],
+    );
+    const ids = ev.rows.map((r) => r.record_id);
+    expect(ids).toContain(reciente.id); // lo que vio, sí
+    expect(ids).toContain(viejo.id); // lo que no vio, se conserva
+  });
+});

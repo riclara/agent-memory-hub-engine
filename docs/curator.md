@@ -169,9 +169,13 @@ de insertarse (misma ronda o la siguiente).
 - **Tracks**: consolida records relacionados en ≤20 topic tracks
   (titulo, resumen, narrativa MD). Evidencia vía `track_evidence`.
   Actualiza existentes o crea; no borra tracks (archivo = fase 2).
+  Ventana de trabajo: los **100 records más recientes** (`updated_at DESC, id
+  DESC`, determinista). Lo que queda fuera se conserva vía la evidencia
+  previa del track: si el LLM no lo vio, no puede haber decidido quitarlo.
 - **Profile**: revisa el contenido actual bajo budget de largo; si la
   salida no valida (longitud/formato), se descarta y queda la versión
-  anterior (`profile_history.valid=false`, D7/schema §10).
+  anterior (`profile_history.valid=false`, D7/schema §10). Ventana de
+  trabajo: los **50 records más recientes**.
 
 ## Jobs y operación
 

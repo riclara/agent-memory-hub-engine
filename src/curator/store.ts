@@ -230,6 +230,15 @@ export class CuratorStore {
    * MENOS evidencia no conserve la vieja. Corre dentro de la tx que
    * actualiza el track.
    */
+  /** Ids de records ya enlazados a un track (para fusionar evidencia). */
+  async listTrackEvidenceIds(trackId: string): Promise<string[]> {
+    const res = await this.exec.query<{ record_id: string }>(
+      "SELECT record_id FROM track_evidence WHERE track_id = $1",
+      [trackId],
+    );
+    return res.rows.map((r) => r.record_id);
+  }
+
   async replaceTrackEvidence(
     trackId: string,
     recordIds: string[],
@@ -291,9 +300,13 @@ export class CuratorStore {
     }
     const list = estados.map((e) => `'${e}'`).join(", ");
     const res = await this.exec.query<RecordLiteRow>(
+      // Desempate por id: la ingesta inserta lotes enteros con el MISMO
+      // `updated_at`, así que sin tiebreaker la "ventana de 100" cambia de
+      // corrida en corrida (medido en el E2E: 4 links de evidencia quedaban
+      // justo fuera de la ventana recalculada sobre los mismos datos).
       `SELECT id, text, type, state FROM records
        WHERE state IN (${list})
-       ORDER BY updated_at DESC LIMIT $1`,
+       ORDER BY updated_at DESC, id DESC LIMIT $1`,
       [limit],
     );
     return res.rows;

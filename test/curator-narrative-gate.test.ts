@@ -196,3 +196,31 @@ describe("P2-11: prompt real (fetch stub) — state en el JSON y tentativa en sy
     expect(user.records[0]).toMatchObject({ state: "learning" });
   });
 });
+
+describe("ventana narrativa determinista (E2E dic2026)", () => {
+  it("con `updated_at` empatados, la ventana no cambia entre llamadas", async () => {
+    // La ingesta inserta lotes con el MISMO updated_at (medido en el corpus
+    // real: 43 grupos empatados, hasta 22 records con el mismo timestamp).
+    // Sin desempate por id, el LIMIT corta en un borde arbitrario y cada
+    // corrida de tracks puede ver un conjunto distinto → la evidencia se
+    // erosiona. Ojo: este test es una GUARDIA del invariante, no una
+    // reproducción del bug: PGlite devuelve orden estable con la tabla chica,
+    // así que también pasa con el SQL viejo. La justificación del fix son las
+    // 43 grupos empatados medidos en el corpus real y el precedente de
+    // `listRawAfter`, que ya ordena por `(created_at, id)`.
+    const ids: string[] = [];
+    for (let i = 0; i < 8; i += 1) {
+      ids.push(await insertRecordWithState(`record empatado ${i}`, "learning"));
+    }
+    await store.pg.query(
+      `UPDATE records SET updated_at = timestamptz '2026-12-01 10:00:00+00'
+       WHERE id = ANY($1::uuid[])`,
+      [ids],
+    );
+    const cur = new CuratorStore(store.pg as unknown as SqlExecutor);
+    const a = (await cur.listRecordsForCurator(4)).map((r) => r.id);
+    const b = (await cur.listRecordsForCurator(4)).map((r) => r.id);
+    expect(a).toEqual(b); // misma ventana en dos llamadas
+    expect(a).toHaveLength(4);
+  });
+});
