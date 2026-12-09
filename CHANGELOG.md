@@ -120,6 +120,11 @@
   de si el hub tiene la ingesta cableada y del estado real (`ingest_state`):
   `pendiente` → `listo` cuando hay raws ingeridos, con `raws ingeridos` y
   `última pasada`. El banner de «siguiente paso» también lo incluye.
+- **Medición de la migración a bge-m3** (sobre una copia del corpus real):
+  4,35 s por raw de 6.000 caracteres, **1,8 GB de RSS pico**, ~4,5 h para
+  3.714 raws (contra ~8 min de MiniLM). El costo de bge-m3 es la **ingesta**,
+  no la búsqueda. `reindex` distingue ahora filas *pendientes* de *archivadas*
+  (antes las llamaba a todas "archivadas").
 - **`amh reindex`**: cambio de modelo de embeddings con migración de dimensión
   (DDL + re-embebido reanudable + sellado del índice al final). Incluye
   `--dry-run`, `--limit` para cortar en tandas y log de RSS.

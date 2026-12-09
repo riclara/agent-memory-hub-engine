@@ -196,14 +196,23 @@ async function reembed(
   // Restituir NOT NULL sólo si NO queda ninguna fila sin vector: un raw
   // archivado (text vacío) legítimamente no tiene, y forzarlo rompería.
   if (notNull) {
-    const rest = await pg.query<{ n: number }>(
-      `SELECT count(*) FILTER (WHERE embedding IS NULL)::int AS n FROM ${table}`,
+    // Distinguir dos cosas MUY distintas que dejaron la fila sin vector:
+    // pendientes (texto hay, se embeben en la próxima corrida) y archivadas
+    // por retención (el texto vive en el gzip; no se pueden embeber sin
+    // restaurarlas). Decir "archivadas" de las pendientes era falso.
+    const rest = await pg.query<{ pend: number; arch: number }>(
+      `SELECT
+         count(*) FILTER (WHERE embedding IS NULL AND coalesce(${source}, '') <> '')::int AS pend,
+         count(*) FILTER (WHERE embedding IS NULL AND coalesce(${source}, '') = '')::int AS arch
+       FROM ${table}`,
     );
-    if ((rest.rows[0]?.n ?? 0) === 0) {
+    const pend = rest.rows[0]?.pend ?? 0;
+    const arch = rest.rows[0]?.arch ?? 0;
+    if (pend === 0 && arch === 0) {
       await pg.query(`ALTER TABLE ${table} ALTER COLUMN embedding SET NOT NULL`);
     } else {
       opts.log(
-        `· ${table}: quedan ${rest.rows[0].n} filas sin vector (archivadas); la columna queda nullable`,
+        `· ${table}: ${pend} pendientes y ${arch} archivadas sin vector; la columna queda nullable`,
       );
     }
   }

@@ -369,12 +369,18 @@ amh reindex --model bge-m3               # DDL + re-embebido + sellado
 sudo systemctl start agent-memory-hub
 ```
 
-**Memoria y tiempo** (medido en la máquina de desarrollo, CPU):
+**Memoria y tiempo** (medido en la máquina de desarrollo, CPU, corpus real de
+3.714 raws con p50 3.709 caracteres):
 
-| modelo | RSS del reindex | tiempo por raw largo (6.000 chars) | corpus de 3.714 raws |
+| modelo | RSS pico | por raw | corpus de 3.714 raws |
 |---|---|---|---|
-| MiniLM 384d | ~600 MB | ~0,12 s | ~10 min |
-| bge-m3 1024d | ~1,4 GB | ~4 s | ~3 h |
+| MiniLM 384d | ~600 MB | ~0,12 s | **~8 min** |
+| bge-m3 1024d | **1,8 GB** | **4,35 s** | **~4,5 h** |
+
+El costo de bge-m3 no es la búsqueda (226 ms): es la **ingesta**. Afecta al
+reindex inicial y a la ingesta incremental (un día de sesiones ≈ 50 raws ≈
+3,6 min en vez de 6 s). Es el precio de +6,1 puntos de R@5 y +10,4 de R@1 en
+el corpus en español.
 
 Para máquinas compartidas, cortá en tandas con `--limit` y lote chico: cada
 corrida continúa donde quedó.
