@@ -1302,6 +1302,8 @@ export function createUiApp(
           apiKey: b.api_key,
           timeoutMs: b.timeout_ms,
           modelId: b.model_id,
+          // Checkbox: ausente = desmarcado (misma semántica que el resto).
+          fallbackLocal: b.fallback_local === "1",
           vectorizeBatch: b.vectorize_batch,
           // El formulario pide MINUTOS; la config guarda ms.
           vectorizeIntervalMs:
@@ -1318,6 +1320,7 @@ export function createUiApp(
             url: b.url ?? "",
             timeout_ms: b.timeout_ms ?? "",
             model_id: b.model_id ?? "",
+            fallback_local: b.fallback_local === "1",
             vectorize_batch: b.vectorize_batch ?? "",
             vectorize_interval_ms: b.vectorize_interval_ms ?? "",
           },

@@ -141,8 +141,16 @@ describe("embeddings HTTP", () => {
   });
 
   it("la factory despacha por provider y el default es local", () => {
+    // Con provider http la factory envuelve con respaldo local (ver el bloque
+    // de fallback): el HTTP puro se obtiene con `fallback_local: false`.
     const http = createEmbeddingProvider(
-      { model_id: "bge-m3", dim: 1024, provider: "http", url: baseUrl },
+      {
+        model_id: "bge-m3",
+        dim: 1024,
+        provider: "http",
+        url: baseUrl,
+        fallback_local: false,
+      },
       "/tmp",
     );
     expect(http).toBeInstanceOf(HttpEmbeddingProvider);
@@ -192,5 +200,104 @@ describe("validación de config.embedding con provider http", () => {
         typo: 1,
       }),
     ).toContain('config.embedding: clave desconocida "typo"');
+  });
+});
+
+describe("fallback local cuando el servidor falla", () => {
+  /** Provider local fake, mismo modelo y dimensión que el remoto. */
+  const localFake = (llamadas: { n: number }) => ({
+    modelId: "bge-m3",
+    dim: 4,
+    embed: async (texts: string[]) => {
+      llamadas.n += 1;
+      return texts.map(() => Float32Array.from([0, 1, 0, 0]));
+    },
+  });
+
+  it("si el remoto falla, devuelve el vector local (mismo modelo)", async () => {
+    const { FallbackEmbeddingProvider } = await import("../src/embeddings/fallback.js");
+    responder = () => ({ status: 500, json: { error: "boom" } });
+    const llamadas = { n: 0 };
+    const avisos: unknown[] = [];
+    const p = new FallbackEmbeddingProvider(
+      provider(),
+      localFake(llamadas),
+      { onFallback: (e) => avisos.push(e) },
+    );
+    const vecs = await p.embed(["hola", "chau"]);
+    expect(vecs).toHaveLength(2);
+    expect(Array.from(vecs[0])).toEqual([0, 1, 0, 0]);
+    expect(llamadas.n).toBe(1);
+    expect(avisos).toHaveLength(1); // avisa una sola vez
+  });
+
+  it("con el remoto sano no toca el local", async () => {
+    const { FallbackEmbeddingProvider } = await import("../src/embeddings/fallback.js");
+    const llamadas = { n: 0 };
+    const p = new FallbackEmbeddingProvider(provider(), localFake(llamadas));
+    const vecs = await p.embed(["uno"]);
+    expect(llamadas.n).toBe(0);
+    expect(Array.from(vecs[0])).toEqual([1, 2, 3, 4]);
+  });
+
+  it("cortocircuita tras 2 fallos y deja de intentar el remoto", async () => {
+    const { FallbackEmbeddingProvider } = await import("../src/embeddings/fallback.js");
+    let intentos = 0;
+    responder = () => {
+      intentos += 1;
+      return { status: 503, json: {} };
+    };
+    let t = 0;
+    const p = new FallbackEmbeddingProvider(provider(), localFake({ n: 0 }), {
+      now: () => t,
+      cooldownMs: 1000,
+    });
+    await p.embed(["a"]); // falla 1
+    await p.embed(["b"]); // falla 2 → cortocircuito
+    const trasDos = intentos;
+    await p.embed(["c"]); // dentro del cooldown: no debería llamar al remoto
+    expect(intentos).toBe(trasDos);
+    t = 2000; // pasa el cooldown
+    await p.embed(["d"]);
+    expect(intentos).toBe(trasDos + 1);
+  });
+
+  it("rechaza envolver providers con modelo o dimensión distintos", async () => {
+    const { FallbackEmbeddingProvider } = await import("../src/embeddings/fallback.js");
+    expect(
+      () =>
+        new FallbackEmbeddingProvider(provider(), {
+          modelId: "otro-modelo",
+          dim: 4,
+          embed: async () => [],
+        }),
+    ).toThrow(/fallback incompatible/);
+    expect(
+      () =>
+        new FallbackEmbeddingProvider(provider(), {
+          modelId: "bge-m3",
+          dim: 8,
+          embed: async () => [],
+        }),
+    ).toThrow(/fallback incompatible/);
+  });
+
+  it("la factory envuelve el HTTP con respaldo local salvo fallback_local=false", () => {
+    const conFallback = createEmbeddingProvider(
+      { model_id: "bge-m3", dim: 1024, provider: "http", url: baseUrl },
+      "/tmp",
+    );
+    expect(conFallback.constructor.name).toBe("FallbackEmbeddingProvider");
+    const sinFallback = createEmbeddingProvider(
+      {
+        model_id: "bge-m3",
+        dim: 1024,
+        provider: "http",
+        url: baseUrl,
+        fallback_local: false,
+      },
+      "/tmp",
+    );
+    expect(sinFallback.constructor.name).toBe("HttpEmbeddingProvider");
   });
 });

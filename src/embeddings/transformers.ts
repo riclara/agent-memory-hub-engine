@@ -13,6 +13,7 @@ import {
   splitWindows,
 } from "./catalog.js";
 import { HttpEmbeddingProvider } from "./http.js";
+import { FallbackEmbeddingProvider, LazyEmbeddingProvider } from "./fallback.js";
 
 /**
  * Mapa de nombres canónicos (config) → repos de transformers.js.
@@ -143,17 +144,35 @@ export function createEmbeddingProvider(
     api_key?: string;
     timeout_ms?: number;
     max_chars?: number;
+    /** Con provider http: si el servidor falla, calcular local (default true). */
+    fallback_local?: boolean;
   },
   cacheDir: string,
 ): EmbeddingProvider {
   if (config.provider === "http") {
-    return new HttpEmbeddingProvider({
+    const remoto = new HttpEmbeddingProvider({
       model_id: config.model_id,
       dim: config.dim,
       url: config.url ?? "",
       api_key: config.api_key,
       timeout_ms: config.timeout_ms,
       max_chars: config.max_chars,
+    });
+    if (config.fallback_local === false) return remoto;
+    // Respaldo local del MISMO modelo, construido en el primer fallo (cargar
+    // bge-m3 in-process son ~2 s y ~1,2 GB: no se paga si el remoto anda).
+    const local = new LazyEmbeddingProvider(
+      config.model_id,
+      config.dim,
+      () => new TransformersEmbeddingProvider(config.model_id, config.dim, cacheDir),
+    );
+    return new FallbackEmbeddingProvider(remoto, local, {
+      onFallback: (err) => {
+        console.warn(
+          `[amh] embeddings: el servidor no responde (${err instanceof Error ? err.message : String(err)}). ` +
+            `Se usa el modelo local (${config.model_id}). Revisá la URL en /ui/config → Embeddings.`,
+        );
+      },
     });
   }
   return new TransformersEmbeddingProvider(

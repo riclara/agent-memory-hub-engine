@@ -46,6 +46,8 @@ export interface EmbeddingSettings {
   timeout_ms: number | null;
   /** Modelo elegido en la UI y todavía sin aplicar (requiere `amh reindex`). */
   next: { model_id: string; dim: number } | null;
+  /** Con provider http: si el servidor falla, calcular local. */
+  fallbackLocal: boolean;
   /** Catálogo de modelos disponibles con su dimensión. */
   available: { model_id: string; dim: number; active: boolean }[];
 }
@@ -348,6 +350,8 @@ export class SettingsService {
         url: embedding?.url ?? "",
         timeout_ms: embedding?.timeout_ms ?? null,
         next: (embeddingNext as { model_id: string; dim: number } | undefined) ?? null,
+        fallbackLocal: (embedding as { fallback_local?: boolean } | null)
+          ?.fallback_local !== false,
         available: Object.entries(EMBED_MODEL_DIMS).map(([id, dim]) => ({
           model_id: id,
           dim,
@@ -713,6 +717,7 @@ export class SettingsService {
     vectorizeIntervalMs?: number | string;
     /** Modelo elegido en la UI. Si difiere del activo, queda APLAZADO. */
     modelId?: string;
+    fallbackLocal?: string | boolean;
   }): Promise<void> {
     const current =
       ((await getConfig(this.pg, "embedding")) as Record<string, unknown> | null) ??
@@ -736,6 +741,13 @@ export class SettingsService {
         current.vectorize_interval_ms,
       ),
     };
+    if (input.fallbackLocal !== undefined) {
+      next.fallback_local =
+        input.fallbackLocal === true ||
+        input.fallbackLocal === "1" ||
+        input.fallbackLocal === "true" ||
+        input.fallbackLocal === "on";
+    }
     if (provider === "local") {
       delete next.url;
       delete next.timeout_ms;

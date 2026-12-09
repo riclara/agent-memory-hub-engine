@@ -209,6 +209,7 @@ export function validateEmbeddingValue(value: unknown): string[] {
     vectorize_batch?: unknown;
     vectorize_interval_ms?: unknown;
     embedding_next?: unknown;
+    fallback_local?: unknown;
   } | null;
   if (
     !embedding ||
@@ -263,6 +264,12 @@ export function validateEmbeddingValue(value: unknown): string[] {
       ) {
         errors.push("config.embedding.api_key debe ser string");
       }
+      if (
+        embedding?.fallback_local !== undefined &&
+        typeof embedding.fallback_local !== "boolean"
+      ) {
+        errors.push("config.embedding.fallback_local debe ser booleano");
+      }
     }
   }
   // Goteo en background: cuántos vectores por tanda y cada cuánto.
@@ -313,7 +320,8 @@ export function validateEmbeddingValue(value: unknown): string[] {
   for (const k of Object.keys(embedding ?? {})) {
     if (
       !["model_id", "dim", "provider", "url", "api_key", "timeout_ms", "max_chars",
-        "vectorize_batch", "vectorize_interval_ms", "embedding_next"].includes(k)
+        "vectorize_batch", "vectorize_interval_ms", "embedding_next",
+        "fallback_local"].includes(k)
     ) {
       errors.push(`config.embedding: clave desconocida "${k}"`);
     }

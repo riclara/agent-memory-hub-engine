@@ -220,3 +220,40 @@ describe("/ui/config · modelo y goteo", () => {
     expect(cfg.embedding_next).toBeUndefined();
   });
 });
+
+describe("/ui/config · respaldo local", () => {
+  it("viene activado por defecto y se puede apagar", async () => {
+    const a = app();
+    let html = await (
+      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+    ).text();
+    expect(html).toContain("si el servidor falla, calcular en esta máquina");
+    // Por defecto el checkbox está marcado.
+    expect(html).toMatch(/name="fallback_local"[^>]*checked/);
+
+    const post = (body: Record<string, string>) =>
+      a.request("/ui/config/embedding", {
+        method: "POST",
+        headers: {
+          Host: "127.0.0.1:8787",
+          "Content-Type": "application/x-www-form-urlencoded",
+          Origin: "http://127.0.0.1:8787",
+        },
+        body: new URLSearchParams(body).toString(),
+      });
+    // Sin el campo = desmarcado = apagado.
+    await post({
+      csrf: await csrf(a),
+      provider: "http",
+      url: "http://pico:4000/v1",
+    });
+    const cfg = (await getConfig(store.pg, "embedding")) as {
+      fallback_local?: boolean;
+    };
+    expect(cfg.fallback_local).toBe(false);
+    html = await (
+      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+    ).text();
+    expect(html).not.toMatch(/name="fallback_local"[^>]*checked/);
+  });
+});

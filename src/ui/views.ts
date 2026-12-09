@@ -1071,6 +1071,7 @@ export interface SettingsFormValues {
     model_id: string;
     vectorize_batch: string;
     vectorize_interval_ms: string;
+    fallback_local: boolean;
   };
   search?: {
     min_similarity: string;
@@ -1175,6 +1176,7 @@ export function settingsView(
     model_id: s.embedding.model_id,
     vectorize_batch: String(s.vectors.batch),
     vectorize_interval_ms: String(s.vectors.interval_ms),
+    fallback_local: s.embedding.fallbackLocal,
   };
   const search = v.search ?? {
     min_similarity: String(s.search.min_similarity),
@@ -1435,6 +1437,11 @@ export function settingsView(
           placeholder: "http://pico:4000/v1",
           hint: "Sólo si elegís servidor. Debe exponer POST /embeddings.",
         })}
+        ${check({
+          name: "fallback_local",
+          label: "si el servidor falla, calcular en esta máquina",
+          checked: embedding.fallback_local,
+        })}
         ${apiKeyField(s.embedding.hasApiKey, "API key del servidor (opcional)")}
         ${field({
           label: "Timeout (ms)",
@@ -1444,6 +1451,8 @@ export function settingsView(
           min: 1000,
           hint: "Default 120000. Lotes grandes en un servidor lento tardan.",
         })}
+        <p class="hint">Con el respaldo local activo, si el servidor no responde
+          el hub calcula con el mismo modelo acá (tarda más, pero no falla).</p>
         <p class="hint">Cambiar de <strong>modelo</strong> o de dimensión no se
           hace acá: exige migrar el esquema y re-vectorizar. Se hace con el hub
           parado: <code>amh reindex --model &lt;id&gt;</code>.</p>
