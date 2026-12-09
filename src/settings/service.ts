@@ -647,6 +647,81 @@ export class SettingsService {
     return { result, connection: { url, apiKey } };
   }
 
+  /**
+   * Descubre qué modelos del endpoint sirven para EMBEDDINGS y con qué
+   * dimensión.
+   *
+   * `GET /models` de LiteLLM/vLLM lista también los de chat, así que no alcanza
+   * con listar: se prueba `POST /embeddings` con un texto mínimo por candidato
+   * (acotado) y se queda con los que responden. La dimensión descubierta es la
+   * que después se guarda: el catálogo local no aplica a modelos remotos.
+   */
+  async lookupEmbeddingModels(input: {
+    url?: string;
+    apiKey?: string;
+  }): Promise<{
+    models: { model_id: string; dim: number }[];
+    detail: string;
+    url: string;
+    apiKey: string;
+  }> {
+    const cfg =
+      ((await getConfig(this.pg, "embedding")) as {
+        url?: string;
+        api_key?: string;
+      } | null) ?? {};
+    const url = text(input.url) || (cfg.url ?? "").trim();
+    const errors: string[] = [];
+    if (!url) errors.push("Ingresá la URL del servidor para listar modelos");
+    if (url && !/^https?:\/\//.test(url)) errors.push("config.embedding.url inválida");
+    if (errors.length > 0) throw validationError(errors);
+    const typed = text(input.apiKey);
+    const apiKey = typed ? typed : url === (cfg.url ?? "").trim() ? (cfg.api_key ?? "") : "";
+    const listado = await listModels({
+      url,
+      apiKey,
+      allowedHosts: await this.probeAllowedHosts(),
+    });
+    if (!listado.ok) {
+      throw new ToolError("validation", listado.detail);
+    }
+    const base = url.replace(/\/+$/, "");
+    const models: { model_id: string; dim: number }[] = [];
+    for (const id of listado.models.slice(0, 12)) {
+      try {
+        const res = await fetch(`${base}/embeddings`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+          },
+          body: JSON.stringify({ model: id, input: ["prueba"] }),
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (!res.ok) continue;
+        const json = (await res.json()) as { data?: { embedding?: unknown }[] };
+        const vec = json.data?.[0]?.embedding;
+        if (Array.isArray(vec) && vec.length > 0) {
+          models.push({ model_id: id, dim: vec.length });
+        }
+      } catch {
+        // Un modelo de chat no responde a /embeddings: se descarta.
+      }
+    }
+    if (models.length === 0) {
+      throw new ToolError(
+        "validation",
+        `${listado.detail}, pero ninguno respondió a /embeddings. ¿El servidor tiene un modelo de embeddings cargado?`,
+      );
+    }
+    return {
+      models,
+      detail: `${listado.detail}: ${models.length} modelo(s) de embeddings`,
+      url,
+      apiKey,
+    };
+  }
+
   /** Guarda el horario del curador (cron + enabled). */
   async updateSchedule(input: ScheduleUpdateInput): Promise<void> {
     const current =
@@ -717,6 +792,8 @@ export class SettingsService {
     vectorizeIntervalMs?: number | string;
     /** Modelo elegido en la UI. Si difiere del activo, queda APLAZADO. */
     modelId?: string;
+    /** Dimensión del modelo cuando no está en el catálogo local (remoto). */
+    modelDim?: number;
     fallbackLocal?: string | boolean;
   }): Promise<void> {
     const current =
@@ -763,10 +840,12 @@ export class SettingsService {
         // legado que ya no está en la lista.
         delete next.embedding_next;
       } else {
-        const dim = EMBED_MODEL_DIMS[input.modelId];
-        if (dim === undefined) {
+        // Modelo del catálogo: la dim es conocida. Modelo remoto descubierto:
+        // la dim viene del probe (por eso se acepta explícita).
+        const dim = EMBED_MODEL_DIMS[input.modelId] ?? input.modelDim;
+        if (dim === undefined || !Number.isInteger(dim) || dim <= 0) {
           throw validationError([
-            `modelo desconocido: ${input.modelId}. Conocidos: ${Object.keys(EMBED_MODEL_DIMS).join(", ")}`,
+            `modelo desconocido: ${input.modelId}. Si es un modelo remoto, elegilo desde «Detectar modelos del servidor».`,
           ]);
         }
         next.embedding_next = { model_id: input.modelId, dim };

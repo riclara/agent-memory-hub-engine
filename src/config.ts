@@ -299,12 +299,18 @@ export function validateEmbeddingValue(value: unknown): string[] {
     if (typeof n !== "object" || Array.isArray(n)) {
       errors.push("config.embedding.embedding_next inválido (objeto)");
     } else {
-      if (
-        typeof n.model_id !== "string" ||
-        !(n.model_id in EMBED_MODEL_DIMS)
+      // Un modelo remoto no tiene por qué estar en el catálogo local: si trae
+      // dimensión explícita (descubierta del servidor) es válido. Los conocidos
+      // se validan además contra el catálogo para no guardar dims absurdas.
+      if (typeof n.model_id !== "string" || n.model_id.trim() === "") {
+        errors.push("config.embedding.embedding_next.model_id falta o está vacío");
+      } else if (
+        n.model_id in EMBED_MODEL_DIMS &&
+        isFiniteNumber(n.dim) &&
+        n.dim !== EMBED_MODEL_DIMS[n.model_id]
       ) {
         errors.push(
-          `config.embedding.embedding_next.model_id desconocido (${String(n.model_id)}). Conocidos: ${Object.keys(EMBED_MODEL_DIMS).join(", ")}`,
+          `config.embedding.embedding_next.dim no coincide con el catálogo para ${n.model_id} (${EMBED_MODEL_DIMS[n.model_id]}d)`,
         );
       }
       if (!isFiniteNumber(n.dim) || !Number.isInteger(n.dim) || n.dim <= 0) {

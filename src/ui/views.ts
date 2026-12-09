@@ -91,6 +91,14 @@ function pageHead(opts: {
 </div>`;
 }
 
+/** Dimensión del modelo elegido en la lista descubierta (hidden del form). */
+function hashDim(
+  models: { model_id: string; dim: number }[],
+  elegido: string,
+): string {
+  return String(models.find((m) => m.model_id === elegido)?.dim ?? "");
+}
+
 function keywordsLine(keywords: string[]): string {
   if (!keywords || keywords.length === 0) return "";
   return `<span class="kw">${keywords.map((k) => esc(k)).join(", ")}</span>`;
@@ -249,6 +257,57 @@ function vectorsBlock(s: SettingsSnapshot): string {
     ${s.vectors.pending === 0 ? "No hay nada pendiente." : `Pendientes en total: ${s.vectors.pending.toLocaleString("es-AR")}.`}
     Para forzar una tanda: <code>amh vectorize</code> con el hub parado, o
     <code>amh reindex</code> para todo.</p>`;
+}
+
+/**
+ * Campos que sólo tienen sentido con `provider: http`.
+ *
+ * Se renderizan como FRAGMENTO aparte para que el `<select>` de provider los
+ * muestre/oculte con htmx (sin JS propio y sin recargar la página): el campo
+ * de URL no existe si los vectores se calculan acá.
+ */
+export function embeddingServerFields(opts: {
+  provider: "local" | "http";
+  url: string;
+  timeout_ms: string;
+  fallback_local: boolean;
+  hasApiKey: boolean;
+  hidden?: Record<string, string>;
+  csrf?: string;
+}): string {
+  if (opts.provider !== "http") {
+    return `<p class="hint">Los vectores se calculan en esta máquina. Elegí
+      «en un servidor propio» para usar un endpoint OpenAI-compatible.</p>`;
+  }
+  const hidden = opts.hidden ?? {};
+  const hiddenHtml = Object.entries(hidden)
+    .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`)
+    .join("");
+  return `${hiddenHtml}
+    ${field({
+      label: "URL del servidor",
+      name: "url",
+      value: opts.url,
+      placeholder: "http://localhost:4000/v1",
+      required: true,
+      hint: "Debe exponer POST /embeddings (vLLM, TEI, Ollama o LiteLLM).",
+    })}
+    ${apiKeyField(opts.hasApiKey, "API key del servidor (opcional)")}
+    ${field({
+      label: "Timeout (ms)",
+      name: "timeout_ms",
+      value: opts.timeout_ms,
+      type: "number",
+      min: 1000,
+      hint: "Default 120000. Lotes grandes en un servidor lento tardan.",
+    })}
+    ${check({
+      name: "fallback_local",
+      label: "si el servidor falla, calcular en esta máquina",
+      checked: opts.fallback_local,
+    })}
+    <p class="hint">Con el respaldo local activo, si el servidor no responde el
+      hub calcula con el mismo modelo acá (tarda más, pero no falla).</p>`;
 }
 
 function recordsForm(f: RecordsFilters): string {
@@ -1142,6 +1201,8 @@ export function settingsView(
     models?: string[];
     /** Draft server-side con la API key ingresada para listar modelos. */
     draft?: string;
+    /** Modelos de embeddings descubiertos en el servidor (dropdown). */
+    embeddingModels?: { model_id: string; dim: number }[];
   } = {},
 ): string {
   const v = opts.values ?? {};
@@ -1397,13 +1458,18 @@ export function settingsView(
         ${selectField({
           label: "Modelo de embeddings",
           name: "model_id",
-          options: s.embedding.available.map((m) => ({
+          options: (opts.embeddingModels ?? s.embedding.available).map((m) => ({
             value: m.model_id,
-            label: `${m.model_id} · ${m.dim}d${m.active ? " (activo)" : ""}`,
+            label: `${m.model_id} · ${m.dim}d${"active" in m && m.active ? " (activo)" : ""}`,
             selected: (embedding.model_id || s.embedding.model_id) === m.model_id,
           })),
-          hint: "Cambiar de modelo queda pendiente hasta correr `amh reindex`.",
+          hint:
+            opts.embeddingModels === undefined
+              ? "Cambiar de modelo queda pendiente hasta correr `amh reindex`."
+              : "Modelos descubiertos en el servidor. Elegí uno y guardá para dejarlo pendiente.",
         })}
+        ${opts.embeddingModels === undefined ? "" : `<input type="hidden" name="model_dim" value="${hashDim(opts.embeddingModels, embedding.model_id)}">`}
+        ${opts.embeddingModels === undefined ? "" : `<input type="hidden" name="embedding_detected" value="1">`}
         ${field({
           label: "Intervalo del goteo (min)",
           name: "vectorize_interval_ms",
@@ -1429,30 +1495,19 @@ export function settingsView(
             { value: "http", label: "en un servidor propio (OpenAI-compatible)", selected: embedding.provider === "http" },
           ],
           hint: "Un servidor propio (vLLM, TEI, Ollama o LiteLLM) saca la carga del CPU local.",
+          attrs: 'hx-post="/ui/config/embedding/fields" hx-trigger="change" hx-target="#embedding-server-fields" hx-swap="innerHTML"',
         })}
-        ${field({
-          label: "URL del servidor",
-          name: "url",
-          value: embedding.url,
-          placeholder: "http://pico:4000/v1",
-          hint: "Sólo si elegís servidor. Debe exponer POST /embeddings.",
-        })}
-        ${check({
-          name: "fallback_local",
-          label: "si el servidor falla, calcular en esta máquina",
-          checked: embedding.fallback_local,
-        })}
-        ${apiKeyField(s.embedding.hasApiKey, "API key del servidor (opcional)")}
-        ${field({
-          label: "Timeout (ms)",
-          name: "timeout_ms",
-          value: embedding.timeout_ms,
-          type: "number",
-          min: 1000,
-          hint: "Default 120000. Lotes grandes en un servidor lento tardan.",
-        })}
-        <p class="hint">Con el respaldo local activo, si el servidor no responde
-          el hub calcula con el mismo modelo acá (tarda más, pero no falla).</p>
+        <div id="embedding-server-fields">
+          ${embeddingServerFields({
+            provider: embedding.provider === "http" ? "http" : "local",
+            url: embedding.url,
+            timeout_ms: embedding.timeout_ms,
+            fallback_local: embedding.fallback_local,
+            hasApiKey: s.embedding.hasApiKey,
+            hidden,
+            csrf: opts.csrf,
+          })}
+        </div>
         <p class="hint">Cambiar de <strong>modelo</strong> o de dimensión no se
           hace acá: exige migrar el esquema y re-vectorizar. Se hace con el hub
           parado: <code>amh reindex --model &lt;id&gt;</code>.</p>

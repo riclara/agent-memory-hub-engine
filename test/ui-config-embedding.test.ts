@@ -224,13 +224,6 @@ describe("/ui/config · modelo y goteo", () => {
 describe("/ui/config · respaldo local", () => {
   it("viene activado por defecto y se puede apagar", async () => {
     const a = app();
-    let html = await (
-      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
-    ).text();
-    expect(html).toContain("si el servidor falla, calcular en esta máquina");
-    // Por defecto el checkbox está marcado.
-    expect(html).toMatch(/name="fallback_local"[^>]*checked/);
-
     const post = (body: Record<string, string>) =>
       a.request("/ui/config/embedding", {
         method: "POST",
@@ -241,11 +234,24 @@ describe("/ui/config · respaldo local", () => {
         },
         body: new URLSearchParams(body).toString(),
       });
-    // Sin el campo = desmarcado = apagado.
+    // Primero se elige servidor (con el checkbox marcado, como lo manda el
+    // navegador) → el campo aparece.
     await post({
       csrf: await csrf(a),
       provider: "http",
-      url: "http://pico:4000/v1",
+      url: "http://127.0.0.1:4000/v1",
+      fallback_local: "1",
+    });
+    let html = await (
+      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+    ).text();
+    expect(html).toContain("si el servidor falla, calcular en esta máquina");
+    expect(html).toMatch(/name="fallback_local"[^>]*checked/);
+    // Segundo guardado sin el campo = desmarcado = apagado.
+    await post({
+      csrf: await csrf(a),
+      provider: "http",
+      url: "http://127.0.0.1:4000/v1",
     });
     const cfg = (await getConfig(store.pg, "embedding")) as {
       fallback_local?: boolean;
@@ -255,5 +261,98 @@ describe("/ui/config · respaldo local", () => {
       await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
     ).text();
     expect(html).not.toMatch(/name="fallback_local"[^>]*checked/);
+  });
+});
+
+describe("/ui/config · URL condicional y modelos del servidor", () => {
+  it("con provider local NO se renderiza el campo de URL", async () => {
+    const a = app();
+    const html = await (
+      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+    ).text();
+    const bloque = html.slice(
+      html.indexOf("embedding-server-fields"),
+      html.indexOf("t-busqueda"),
+    );
+    expect(bloque).toContain("se calculan en esta máquina");
+    expect(bloque).not.toContain('name="url"');
+  });
+
+  it("el fragmento de htmx muestra u oculta los campos según el provider", async () => {
+    const a = app();
+    const post = (body: Record<string, string>) =>
+      a.request("/ui/config/embedding/fields", {
+        method: "POST",
+        headers: {
+          Host: "127.0.0.1:8787",
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams(body).toString(),
+      });
+    const csrfTok = await csrf(a);
+    const local = await (await post({ csrf: csrfTok, provider: "local" })).text();
+    expect(local).not.toContain('name="url"');
+    expect(local).toContain("se calculan en esta máquina");
+
+    const http = await (await post({ csrf: csrfTok, provider: "http" })).text();
+    expect(http).toContain('name="url"');
+    expect(http).toContain("localhost:4000/v1");
+    expect(http).toContain("si el servidor falla, calcular en esta máquina");
+  });
+
+  it("detectar modelos: lista los que responden /embeddings y trae la dim", async () => {
+    const { createServer } = await import("node:http");
+    // Servidor falso: /models con un modelo de chat y uno de embeddings.
+    const srv = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c2) => (raw += c2));
+      req.on("end", () => {
+        if (req.url?.endsWith("/models")) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ data: [{ id: "chat-1" }, { id: "embed-1" }] }));
+          return;
+        }
+        const body = JSON.parse(raw || "{}");
+        if (body.model === "embed-1") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              data: (body.input ?? []).map((_: unknown, i: number) => ({
+                index: i,
+                embedding: Array.from({ length: 8 }, () => 0.1),
+              })),
+            }),
+          );
+        } else {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "no es un modelo de embeddings" }));
+        }
+      });
+    });
+    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+    const { port } = srv.address() as { port: number };
+    try {
+      const a = app();
+      const res = await a.request("/ui/config/embedding/models", {
+        method: "POST",
+        headers: {
+          Host: "127.0.0.1:8787",
+          "Content-Type": "application/x-www-form-urlencoded",
+          Origin: "http://127.0.0.1:8787",
+        },
+        body: new URLSearchParams({
+          csrf: await csrf(a),
+          url: `http://127.0.0.1:${port}/v1`,
+        }).toString(),
+      });
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      // Sólo el modelo que sirve embeddings aparece en el dropdown.
+      expect(html).toContain("embed-1");
+      expect(html).not.toContain("chat-1 ·");
+      expect(html).toContain("Modelos descubiertos en el servidor");
+    } finally {
+      await new Promise<void>((ok) => srv.close(() => ok()));
+    }
   });
 });

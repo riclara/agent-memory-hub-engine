@@ -29,6 +29,7 @@ import {
   reviewView,
   searchView,
   settingsView,
+  embeddingServerFields,
   trackDetailView,
   tracksListView,
   type RecordsFilters,
@@ -1285,6 +1286,85 @@ export function createUiApp(
         decisionValues(b),
         draftForForm(b),
       );
+    });
+
+    // Fragmento: los campos de servidor sólo existen si se eligió servidor.
+    // htmx lo pide al cambiar el <select>, sin recargar la página.
+    app.post("/ui/config/embedding/fields", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text("Forbidden: token CSRF inválido o ausente.", 403);
+      }
+      return c.html(
+        embeddingServerFields({
+          provider: b.provider === "http" ? "http" : "local",
+          url: b.url ?? "",
+          timeout_ms: b.timeout_ms ?? "",
+          fallback_local: b.fallback_local !== "0",
+          hasApiKey: b.has_api_key === "1",
+          csrf: csrfToken,
+        }),
+      );
+    });
+
+    // Detectar modelos de embeddings del servidor: lista `/models` y prueba
+    // `/embeddings` con un texto mínimo por candidato (los de chat no
+    // responden y se descartan). Re-renderiza la página con el dropdown.
+    app.post("/ui/config/embedding/models", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      try {
+        const found = await settings.lookupEmbeddingModels({
+          url: b.url,
+          apiKey: b.api_key,
+        });
+        const snapshot = await settings.snapshot();
+        return c.html(
+          settingsView(snapshot, {
+            flash: { ok: `${found.detail}. Elegí el modelo y guardá.` },
+            values: {
+              embedding: {
+                provider: "http",
+                url: found.url,
+                timeout_ms: b.timeout_ms ?? "",
+                model_id: found.models[0]?.model_id ?? "",
+                vectorize_batch: b.vectorize_batch ?? "",
+                vectorize_interval_ms: b.vectorize_interval_ms ?? "",
+                fallback_local: b.fallback_local !== "0",
+              },
+            },
+            embeddingModels: found.models,
+            csrf: csrfToken,
+          }),
+        );
+      } catch (err) {
+        const snapshot = await settings.snapshot();
+        return c.html(
+          settingsView(snapshot, {
+            flash: {
+              errors: [err instanceof Error ? err.message : String(err)],
+            },
+            values: {
+              embedding: {
+                provider: "http",
+                url: b.url ?? "",
+                timeout_ms: b.timeout_ms ?? "",
+                model_id: b.model_id ?? "",
+                vectorize_batch: b.vectorize_batch ?? "",
+                vectorize_interval_ms: b.vectorize_interval_ms ?? "",
+                fallback_local: b.fallback_local !== "0",
+              },
+            },
+            csrf: csrfToken,
+          }),
+          400,
+        );
+      }
     });
 
     app.post("/ui/config/embedding", auth, async (c) => {

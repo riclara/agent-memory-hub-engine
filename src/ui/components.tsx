@@ -170,6 +170,8 @@ export function selectField(opts: {
   name: string;
   options: { value: string; label?: string; selected?: boolean }[];
   hint?: string;
+  /** Atributos crudos del <select> (htmx, disabled…). */
+  attrs?: string;
 }): string {
   const options = opts.options
     .map(
@@ -179,7 +181,7 @@ export function selectField(opts: {
     .join("");
   return `<div class="field">
   <label>${opts.label}</label>
-  <select name="${opts.name}">${options}</select>
+  <select name="${opts.name}"${opts.attrs ? ` ${opts.attrs}` : ""}>${options}</select>
   ${opts.hint ? `<span class="hint">${opts.hint}</span>` : ""}
 </div>`;
 }
