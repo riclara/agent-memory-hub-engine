@@ -7,6 +7,8 @@ import { isBlockedProbeHost } from "./net/probe-guard.js";
 import {
   RERANK_MODEL_IDS,
   DEFAULT_RERANK_MODEL_ID,
+  DEFAULT_EMBED_MODEL,
+  EMBED_MODEL_DIMS,
 } from "./embeddings/rerank-models.js";
 
 /** Claves de config previstas (docs/schema.md §2). */
@@ -88,8 +90,11 @@ export const DEFAULT_SEARCH = {
 export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
   // D3/D4: modelo de embeddings in-process + dimensión.
   embedding: {
-    model_id: "paraphrase-multilingual-MiniLM-L12-v2",
-    dim: 384,
+    // Default desde dic 2026: bge-m3 (1024d). Medido en el corpus real:
+    // +6,1 de R@5 y +10,4 de R@1 en español sobre MiniLM (`bench.md`). El
+    // precio es la ingesta (4,35 s por raw largo contra 0,12 s).
+    model_id: DEFAULT_EMBED_MODEL,
+    dim: EMBED_MODEL_DIMS[DEFAULT_EMBED_MODEL],
   },
   // D6/D12: LLM generativo local (OpenAI-compatible).
   // `timeout_ms`: timeout por corrida de `run_curator` (ms). Máximo

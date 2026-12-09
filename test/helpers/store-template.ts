@@ -32,6 +32,16 @@ const MIGRATIONS_DIR = path.join(
 
 let templatePromise: Promise<Blob> | undefined;
 
+/**
+ * Dimensión con la que se construye el TEMPLATE de tests.
+ *
+ * La migración 012 pone el esquema en `vector(1024)` porque el default del
+ * paquete es bge-m3, pero los tests usan `FakeEmbeddingProvider(…, 384)` en
+ * todos lados. En vez de tocar 29 usos, el template se ajusta a 384 una sola
+ * vez (al construirse) — el costo es cero por test.
+ */
+const TEST_DIM = 384;
+
 async function migrationsChecksum(): Promise<string> {
   const files = (await readdir(MIGRATIONS_DIR))
     .filter((f) => f.endsWith(".sql"))
@@ -61,6 +71,19 @@ async function buildTemplate(): Promise<Blob> {
       extensions: { vector, unaccent },
     });
     await migrate(pg);
+    // Ver TEST_DIM: el esquema del paquete está en 1024 (bge-m3 por defecto),
+    // pero los tests usan embeddings fake de 384.
+    await pg.query("DROP INDEX IF EXISTS raw_vec_idx");
+    await pg.query("DROP INDEX IF EXISTS rec_vec_idx");
+    await pg.query("ALTER TABLE raw_entries ALTER COLUMN embedding DROP NOT NULL");
+    await pg.query("ALTER TABLE records ALTER COLUMN embedding DROP NOT NULL");
+    await pg.query(`ALTER TABLE raw_entries ALTER COLUMN embedding TYPE vector(${TEST_DIM})`);
+    await pg.query(`ALTER TABLE records ALTER COLUMN embedding TYPE vector(${TEST_DIM})`);
+    await pg.query(`ALTER TABLE topic_tracks ALTER COLUMN embedding TYPE vector(${TEST_DIM})`);
+    await pg.query("ALTER TABLE raw_entries ALTER COLUMN embedding SET NOT NULL");
+    await pg.query("ALTER TABLE records ALTER COLUMN embedding SET NOT NULL");
+    await pg.query(`CREATE INDEX raw_vec_idx ON raw_entries USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64)`);
+    await pg.query(`CREATE INDEX rec_vec_idx ON records USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64)`);
     const blob = await pg.dumpDataDir("none");
     await pg.close();
     await writeFile(tmpPath, Buffer.from(await blob.arrayBuffer()));

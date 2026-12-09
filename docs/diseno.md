@@ -36,6 +36,10 @@ orca workers, etc.). Los agentes consultan y escriben memorias vía MCP.
 - Runtime: `@huggingface/transformers` (transformers.js, ONNX). Sin
   Python/CUDA/APIs externas. Modelo cacheado tras la primera descarga
   (en `<dataDir>/models`).
+- **Modelo por defecto: `bge-m3` (1024d, ~560 MB q8)** desde dic 2026, por
+  medición en el corpus real: +6,1 R@5 / +10,4 R@1 en español sobre MiniLM
+  (`bench.md`). El coste es la ingesta (4,3 s por raw largo), no la búsqueda.
+  Los embeddings siguen siendo locales e in-process.
 - Quantización **q8** (~125 MB en vez de ~470 MB fp32): calidad de
   retrieval prácticamente idéntica y más rápida en CPU. Decidido en H2.
 - Latencia esperada: ~50–150 ms por embed en CPU — aceptable para

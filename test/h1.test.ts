@@ -14,6 +14,7 @@ import {
   getConfig,
   DEFAULT_SEARCH,
 } from "../src/config.js";
+import { EMBED_MODEL_DIMS } from "../src/embeddings/index.js";
 import {
   CURATOR_MAX_TIMEOUT_MS,
   DEFAULT_CURATOR_TIMEOUT_MS,
@@ -151,7 +152,11 @@ describe("H1: config (D4)", () => {
     const server = await getConfig(store.pg, "server");
     expect(server).toEqual({ host: "0.0.0.0", port: 9999, token: "t" });
     const embedding = await getConfig(store.pg, "embedding");
-    expect(embedding).toMatchObject({ dim: 384 });
+    // Default desde dic 2026: bge-m3 (1024d), medido mejor en el corpus real.
+    expect(embedding).toMatchObject({
+      model_id: "bge-m3",
+      dim: EMBED_MODEL_DIMS["bge-m3"],
+    });
     // 5d (C3): las DBs existentes reciben `search` al arrancar sin migración.
     const search = await getConfig(store.pg, "search");
     // El default sembrado incluye el rerank (apagado): así `amh config get`

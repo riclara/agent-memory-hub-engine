@@ -33,10 +33,24 @@ node --version    # >= 22
 ```
 
 En esta máquina Node **no** está en `/usr/bin`: está en `~/.local/node/bin`.
-Espacio: ~130 MB para el modelo (se baja una vez). Red la primera vez, o
+Espacio: **~560 MB** para el modelo (bge-m3, se baja una vez). Red la primera vez, o
 pre-sembrá `<dataDir>/models`.
 
 ---
+
+### Sobre el modelo de embeddings
+
+El default es **`bge-m3`** (1024 dimensiones), elegido por medición: da +6,1
+puntos de R@5 y +10,4 de R@1 en español sobre el anterior
+(`docs/bench.md`). El precio está en la **ingesta**, no en la búsqueda:
+~4,3 s por raw largo contra 0,12 s del modelo chico. La primera ingesta de un
+historial grande (3.700 raws) tarda ~4 h; corré en tandas si la máquina es
+compartida (`amh reindex --limit 400`).
+
+Si preferís velocidad de indexado sobre calidad de recuperación, cambiá a
+`paraphrase-multilingual-MiniLM-L12-v2` (384d) con
+`amh config set embedding '{"model_id":"paraphrase-multilingual-MiniLM-L12-v2","dim":384}'`
+y reindexá con `amh reindex`.
 
 ## 2. Instalar el binario (3 min)
 

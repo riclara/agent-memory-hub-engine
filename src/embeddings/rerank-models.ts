@@ -33,5 +33,9 @@ export const EMBED_MODEL_DIMS: Record<string, number> = {
   "Qwen/Qwen3-Embedding-0.6B": 1024,
 };
 
-/** Modelo de embeddings por defecto (el del paquete, D3). */
-export const DEFAULT_EMBED_MODEL = "paraphrase-multilingual-MiniLM-L12-v2";
+/**
+ * Modelo de embeddings por defecto. Cambió a `bge-m3` en dic 2026 tras medir
+ * +6,1 R@5 / +10,4 R@1 en español sobre MiniLM (`docs/bench.md`); el precio es
+ * una ingesta ~36× más lenta, así que la instalación tarda más (y se avisa).
+ */
+export const DEFAULT_EMBED_MODEL = "bge-m3";
