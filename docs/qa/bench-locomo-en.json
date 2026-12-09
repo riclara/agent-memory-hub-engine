@@ -1,0 +1,71 @@
+{
+  "benchmark": "locomo-retrieval",
+  "dataset": {
+    "origen": "locomo10.json",
+    "sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+    "conversaciones": 10
+  },
+  "config": {
+    "capa": "records",
+    "limite": 5,
+    "fechasEnTexto": true,
+    "model": "paraphrase-multilingual-MiniLM-L12-v2",
+    "dim": 384,
+    "minSim": "config (0.3 por defecto)",
+    "rerank": null
+  },
+  "metricas": {
+    "preguntas": 1982,
+    "r5": 0.5853,
+    "r1": 0.3295,
+    "mrr": 0.4251,
+    "latencia_p50_ms": 98,
+    "latencia_p95_ms": 258,
+    "consultas_sin_resultados": 0
+  },
+  "porCategoria": [
+    {
+      "categoria": "adversarial",
+      "preguntas": 446,
+      "r5": 0.5112,
+      "mrr": 0.3455
+    },
+    {
+      "categoria": "multi-hop",
+      "preguntas": 282,
+      "r5": 0.5177,
+      "mrr": 0.3466
+    },
+    {
+      "categoria": "open-domain",
+      "preguntas": 92,
+      "r5": 0.3587,
+      "mrr": 0.2304
+    },
+    {
+      "categoria": "single-hop",
+      "preguntas": 841,
+      "r5": 0.6266,
+      "mrr": 0.467
+    },
+    {
+      "categoria": "temporal",
+      "preguntas": 321,
+      "r5": 0.704,
+      "mrr": 0.5505
+    }
+  ],
+  "ramas": {
+    "slots": {
+      "ambas": 7344,
+      "fts": 2551,
+      "vec": 15
+    },
+    "hits_dorados": {
+      "ambas": 970,
+      "fts": 190
+    }
+  },
+  "unidades": 5882,
+  "fecha": "2026-12-09T14:12:31.755Z"
+}

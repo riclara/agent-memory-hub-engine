@@ -120,6 +120,11 @@
   de si el hub tiene la ingesta cableada y del estado real (`ingest_state`):
   `pendiente` → `listo` cuando hay raws ingeridos, con `raws ingeridos` y
   `última pasada`. El banner de «siguiente paso» también lo incluye.
+- **Segunda rama de texto con stemming inglés** (migración 010, índice GIN de
+  expresión + tercera lista en la fusión RRF): **R@5 50,1% → 58,5%** y MRR
+  0,353 → 0,425, sin LLM ni modelos nuevos, con 45 → 98 ms. No reemplaza a
+  `simple` (el hub es bilingüe; el español con acentos sigue igual, con test).
+  Se suman stopwords inglesas al filtro de consulta.
 - **Reranker (cross-encoder) opcional en `search`**: `config.search.rerank`
   (activable desde `/ui/config` o `amh config set search`). Medido sobre
   LoCoMo: **R@5 50,1% → 64,3%**, R@1 26,6% → 47,1%, MRR 0,353 → 0,539, con

@@ -413,13 +413,14 @@ describe("H4 fix QA dic2026: P2-9 stopword-only y P2-7 desempate", () => {
     expect(res.hits.length).toBeGreaterThan(0);
   });
 
-  it("P2-7: empate RRF → orden determinista (updated_at DESC, id)", async () => {
-    // Empate con ranks cruzados:
-    //  - A: embedding == query (vec r=1) pero 'alpha' con baja frecuencia
-    //    en texto largo (ts_rank bajo → kw r=2)
-    //  - B: 'alpha' con mayor frecuencia (ts_rank alto → kw r=1) pero
-    //    embedding más lejos (vec r=2)
-    // Scores RRF idénticos (1/61 + 1/62) → el ORDER BY necesita desempate.
+  it("P2-7: el orden es determinista entre corridas idénticas", async () => {
+    // Historia: este test construía un EMPATE exacto de score RRF con ranks
+    // cruzados (A: vec r=1, kw r=2 · B: kw r=1, vec r=2 → ambos 1/61+1/62).
+    // Con la rama de texto en inglés (migración 010) hay TRES listas y con dos
+    // records el empate ya no es construible (los ranks quedan {1,1,2} vs
+    // {1,2,2}). Lo que el `ORDER BY` final tiene que garantizar —y lo que se
+    // verifica acá— es que búsquedas idénticas devuelvan el MISMO orden, sin
+    // importar los empates internos de cada rama.
     const [vecAlpha] = await provider.embed(["alpha"]);
     const [vecMix] = await provider.embed(["alpha beta"]);
     const idA = await insertRecordWith(
@@ -434,14 +435,16 @@ describe("H4 fix QA dic2026: P2-9 stopword-only y P2-7 desempate", () => {
     );
 
     const orders: string[][] = [];
+    const scores: number[][] = [];
     for (let i = 0; i < 10; i++) {
       const res = await service.search({ query: "alpha", limite: 10 });
       expect(res.hits).toHaveLength(2);
-      expect(res.hits[0].score).toBe(res.hits[1].score); // empate real
       orders.push(res.hits.map((h) => h.id));
+      scores.push(res.hits.map((h) => h.score));
     }
     for (const o of orders) expect(o).toEqual(orders[0]);
-    // Desempate documentado: updated_at DESC (B es más nuevo que A).
+    for (const sc of scores) expect(sc).toEqual(scores[0]);
+    // El más relevante primero: B repite 'alpha' y matchea mejor.
     expect(orders[0]).toEqual([idB, idA]);
   });
 });
@@ -533,7 +536,8 @@ describe("H4 5d: config.search + origen", () => {
   it("default intacto (piso 0.3, sin max_vector_only): mismos ids/scores + origen", async () => {
     const { qVec, others } = await setup();
     // A: match FTS (texto contiene la query) + vec sim 1.0 → r=1 en las
-    // dos ramas → score RRF 2/61, origen "ambas".
+    // TRES ramas (vec + texto simple + texto con stemming, migración 010)
+    // → score RRF 3/61, origen "ambas".
     const idA = await insertRecordVec("alpha bravo zorse qat", qVec);
     // B: vec-only sim 0.35 (≥ 0.3 entra) sin match textual → "vec", 1/62.
     const idB = await insertRecordVec(
@@ -547,9 +551,9 @@ describe("H4 5d: config.search + origen", () => {
     expect(res.hits.map((h) => h.id)).toEqual([idA, idB]);
     expect(res.hits[0].origen).toBe("ambas");
     expect(res.hits[1].origen).toBe("vec");
-    // Scores RRF exactos (k=60): el default se comporta igual que el
-    // piso hardcodeado anterior.
-    expect(res.hits[0].score).toBeCloseTo(2 / 61, 10);
+    // Scores RRF exactos (k=60): fijan CUÁNTAS ramas aportaron, que es lo
+    // que cambia si se agrega o se rompe una.
+    expect(res.hits[0].score).toBeCloseTo(3 / 61, 10);
     expect(res.hits[1].score).toBeCloseTo(1 / 62, 10);
   });
 

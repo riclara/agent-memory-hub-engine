@@ -134,25 +134,48 @@ npm run bench:recall -- --download --capa records --out /tmp/locomo.json
 
 | configuración | R@5 | R@1 | MRR@5 | p50 | p95 |
 |---|---|---|---|---|---|
-| records, sin rerank | 50,1% | 26,6% | 0,353 | 45 ms | 100 ms |
-| **records, con rerank** | **64,3%** | **47,1%** | **0,539** | 532 ms | 908 ms |
-| raw (control) | 50,5% | 27,1% | 0,356 | 39 ms | 97 ms |
+| records, sin rerank ni stemming | 50,1% | 26,6% | 0,353 | 45 ms | 100 ms |
+| records, con stemming (010) | 58,5% | 32,9% | 0,425 | 98 ms | 258 ms |
+| records, con rerank | 64,3% | 47,1% | 0,539 | 532 ms | 908 ms |
+| **records, con stemming + rerank** | **68,7%** | **50,1%** | **0,575** | 612 ms | 1.223 ms |
+| raw (control, sin stemming) | 50,5% | 27,1% | 0,356 | 39 ms | 97 ms |
 
 Por categoría:
 
-| categoría | preguntas | R@5 sin rerank | R@5 con rerank | MRR con rerank |
-|---|---|---|---|---|
-| adversarial | 446 | 39,0% | **52,9%** | 0,433 |
-| multi-hop | 282 | 44,3% | **56,7%** | 0,456 |
-| open-domain | 92 | 29,3% | **40,2%** | 0,270 |
-| single-hop | 841 | 55,1% | **71,5%** | 0,611 |
-| temporal | 321 | 63,6% | **75,1%** | 0,647 |
+| categoría | preguntas | base | +stemming | +rerank | **+ambos** |
+|---|---|---|---|---|---|
+| adversarial | 446 | 39,0% | 51,1% | 52,9% | **59,4%** |
+| multi-hop | 282 | 44,3% | 51,8% | 56,7% | **65,2%** |
+| open-domain | 92 | 29,3% | 35,9% | 40,2% | **45,6%** |
+| single-hop | 841 | 55,1% | 62,7% | 71,5% | **74,0%** |
+| temporal | 321 | 63,6% | 70,4% | 75,1% | **77,6%** |
 
 Ingesta de 5.882 turnos: **150 s** (25 ms/turno, embebido en lotes de 32).
 
 Resultados crudos: [`qa/bench-locomo-records.json`](qa/bench-locomo-records.json),
 [`qa/bench-locomo-rerank.json`](qa/bench-locomo-rerank.json),
+[`qa/bench-locomo-en.json`](qa/bench-locomo-en.json),
+[`qa/bench-locomo-en-rerank.json`](qa/bench-locomo-en-rerank.json),
 [`qa/bench-locomo-raw.json`](qa/bench-locomo-raw.json).
+
+### Stemming en la rama de texto (010): +8,4 puntos sin gastar un modelo
+
+`simple` no hace stemming: "moved" no matchea "move". La migración 010 agrega
+un **índice GIN de expresión** con `to_tsvector('english', ...)` y una tercera
+lista en la fusión RRF. Resultado: **R@5 50,1% → 58,5%** y MRR 0,353 → 0,425,
+sin LLM, sin descargar nada, a cambio de 45 → 98 ms (el índice de expresión
+recalcula el tsvector de las ≤50 filas candidatas).
+
+No reemplaza a `simple`: el hub es bilingüe y el stemmer inglés degrada
+palabras españolas (el test `fts-english` fija que el español con acentos
+sigue funcionando). El índice va sin `amh_unaccent` porque al crear un índice
+sobre una expresión Postgres inlinea la función y el cuerpo que resuelve
+`'unaccent'::regdictionary` falla ("dictionary does not exist" — reproducido).
+El stemmer inglés no necesita plegado de acentos.
+
+Efecto colateral bueno: se agregaron stopwords inglesas al filtro de consulta,
+así que el guard de "consulta sin tokens de contenido" (P2-9) también dispara
+en preguntas vacías en inglés.
 
 ### El reranker: +14,2 puntos, y un bug que el benchmark encontró
 
@@ -178,17 +201,20 @@ Misma métrica de retrieval (R@5, sin LLM en el camino de escritura):
 
 | sistema | R@5 | latencia |
 |---|---|---|
-| **AMH sin rerank** | 50,1% | 45 ms |
-| **AMH con rerank** | **64,3%** | 532 ms |
+| AMH, base | 50,1% | 45 ms |
+| AMH, con stemming | 58,5% | 98 ms |
+| AMH, con rerank | 64,3% | 532 ms |
+| **AMH, con ambos** | **68,7%** | 612 ms |
 | total-agent-memory, sin reranker | 60,7% | ~50 ms |
 | total-agent-memory, con cross-encoder | 74,6% | ~495–1.000 ms |
 
-Leemos: con rerank **superamos su configuración sin reranker** y quedamos
-~10 puntos abajo de su configuración con reranker, con latencia comparable.
-La diferencia restante no es del reranker (los dos usan cross-encoder) sino de
-lo que hay **antes**: ellos combinan 5 etapas con BM25 (stemming inglés),
-embeddings multi-representación y grafo; nosotros, vector + FTS `simple` +
-RRF. Ahí está el trabajo pendiente, y ahora se puede medir.
+Leemos: con rerank estamos por encima de su configuración base y **~6 puntos
+abajo** de la completa (74,6%), con latencia comparable. La diferencia que
+queda está en lo que hay **antes del reranker**: ellos combinan 5 etapas con
+BM25 + embeddings multi-representación + grafo y embeddings por variante;
+nosotros, vector + dos ramas de texto + RRF. El próximo paso medible es
+multi-representación (embeber también keywords y un resumen del record, que el
+curador ya produce).
 
 ## Qué dicen estos números
 
@@ -226,7 +252,7 @@ reordena lo que RRF empataba.)
 | palanca | estado | evidencia |
 |---|---|---|---|
 | **Cross-encoder de rerank** | **hecho**: +14,2 pts (50,1% → 64,3%) | `--rerank 20` |
-| **FTS con stemming** (`english` en vez de `simple`) | pendiente: "moved" no matchea "move"; LoCoMo es inglés | migración + dos corridas |
+| **FTS con stemming** | **hecho** (010): +8,4 pts sin rerank, +4,4 con rerank | `bench:recall` con y sin |
 | **Multi-representación** (embeber resumen y keywords del record) | pendiente: el curador ya produce keywords y hoy no se embeben | una corrida con el campo extra |
 | **Ventana de candidatos más grande** | probado: con 50 candidatos y rerank de 50, R@1 52,3% y MRR 0,602 pero p50 983 ms | `--limite 50 --rerank 50` |
 | **Pesos de RRF** | **descartado por datos**: las ramas coinciden (§5) | — |

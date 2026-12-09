@@ -353,7 +353,7 @@ guíe la puesta en marcha de una memoria personal.
 
 | punto | quién gana | por qué importa | qué haría |
 |---|---|---|---|
-| **Benchmark público** | TAM (74,6% R@5 con cross-encoder) | **medido: 64,3% con reranker** (`bench.md`): por encima de su modo sin reranker, ~10 puntos abajo del suyo completo | FTS con stemming y multi-representación, medidas con el mismo runner |
+| **Benchmark público** | TAM (74,6% R@5 con cross-encoder) | **medido: 68,7% con stemming + reranker** (`bench.md`): por encima de su modo base (60,7%), ~6 puntos abajo del completo | multi-representación, medida con el mismo runner |
 | **Reranker** | ~~TAM~~ | **resuelto**: +14,2 pts medidos (50,1% → 64,3%), activable desde `/ui/config` | — |
 | **Temporalidad** | Zep/Graphiti | "¿qué era verdad en marzo?" | `valid_from`/`valid_to` en `record_relations` |
 | **Multi-usuario / scopes** | Mem0 (user/agent/session) | apps SaaS con muchos usuarios | fuera de alcance por diseño; sí conviene `agent_id` más explícito |
@@ -362,13 +362,13 @@ guíe la puesta en marcha de una memoria personal.
 | **Comunidad y madurez** | todos | confianza, issues resueltos | tiempo y releases estables |
 | **Ingesta de documentos** | Cognee (30+ conectores) | corpus PDF/Slack/Notion | no es el problema; no copiar |
 
-**Actualización (2026-12-09): ya hay benchmark y reranker.** El runner
-`tools/bench-recall.mts` sobre LoCoMo da **R@5 50,1%** sin rerank (45 ms) y
-**64,3%** con el cross-encoder (532 ms) — [`bench.md`](bench.md). Contra
-`total-agent-memory` (60,7% sin reranker, 74,6% con) quedamos por encima de su
-modo base y ~10 puntos abajo de su modo completo. La afirmación honesta es:
-*"mejor gobierno y captura sin fricción; retrieval competitivo, con un arnés
-propio para cerrar la brecha y medirla"*.
+**Actualización (2026-12-09): ya hay benchmark, reranker y stemming.** El
+runner `tools/bench-recall.mts` sobre LoCoMo da **R@5 68,7%** con stemming +
+reranker (612 ms), 58,5% sólo con stemming (98 ms) y 50,1% en la base (45 ms)
+— [`bench.md`](bench.md). Contra `total-agent-memory` (60,7% sin reranker,
+74,6% con) quedamos por encima de su modo base y ~6 puntos abajo del completo.
+La afirmación honesta es: *"mejor gobierno y captura sin fricción; retrieval
+competitivo, con un arnés propio para cerrar la brecha y medirla"*.
 
 ## 6. Qué robar, en orden de retorno
 

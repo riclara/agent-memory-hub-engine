@@ -263,6 +263,7 @@ const DEFAULT_SEARCH_MIN_SIMILARITY = DEFAULT_SEARCH.min_similarity;
  * (que no tiene IDF) rankearía por frecuencia de palabras vacías.
  */
 const FTS_STOPWORDS = new Set([
+  // Español.
   "el", "la", "los", "las", "un", "una", "unos", "unas",
   "de", "del", "a", "y", "o", "en", "por", "para", "con", "sin",
   "que", "qué", "es", "son", "se", "su", "sus", "al", "lo",
@@ -270,6 +271,16 @@ const FTS_STOPWORDS = new Set([
   "este", "esta", "esto", "ese", "esa", "eso",
   "cómo", "como", "cuál", "cuales", "cuáles", "dónde", "cuándo",
   "cuanto", "cuanto", "cual", "cualquiera",
+  // Inglés (010): el hub es bilingüe y las stopwords inglesas entraban al
+  // tsquery como ruido. Además hacían que el guard de "consulta sin tokens
+  // de contenido" (P2-9) no disparara en preguntas inglesas vacías.
+  "the", "of", "and", "or", "a", "an", "to", "in", "on", "at", "for",
+  "with", "without", "by", "from", "as", "is", "are", "was", "were",
+  "be", "been", "being", "do", "does", "did", "has", "have", "had",
+  "it", "its", "this", "that", "these", "those", "i", "you", "he",
+  "she", "we", "they", "my", "your", "his", "her", "our", "their",
+  "what", "when", "where", "who", "whom", "which", "why", "how",
+  "about", "into", "than", "then", "there", "so", "if", "but", "not",
 ]);
 
 /**
@@ -293,6 +304,22 @@ export function buildFtsTsquery(query: string): string {
     .split(/[^\p{L}\p{N}]+/u)
     .filter((t) => t.length > 0 && !FTS_STOPWORDS.has(t));
   return tokens.map((t) => `'${t}'`).join(" | ");
+}
+
+/**
+ * Igual que `buildFtsTsquery` pero SIN comillas: `to_tsquery('english', ...)`
+ * pasa cada lexema por el stemmer, y entrecomillar lo desactiva. Los tokens
+ * salen de `[^\p{L}\p{N}]+`, así que no pueden formar un operador de tsquery.
+ *
+ * Sin tokens (query de puras stopwords) devuelve un lexema imposible: una
+ * tsquery vacía hace que `to_tsquery` falle por sintaxis.
+ */
+export function buildFtsTsqueryEn(query: string): string {
+  const tokens = query
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((t) => t.length > 0 && !FTS_STOPWORDS.has(t));
+  return tokens.length === 0 ? "zzzsinmatchzzz" : tokens.join(" | ");
 }
 
 const RECORD_SELECT = `SELECT id, type, state, text, keywords, source,
@@ -594,10 +621,28 @@ export class PgMemoryRepository implements MemoryRepository {
          WHERE tsv_fold @@ amh_unaccent($2)::tsquery AND ${where}
          LIMIT ${RRF_CANDIDATES}
        ),
+       -- 010: segunda rama de texto, con stemming inglés (el hub es
+       -- bilingüe: esta NO reemplaza a la anterior).
+       kw_en AS (
+         SELECT id, row_number() OVER (
+                  ORDER BY ts_rank(
+                    to_tsvector('english', coalesce(text, '') || ' ' || amh_join_keywords(keywords)),
+                    to_tsquery('english', $5)
+                  ) DESC
+                ) AS r,
+                true AS en_kw
+         FROM records
+         WHERE to_tsvector('english', coalesce(text, '') || ' ' || amh_join_keywords(keywords))
+                 @@ to_tsquery('english', $5)
+           AND ${where}
+         LIMIT ${RRF_CANDIDATES}
+       ),
        u AS (
          SELECT id, r, en_vec, false AS en_kw FROM vec
          UNION ALL
          SELECT id, r, false AS en_vec, true AS en_kw FROM kw
+         UNION ALL
+         SELECT id, r, false AS en_vec, true AS en_kw FROM kw_en
        ),
        fused AS (
          SELECT id, SUM(1.0 / (${RRF_K} + r)) AS score,
@@ -626,6 +671,7 @@ export class PgMemoryRepository implements MemoryRepository {
         buildFtsTsquery(params.query),
         params.limite,
         1 - minSim,
+        buildFtsTsqueryEn(params.query),
       ],
     );
     return res.rows.map((r) => ({
@@ -684,10 +730,26 @@ export class PgMemoryRepository implements MemoryRepository {
          WHERE tsv_fold @@ amh_unaccent($2)::tsquery
          LIMIT ${RRF_CANDIDATES}
        ),
+       -- 010: rama con stemming inglés (convive con la de simple).
+       kw_en AS (
+         SELECT id, row_number() OVER (
+                  ORDER BY ts_rank(
+                    to_tsvector('english', coalesce(text, '')),
+                    to_tsquery('english', $5)
+                  ) DESC
+                ) AS r,
+                true AS en_kw
+         FROM raw_entries
+         WHERE to_tsvector('english', coalesce(text, ''))
+                 @@ to_tsquery('english', $5)
+         LIMIT ${RRF_CANDIDATES}
+       ),
        u AS (
          SELECT id, r, en_vec, false AS en_kw FROM vec
          UNION ALL
          SELECT id, r, false AS en_vec, true AS en_kw FROM kw
+         UNION ALL
+         SELECT id, r, false AS en_vec, true AS en_kw FROM kw_en
        ),
        fused AS (
          SELECT id, SUM(1.0 / (${RRF_K} + r)) AS score,
@@ -713,6 +775,7 @@ export class PgMemoryRepository implements MemoryRepository {
         buildFtsTsquery(params.query),
         params.limite,
         1 - minSim,
+        buildFtsTsqueryEn(params.query),
       ],
     );
     return res.rows.map((r) => ({

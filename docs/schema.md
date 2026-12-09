@@ -133,6 +133,25 @@ sin estos índices ambas leían y ordenaban la tabla completa en cada
 corrida (31 ms y 39 ms por llamada a 50k filas; con índice 0.45 ms y
 0.93 ms). Mediciones y método en `bench.md`.
 
+## 3d. Índice de texto con stemming (migración 010)
+
+```sql
+CREATE INDEX rec_tsv_en_idx ON records USING gin (
+  to_tsvector('english'::regconfig, coalesce(text,'') || ' ' || amh_join_keywords(keywords))
+);
+CREATE INDEX raw_tsv_en_idx ON raw_entries USING gin (
+  to_tsvector('english'::regconfig, coalesce(text,''))
+);
+```
+
+Segunda rama de texto de `search`: `tsv_fold` (migración 006) usa `simple` +
+unaccent y no hace stemming; ésta usa el stemmer inglés ("moved" matchea
+"move"). Las dos conviven y se fusionan con RRF — el hub es bilingüe y el
+stemmer inglés degrada palabras españolas. Es un índice de **expresión**, no
+una columna: no duplica el almacenamiento del tsvector y solo recalcula el
+vector de las filas candidatas. Medido: R@5 en LoCoMo 50,1% → 58,5%
+(`bench.md`).
+
 ## 3c. `curator_decisions` — auditoría de dictámenes (migración 005, P2-8)
 
 ```sql
