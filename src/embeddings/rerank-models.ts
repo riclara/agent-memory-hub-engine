@@ -19,3 +19,19 @@ export const RERANK_MODEL_IDS = [
 export type RerankModelId = (typeof RERANK_MODEL_IDS)[number];
 
 export const DEFAULT_RERANK_MODEL_ID: RerankModelId = RERANK_MODEL_IDS[0];
+
+/**
+ * Dimensión de cada modelo de embeddings soportado. Vive acá (módulo neutro,
+ * sin transformers) porque lo necesitan el CLI (`amh reindex`), los
+ * benchmarks y la validación de config.
+ */
+export const EMBED_MODEL_DIMS: Record<string, number> = {
+  "paraphrase-multilingual-MiniLM-L12-v2": 384,
+  "multilingual-e5-small": 384,
+  "paraphrase-multilingual-mpnet-base-v2": 768,
+  "bge-m3": 1024,
+  "Qwen/Qwen3-Embedding-0.6B": 1024,
+};
+
+/** Modelo de embeddings por defecto (el del paquete, D3). */
+export const DEFAULT_EMBED_MODEL = "paraphrase-multilingual-MiniLM-L12-v2";

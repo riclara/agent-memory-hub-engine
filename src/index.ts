@@ -6,6 +6,12 @@ export {
   type Store,
 } from "./db/store.js";
 export {
+  reindexEmbeddings,
+  migrateDimension,
+  currentDim,
+  type ReindexReport,
+} from "./db/reindex.js";
+export {
   getConfig,
   setConfig,
   ensureDefaults,

@@ -13,6 +13,8 @@ export {
 export {
   RERANK_MODEL_IDS,
   DEFAULT_RERANK_MODEL_ID,
+  EMBED_MODEL_DIMS,
+  DEFAULT_EMBED_MODEL,
   type RerankModelId,
 } from "./rerank-models.js";
 export {

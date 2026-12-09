@@ -10,6 +10,7 @@ import { createInterface } from "node:readline/promises";
 import { openStore, StoreLockedError } from "./db/store.js";
 import { MemoryService, PgMemoryRepository } from "./memory/index.js";
 import { archiveDir, archiveOldRaws } from "./memory/archive.js";
+import { reindexEmbeddings } from "./db/reindex.js";
 import type { SqlExecutor } from "./memory/repository.js";
 import { createUiApp } from "./ui/index.js";
 import {
@@ -35,6 +36,7 @@ import {
   createReranker,
   DEFAULT_RERANK,
   DEFAULT_RERANK_MODEL,
+  EMBED_MODEL_DIMS,
 } from "./embeddings/index.js";
 import {
   buildCuratorDeps,
@@ -865,6 +867,88 @@ program
         }
       } catch (err) {
         console.warn(`· Ingesta/retención: no se pudo inspeccionar (${String(err)})`);
+      }
+    } finally {
+      await store.close();
+    }
+  });
+
+// Re-vectorización completa (cambio de modelo de embeddings). Ver
+// `src/db/reindex.ts`: DDL de dimensión + re-embebido reanudable + sellado.
+program
+  .command("reindex")
+  .description(
+    "Re-vectoriza el hub con el modelo configurado (o el de --model) y sella el índice",
+  )
+  .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
+  .option(
+    "--model <id>",
+    "modelo de embeddings destino (default: config.embedding)",
+  )
+  .option("--batch <n>", "tamaño de lote", "32")
+  .option("--dry-run", "solo reporta lo pendiente, no escribe nada")
+  .action(async (opts) => {
+    let store;
+    try {
+      store = await openStore(opts.dataDir);
+    } catch (err) {
+      if (err instanceof StoreLockedError) {
+        console.error(
+          `✗ ${err.message}\n  Pará el hub antes de reindexar: sudo systemctl stop agent-memory-hub`,
+        );
+      } else {
+        console.error(`✗ No se pudo abrir el data dir: ${String(err)}`);
+      }
+      process.exit(1);
+    }
+    try {
+      const actual = (await getConfig(store.pg, "embedding")) as EmbeddingConfig | null;
+      const modelId = opts.model ?? actual?.model_id;
+      if (modelId === undefined) {
+        console.error(
+          "✗ No hay modelo de embeddings configurado: corré `amh init` o pasá --model",
+        );
+        process.exit(1);
+      }
+      const dim = EMBED_MODEL_DIMS[modelId];
+      if (dim === undefined) {
+        console.error(
+          `✗ Modelo desconocido: ${modelId}. Conocidos: ${Object.keys(EMBED_MODEL_DIMS).join(", ")}`,
+        );
+        process.exit(1);
+      }
+      const provider = createEmbeddingProvider(
+        { model_id: modelId, dim },
+        opts.dataDir,
+      );
+      console.log(
+        `· modelo destino: ${modelId} (${dim}d) · actual: ${actual?.model_id ?? "?"} (${actual?.dim ?? "?"}d)`,
+      );
+      const t0 = Date.now();
+      const r = await reindexEmbeddings(store.pg, provider, {
+        dryRun: opts.dryRun === true,
+        batch: Number(opts.batch),
+        log: (m) => console.log(m),
+      });
+      const seg = (s: number) => `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
+      if (opts.dryRun === true) {
+        console.log(
+          `· pendientes: ${r.records.pendientes} records · ${r.raws.pendientes} raws · ${r.tracks.pendientes} tracks` +
+            (r.dimensionChanged ? " · la dimensión CAMBIA (requiere DDL)" : ""),
+        );
+        console.log("  (dry-run: no se escribió nada)");
+      } else {
+        console.log(
+          `✓ Reindexado en ${seg(Math.round((Date.now() - t0) / 1000))}: ` +
+            `${r.records.hechos} records · ${r.raws.hechos} raws · ${r.tracks.hechos} tracks` +
+            (r.indexesRecreated ? " · índices recreados" : ""),
+        );
+        if (r.raws.archivados > 0) {
+          console.log(
+            `  aviso: ${r.raws.archivados} raws archivados quedaron sin vector (su texto está en archive/; restaurá uno con 'amh raw restore <id>')`,
+          );
+        }
+        console.log("  arrancá el hub con: amh start");
       }
     } finally {
       await store.close();
