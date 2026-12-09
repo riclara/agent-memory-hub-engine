@@ -120,6 +120,11 @@
   de si el hub tiene la ingesta cableada y del estado real (`ingest_state`):
   `pendiente` → `listo` cuando hay raws ingeridos, con `raws ingeridos` y
   `última pasada`. El banner de «siguiente paso» también lo incluye.
+- **Comparación de modelos de embeddings** (`--embed-model` en ambos
+  benchmarks). Medido: `bge-m3` (1024d) gana en español (+6,1 R@5, +10,4 R@1)
+  y en inglés (+0,4 R@5, +3,9 R@1), pero exige migración a `vector(1024)`,
+  embebe 8,5× más lento y duplica la latencia de búsqueda. `e5-small` (384d) es
+  un empate (mejor español, peor inglés). **No se cambió el default.**
 - **Benchmark en español + reranker multilingüe.** Se agregó
   `tools/bench-recall-es.mts`, que arma el dataset del corpus real (turno del
   usuario → records derivados) sin commitear datos personales. Hallazgo: el

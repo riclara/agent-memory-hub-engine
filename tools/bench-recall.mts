@@ -48,9 +48,18 @@ import { MemoryService } from "../src/memory/service.js";
 import {
   createEmbeddingProvider,
   createReranker,
+  EMBED_PREFIXES,
   DEFAULT_RERANK_MODEL_ID,
   type RerankModelId,
 } from "../src/embeddings/index.js";
+
+/** Dimensión de cada modelo de embeddings soportado. */
+const EMBED_DIMS: Record<string, number> = {
+  "paraphrase-multilingual-MiniLM-L12-v2": 384,
+  "multilingual-e5-small": 384,
+  "paraphrase-multilingual-mpnet-base-v2": 768,
+  "bge-m3": 1024,
+};
 
 const LOCOMO_URL =
   "https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json";
@@ -78,6 +87,8 @@ interface Args {
   dim: number;
   /** `fake` = embeddings deterministas (tests herméticos, sin modelo). */
   embed: "transformers" | "fake";
+  /** Modelo de embeddings a comparar (default: el del paquete). */
+  embedModel: string;
   /** Activa el cross-encoder de rerank con N candidatos. */
   rerank: number | null;
   rerankModel: string;
@@ -104,6 +115,8 @@ function parseArgs(argv: string[]): Args {
     md: has("--md"),
     keepDir: has("--keep-dir"),
     embed: (get("--embed") ?? "transformers") as Args["embed"],
+    embedModel: get("--embed-model") ?? (DEFAULT_CONFIG.embedding as { model_id: string }).model_id,
+
     rerank: get("--rerank") === undefined ? null : Number(get("--rerank")),
     rerankModel: get("--rerank-model") ?? DEFAULT_RERANK_MODEL_ID,
     model:
@@ -280,11 +293,41 @@ async function main(): Promise<void> {
   const evals: Eval[] = [];
   const t0 = Date.now();
 
+  const dimEmbed = EMBED_DIMS[args.embedModel];
+  if (args.embed !== "fake" && dimEmbed === undefined) {
+    throw new Error(
+      `modelo de embeddings desconocido: ${args.embedModel}. Conocidos: ${Object.keys(EMBED_DIMS).join(", ")}`,
+    );
+  }
   try {
     await ensureDefaults(store.pg);
+    // El esquema fija `vector(384)`: para comparar modelos de otra dimensión
+    // se ajusta la columna en este store temporal (vaciando los vectores
+    // primero, que es lo único que pgvector permite).
+    if (dimEmbed !== undefined && dimEmbed !== 384) {
+      for (const tabla of ["records", "raw_entries"]) {
+        await store.pg.query(`DROP INDEX IF EXISTS ${tabla === "records" ? "rec_vec_idx" : "raw_vec_idx"}`);
+        await store.pg.query(
+          `ALTER TABLE ${tabla} ALTER COLUMN embedding DROP NOT NULL`,
+        );
+        await store.pg.query(`UPDATE ${tabla} SET embedding = NULL`);
+        await store.pg.query(
+          `ALTER TABLE ${tabla} ALTER COLUMN embedding TYPE vector(${dimEmbed})`,
+        );
+        await store.pg.query(
+          `CREATE INDEX IF NOT EXISTS ${tabla === "records" ? "rec_vec_idx" : "raw_vec_idx"}
+             ON ${tabla} USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64)`,
+        );
+      }
+    }
     await store.pg.query(
       "UPDATE config SET value = $1 WHERE key = 'embedding'",
-      [JSON.stringify({ model_id: args.model, dim: args.dim })],
+      [
+        JSON.stringify({
+          model_id: args.embedModel,
+          dim: dimEmbed ?? args.dim,
+        }),
+      ],
     );
     if (args.minSim !== null) {
       await store.pg.query(
@@ -304,9 +347,17 @@ async function main(): Promise<void> {
             args.dim,
           )
         : createEmbeddingProvider(
-            { model_id: args.model, dim: args.dim },
+            { model_id: args.embedModel, dim: dimEmbed as number },
             args.modelsDir,
           );
+    // Prefijos `query:`/`passage:` (e5): se aplican en el arnés, no en el
+    // provider, para no tocar producción antes de decidir el modelo.
+    const prefijo = EMBED_PREFIXES[args.embedModel] ?? null;
+    const embDoc = prefijo === null ? provider : {
+      modelId: provider.modelId,
+      dim: provider.dim,
+      embed: (ts: string[]) => provider.embed(ts.map((t) => prefijo.passage + t)),
+    };
     const repo = PgMemoryRepository.fromStore(store.pg);
     // Rerank opcional: mismo camino que producción (config + cross-encoder).
     const reranker =
@@ -333,7 +384,16 @@ async function main(): Promise<void> {
       await reranker.warmup();
       console.log(`· rerank ${reranker.modelId} (${args.rerank} candidatos) cargado en ${Date.now() - t} ms`);
     }
-    const service = new MemoryService(repo, provider, "bench", reranker);
+    const embQuery =
+      prefijo === null
+        ? provider
+        : {
+            modelId: provider.modelId,
+            dim: provider.dim,
+            embed: (ts: string[]) =>
+              provider.embed(ts.map((t) => prefijo.query + t)),
+          };
+    const service = new MemoryService(repo, embQuery, "bench", reranker);
 
     // índice: id de unidad → "convN:D1:3"
     const diaDe = new Map<string, string>();
@@ -348,7 +408,7 @@ async function main(): Promise<void> {
       const tIngesta = Date.now();
       for (let i = 0; i < turnos.length; i += loteTam) {
         const lote = turnos.slice(i, i + loteTam);
-        const vecs = await provider.embed(lote.map((t) => t.text));
+        const vecs = await embDoc.embed(lote.map((t) => t.text));
         await store.pg.transaction(async (tx) => {
           const r = PgMemoryRepository.fromStore(tx as never);
           for (let j = 0; j < lote.length; j += 1) {
@@ -377,7 +437,7 @@ async function main(): Promise<void> {
             }
             diaDe.set(id, prefijo + t.dia_id);
           }
-          await r.setIndexMeta(args.model, args.dim);
+          await r.setIndexMeta(args.embedModel, dimEmbed ?? args.dim);
         });
       }
       console.log(
@@ -437,8 +497,8 @@ async function main(): Promise<void> {
         capa: args.capa,
         limite: args.limite,
         fechasEnTexto: args.fechas,
-        model: args.model,
-        dim: args.dim,
+        model: args.embedModel,
+        dim: dimEmbed ?? args.dim,
         minSim: args.minSim ?? "config (0.3 por defecto)",
         rerank:
           args.rerank === null

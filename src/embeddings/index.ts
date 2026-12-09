@@ -18,4 +18,5 @@ export {
 export {
   TransformersEmbeddingProvider,
   createEmbeddingProvider,
+  EMBED_PREFIXES,
 } from "./transformers.js";

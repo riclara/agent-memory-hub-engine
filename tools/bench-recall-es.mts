@@ -39,9 +39,18 @@ import { MemoryService } from "../src/memory/service.js";
 import {
   createEmbeddingProvider,
   createReranker,
+  EMBED_PREFIXES,
   DEFAULT_RERANK_MODEL_ID,
   type RerankModelId,
 } from "../src/embeddings/index.js";
+
+/** Dimensión de cada modelo de embeddings soportado. */
+const EMBED_DIMS: Record<string, number> = {
+  "paraphrase-multilingual-MiniLM-L12-v2": 384,
+  "multilingual-e5-small": 384,
+  "paraphrase-multilingual-mpnet-base-v2": 768,
+  "bge-m3": 1024,
+};
 
 interface Args {
   dataDir: string;
@@ -58,6 +67,12 @@ interface Args {
    * cerca del uso real (y hace comparables las latencias entre rerankers).
    */
   queryCap: number;
+  /**
+   * Modelo de EMBEDDINGS a comparar. Re-vectoriza la copia del corpus (la
+   * dimensión de la columna se ajusta si hace falta). Sin esto se usa el que
+   * ya tiene el data dir.
+   */
+  embedModel: string | null;
   out: string | null;
   verbose: boolean;
 }
@@ -78,6 +93,7 @@ function parseArgs(argv: string[]): Args {
     dificil: argv.includes("--dificil"),
     comunes: Number(get("--comunes") ?? 2),
     queryCap: Number(get("--query-cap") ?? 200),
+    embedModel: get("--embed-model") ?? null,
     out: get("--out") ?? null,
     verbose: argv.includes("--verbose"),
   };
@@ -210,11 +226,75 @@ async function main(): Promise<void> {
         (args.dificil ? ` [difícil: ≤${args.comunes} tokens en común]` : ""),
     );
 
-    // --- servicio con o sin reranker ---------------------------------------
-    const cfgEmb = (await getConfig(store.pg, "embedding")) as {
+    // --- embeddings: opcionalmente re-vectorizar con otro modelo -----------
+    let cfgEmb = (await getConfig(store.pg, "embedding")) as {
       model_id: string;
       dim: number;
     };
+    let prefijo: { query: string; passage: string } | null = null;
+    if (args.embedModel !== null && args.embedModel !== cfgEmb.model_id) {
+      const dim = EMBED_DIMS[args.embedModel];
+      if (dim === undefined) {
+        throw new Error(
+          `modelo de embeddings desconocido: ${args.embedModel}. Conocidos: ${Object.keys(EMBED_DIMS).join(", ")}`,
+        );
+      }
+      prefijo = EMBED_PREFIXES[args.embedModel] ?? null;
+      const t0 = Date.now();
+      // Cambiar la dimensión de una columna con datos no se puede: hay que
+      // vaciarla primero (pgvector: "expected 768 dimensions, not 384").
+      await store.pg.query("DROP INDEX IF EXISTS rec_vec_idx");
+      if (dim !== cfgEmb.dim) {
+        await store.pg.query(
+          "ALTER TABLE records ALTER COLUMN embedding DROP NOT NULL",
+        );
+        await store.pg.query("UPDATE records SET embedding = NULL");
+        await store.pg.query(
+          `ALTER TABLE records ALTER COLUMN embedding TYPE vector(${dim})`,
+        );
+      }
+      const provider = createEmbeddingProvider(
+        { model_id: args.embedModel, dim },
+        work,
+      );
+      const rows = await store.pg.query<{ id: string; text: string }>(
+        "SELECT id, text FROM records",
+      );
+      const lote = 32;
+      for (let i = 0; i < rows.rows.length; i += lote) {
+        const trozo = rows.rows.slice(i, i + lote);
+        const vecs = await provider.embed(
+          trozo.map((r) => (prefijo === null ? r.text : prefijo.passage + r.text)),
+        );
+        await store.pg.transaction(async (tx) => {
+          for (let j = 0; j < trozo.length; j += 1) {
+            const v = vecs[j];
+            await tx.query(
+              `UPDATE records SET embedding = $2::vector WHERE id = $1`,
+              [trozo[j].id, `[${Array.from(v).join(",")}]`],
+            );
+          }
+        });
+      }
+      await store.pg.query(
+        `CREATE INDEX IF NOT EXISTS rec_vec_idx ON records
+           USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64)`,
+      );
+      await store.pg.query("UPDATE index_meta SET model_id = $1, dim = $2", [
+        args.embedModel,
+        dim,
+      ]);
+      await store.pg.query(
+        "UPDATE config SET value = $1::jsonb WHERE key = 'embedding'",
+        [JSON.stringify({ model_id: args.embedModel, dim })],
+      );
+      cfgEmb = { model_id: args.embedModel, dim };
+      console.log(
+        `· re-vectorizado con ${args.embedModel} (${dim}d): ${rows.rows.length} records en ${((Date.now() - t0) / 1000).toFixed(1)}s`,
+      );
+    }
+
+    // --- servicio con o sin reranker ---------------------------------------
     const provider = createEmbeddingProvider(cfgEmb, work);
     const reranker =
       args.rerank === null
@@ -253,7 +333,17 @@ async function main(): Promise<void> {
     }
     const service = new MemoryService(
       PgMemoryRepository.fromStore(store.pg),
-      provider,
+      // El prefijo de la consulta (`query: ` en e5) se aplica acá y no en el
+      // provider: si este modelo se adopta, se muda al provider con un
+      // `kind` explícito en `embed()`.
+      prefijo === null
+        ? provider
+        : {
+            modelId: provider.modelId,
+            dim: provider.dim,
+            embed: (textos: string[]) =>
+              provider.embed(textos.map((t) => prefijo.query + t)),
+          },
       "bench-es",
       reranker,
     );
@@ -301,6 +391,7 @@ async function main(): Promise<void> {
       },
       config: {
         limite: args.limite,
+        embedModel: cfgEmb.model_id,
         rerank:
           args.rerank === null
             ? null

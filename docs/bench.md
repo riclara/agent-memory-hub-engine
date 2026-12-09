@@ -376,6 +376,51 @@ llama en cada turno, aceptable para una búsqueda "profunda" ocasional.
 - `bge-reranker-base` queda como la opción para corpus en español, con
   `candidates: 8` como compromiso razonable (89,6% de R@5 a 2 s).
 
+## ¿Con qué modelo vectorizamos?
+
+El reranker no vectoriza: eso lo hace el modelo de **embeddings**, que está
+sellado en `index_meta` y afecta *todas* las búsquedas. Nunca se había
+comparado contra nada. Ahora se puede, con `--embed-model` en los dos bancos
+(re-vectoriza una copia del corpus; si la dimensión cambia, ajusta la columna
+en la copia).
+
+**Español** (115 pares del corpus real):
+
+| modelo | dims | R@5 | R@1 | MRR | búsqueda p50 | re-vectorizar 440 records |
+|---|---|---|---|---|---|---|
+| `paraphrase-multilingual-MiniLM-L12-v2` (actual) | 384 | 85,2% | 57,4% | 0,690 | 108 ms | — |
+| `multilingual-e5-small` | 384 | 87,8% | 60,9% | 0,712 | 111 ms | 40 s |
+| `paraphrase-multilingual-mpnet-base-v2` | 768 | 87,0% | 63,5% | 0,737 | 137 ms | 108 s |
+| **`bge-m3`** | 1024 | **91,3%** | **67,8%** | **0,774** | 226 ms | 340 s |
+
+**Inglés** (LoCoMo, 3 conversaciones, sin rerank):
+
+| modelo | R@5 | R@1 | MRR | búsqueda p50 | ingesta 1.451 unidades |
+|---|---|---|---|---|---|
+| MiniLM (actual) | 58,4% | 33,7% | 0,429 | 75 ms | 41 s |
+| `multilingual-e5-small` | 56,2% | 34,5% | 0,425 | 76 ms | 89 s |
+| **`bge-m3`** | **58,8%** | **37,6%** | **0,456** | 159 ms | 347 s |
+
+## Qué se decide (y qué costaría)
+
+- **`e5-small` es un empate**: gana en español (+2,6 R@5), pierde en inglés
+  (−2,2) y duplica el tiempo de embebido. No justifica el cambio.
+- **`bge-m3` gana en los dos idiomas**, y gana más donde importa (español:
+  +6,1 R@5, +10,4 R@1). Pero el precio es concreto:
+  - migración a `vector(1024)` (columnas de `records` y `raw_entries`) + un
+    comando `amh reindex` que hoy no existe;
+  - modelo de ~600 MB en vez de 113 MB (más RAM);
+  - **8,5× más lento embebiendo** (1.451 unidades: 41 s → 347 s; con un corpus
+    de 3.700 raws, la ingesta inicial pasa de ~25 min a ~3,5 h);
+  - el doble de latencia de búsqueda (108 → 226 ms);
+  - 4 KB por vector en vez de 1,5 KB.
+- **Quedarse con MiniLM** sigue siendo defendible: cero migración, cero
+  riesgo, y el reranker multilingüe recupera parte de la diferencia (93,0% con
+  bge-reranker sobre los vectores de MiniLM, ver arriba).
+
+No se cambió el default: la decisión pide una migración y re-indexado
+completo, y eso es una decisión de producto, no de tuning.
+
 ## Pendiente que este banco deja abierto
 
 Un dataset español **difícil** (preguntas formuladas por alguien que no vio el

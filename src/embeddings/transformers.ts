@@ -12,8 +12,30 @@ import type { EmbeddingProvider } from "./provider.js";
  * implementación del provider (D4: swappeable).
  */
 const REPOS: Record<string, string> = {
+  // 384d · el default histórico (D3): rápido, calidad de retrieval decente.
   "paraphrase-multilingual-MiniLM-L12-v2":
     "Xenova/paraphrase-multilingual-MiniLM-L12-v2",
+  // 384d · requiere prefijos `query:`/`passage:` al embeber (ver
+  // `EMBED_PREFIXES`). Misma dimensión que el default: cambiar a este NO
+  // necesita migración de esquema, solo re-vectorizar.
+  "multilingual-e5-small": "Xenova/multilingual-e5-small",
+  // 768d y 1024d: mismas que las anteriores pero el doble/cuádruple de
+  // dimensión. Cambiar a estas SÍ exige migrar las columnas `vector(N)`.
+  "paraphrase-multilingual-mpnet-base-v2":
+    "Xenova/paraphrase-multilingual-mpnet-base-v2",
+  "bge-m3": "Xenova/bge-m3",
+};
+
+/**
+ * Modelos que exigen prefijo en el texto para funcionar como fueron
+ * entrenados. Sin el prefijo el retrieval degrada en silencio (no falla):
+ * el vector queda en una zona del espacio que el modelo no espera.
+ */
+export const EMBED_PREFIXES: Record<
+  string,
+  { query: string; passage: string }
+> = {
+  "multilingual-e5-small": { query: "query: ", passage: "passage: " },
 };
 
 export class TransformersEmbeddingProvider implements EmbeddingProvider {
