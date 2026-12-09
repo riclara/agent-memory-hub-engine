@@ -72,9 +72,14 @@ describe("/ui/config · sección Búsqueda", () => {
     expect(html).toContain("t-busqueda");
     expect(html).toContain("Piso de similitud");
     expect(html).toContain("re-rankear con cross-encoder");
-    // El número que justifica el toggle (docs/bench.md).
+    // Los números que justifican el toggle y la elección de modelo, por
+    // idioma (docs/bench.md).
     expect(html).toContain("50,1%");
     expect(html).toContain("66,7%");
+    expect(html).toContain("85,2%");
+    expect(html).toContain("93,0%");
+    expect(html).toContain("Modelo del reranker");
+    expect(html).toContain("bge-reranker-base");
   });
 
   it("guarda el rerank y el piso; el validador es el mismo de la CLI", async () => {
@@ -95,6 +100,35 @@ describe("/ui/config · sección Búsqueda", () => {
     expect(cfg.rerank.candidates).toBe(30);
     // El modelo por defecto se conserva.
     expect(cfg.rerank.model_id).toBe("ms-marco-MiniLM-L-6-v2");
+  });
+
+  it("guarda el modelo multilingüe (el que sirve para español)", async () => {
+    const a = app();
+    await post(a, {
+      csrf: await csrf(a),
+      min_similarity: "0.3",
+      rerank_enabled: "1",
+      rerank_candidates: "8",
+      rerank_model: "bge-reranker-base",
+    });
+    const cfg = (await getConfig(store.pg, "search")) as {
+      rerank: { model_id: string; candidates: number };
+    };
+    expect(cfg.rerank.model_id).toBe("bge-reranker-base");
+    expect(cfg.rerank.candidates).toBe(8);
+  });
+
+  it("un modelo inventado no se guarda", async () => {
+    const a = app();
+    const res = await post(a, {
+      csrf: await csrf(a),
+      min_similarity: "0.3",
+      rerank_enabled: "1",
+      rerank_candidates: "20",
+      rerank_model: "modelo-inventado",
+    });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toMatch(/model_id desconocido/);
   });
 
   it("desmarcar el checkbox lo apaga", async () => {

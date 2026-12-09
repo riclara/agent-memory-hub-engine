@@ -37,6 +37,8 @@ import {
 export const RERANK_REPOS: Record<RerankModelId, string> = {
   // ~23 MB en q8, 6 capas, entrenado en MS MARCO (inglés).
   "ms-marco-MiniLM-L-6-v2": "Xenova/ms-marco-MiniLM-L-6-v2",
+  // Multilingüe (zh+en), ~280 MB en q8.
+  "bge-reranker-base": "Xenova/bge-reranker-base",
 };
 
 export const DEFAULT_RERANK_MODEL: RerankModelId = DEFAULT_RERANK_MODEL_ID;

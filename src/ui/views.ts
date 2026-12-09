@@ -1029,6 +1029,7 @@ export interface SettingsFormValues {
     min_similarity: string;
     rerank_enabled: boolean;
     rerank_candidates: string;
+    rerank_model: string;
   };
 }
 
@@ -1124,6 +1125,7 @@ export function settingsView(
     min_similarity: String(s.search.min_similarity),
     rerank_enabled: s.search.rerank.enabled,
     rerank_candidates: String(s.search.rerank.candidates),
+    rerank_model: s.search.rerank.model_id,
   };
 
   const hidden: Record<string, string> = {};
@@ -1341,6 +1343,23 @@ export function settingsView(
           label: "re-rankear con cross-encoder (más preciso, más lento)",
           checked: search.rerank_enabled,
         })}
+        ${selectField({
+          label: "Modelo del reranker",
+          name: "rerank_model",
+          options: [
+            {
+              value: "ms-marco-MiniLM-L-6-v2",
+              label: "ms-marco-MiniLM-L-6-v2 · inglés (23 MB)",
+              selected: search.rerank_model === "ms-marco-MiniLM-L-6-v2",
+            },
+            {
+              value: "bge-reranker-base",
+              label: "bge-reranker-base · multilingüe (267 MB)",
+              selected: search.rerank_model === "bge-reranker-base",
+            },
+          ],
+          hint: "Cada uno gana en su idioma: con corpus en inglés, ms-marco; en español, bge.",
+        })}
         ${field({
           label: "Candidatos a re-puntuar",
           name: "rerank_candidates",
@@ -1351,9 +1370,12 @@ export function settingsView(
           required: true,
           hint: "Cuántos hits del ranking híbrido se re-ordenan antes de cortar.",
         })}
-        <p class="hint">Medido en LoCoMo (docs/bench.md): sin rerank R@5 50,1%
-          con 45 ms; con rerank R@5 66,7% con ~480 ms. El modelo (~23 MB) se
-          descarga en la primera búsqueda.</p>
+        <p class="hint"><strong>Medido</strong> (<code>docs/bench.md</code>):<br/>
+          · inglés (LoCoMo): sin rerank R@5 50,1% · ms-marco R@5 66,7% (~0,5 s)<br/>
+          · español (corpus real): sin rerank R@5 85,2% · ms-marco R@5 83,5%
+          (empeora) · bge R@5 93,0% (~5,7 s; con 8 candidatos 89,6% ~2 s)<br/>
+          El modelo se descarga en la primera búsqueda; si falla, la búsqueda
+          sigue con el ranking híbrido.</p>
         <div class="form__actions">${btn({ variant: "primary", children: "Guardar búsqueda" })}</div>`,
       })}`,
     })}

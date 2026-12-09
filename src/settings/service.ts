@@ -616,6 +616,7 @@ export class SettingsService {
     minSimilarity?: number | string;
     rerankEnabled?: boolean | string | undefined;
     rerankCandidates?: number | string;
+    rerankModel?: string;
   }): Promise<void> {
     const current =
       ((await getConfig(this.pg, "search")) as Record<string, unknown> | null) ??
@@ -631,6 +632,10 @@ export class SettingsService {
         // Checkbox ausente = desmarcado (misma semántica que ingest/schedule).
         enabled: rerankTruthy(input.rerankEnabled),
         candidates: num(input.rerankCandidates, currentRerank.candidates ?? 20),
+        model_id:
+          input.rerankModel === undefined || input.rerankModel === ""
+            ? (currentRerank.model_id ?? "ms-marco-MiniLM-L-6-v2")
+            : input.rerankModel,
       },
     };
     const errors = validateSearchValue(next);

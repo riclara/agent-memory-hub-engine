@@ -1298,6 +1298,7 @@ export function createUiApp(
           minSimilarity: b.min_similarity,
           rerankEnabled: b.rerank_enabled,
           rerankCandidates: b.rerank_candidates,
+          rerankModel: b.rerank_model,
         });
         return c.redirect("/ui/config?saved=search", 303);
       } catch (err) {
@@ -1306,6 +1307,7 @@ export function createUiApp(
             min_similarity: b.min_similarity ?? "",
             rerank_enabled: b.rerank_enabled === "1",
             rerank_candidates: b.rerank_candidates ?? "",
+            rerank_model: b.rerank_model ?? "ms-marco-MiniLM-L-6-v2",
           },
         });
       }

@@ -303,3 +303,82 @@ margen hasta ~83% es ranking, no recall.
 
 Ninguna de estas se implementa sin antes/después con este runner. Ese es el
 punto de tenerlo: convierte "creo que mejora" en una tabla.
+
+---
+
+# Recuperación en ESPAÑOL (corpus real del operador)
+
+Todo lo anterior está medido en LoCoMo, que es **inglés**. El corpus de
+producción de este proyecto es español, así que faltaba la pregunta que más
+importa: ¿el reranker `ms-marco` (entrenado en inglés) ayuda o lastima en
+español?
+
+## Método
+
+```sh
+npx tsx tools/bench-recall-es.mts --data-dir ~/.local/share/amh-coherent
+npx tsx tools/bench-recall-es.mts --data-dir ... --rerank 20 --rerank-model bge-reranker-base
+```
+
+- **Dataset**: se genera del data dir real en el momento — `query` = el turno
+  del usuario, `gold` = todos los records destilados de ese turno (vía
+  `record_sources`). **No se commitea**: es el corpus personal del operador.
+  115 pares sobre el data dir de 440 records.
+- Openo una **copia** del data dir (PGlite escribe al abrir) y comparto
+  `models/` por symlink.
+- Las queries se recortan a 160 caracteres (`--query-cap`): un agente busca con
+  frases, no con turnos enteros, y así las latencias de los rerankers son
+  comparables entre sí.
+- **Caveat honesto**: el record se destila del turno, así que comparten
+  vocabulario por construcción. Es un régimen **fácil** (base R@5 85%). No se
+  puede fabricar un subconjunto difícil con este corpus: con "≤2 tokens en
+  común" sobrevive 1 par de 115. Los números absolutos no son comparables con
+  LoCoMo; las **comparaciones entre configuraciones** sí son válidas.
+
+## Resultados (2026-12-09)
+
+| configuración | R@5 | R@1 | MRR | p50 |
+|---|---|---|---|---|
+| sin rerank | 85,2% | 57,4% | 0,690 | 108 ms |
+| rerank `ms-marco-MiniLM-L-6-v2` ×20 (inglés) | 83,5% | 53,9% | 0,654 | 1.489 ms |
+| rerank `bge-reranker-base` ×8 (multilingüe) | 89,6% | 66,1% | 0,758 | 2.033 ms |
+| **rerank `bge-reranker-base` ×20 (multilingüe)** | **93,0%** | **68,7%** | **0,789** | 5.690 ms |
+
+Resultados crudos: [`qa/bench-es-*.json`](qa/) (los archivos se generan localmente
+porque el dataset es personal).
+
+## Qué dicen estos números
+
+**1. El reranker inglés perjudica al español.** `ms-marco` baja R@5 −1,7 y R@1
+−3,5 sobre el corpus real. Es exactamente el riesgo que se intuía: el modelo
+está entrenado en MS MARCO (inglés) y no tiene señal para el español. Que en
+LoCoMo diera +14 puntos no lo hacía una mejora universal.
+
+**2. Con un modelo multilingüe el español mejora fuerte: +7,8 de R@5 y +11,3
+de R@1.** O sea: el problema era **el modelo**, no la técnica de reranking.
+
+En **inglés** el orden se invierte: con 8 candidatos, `bge` da 61,6% de R@5 y
+el `ms-marco` con 20 da 66,7% (3 conversaciones de LoCoMo, mismas condiciones).
+Cada modelo gana en su idioma, y por eso la UI los ofrece con el número al lado
+en vez de recomendar uno solo.
+
+**3. El precio es latencia.** `bge-reranker-base` es 12× más grande que
+`ms-marco` (267 MB vs 23 MB en q8) y por eso cuesta ~10× más por consulta. Con
+8 candidatos son ~2 s; con 20, ~5,7 s. Inaceptable para una tool que un agente
+llama en cada turno, aceptable para una búsqueda "profunda" ocasional.
+
+## Decisión
+
+- El reranker sigue **apagado por defecto** (como estaba).
+- `/ui/config` ofrece los dos modelos con su número medido al lado, y aclara
+  para qué idioma se midió cada uno: recomendar `ms-marco` a alguien con un
+  hub en español sería una trampa.
+- `bge-reranker-base` queda como la opción para corpus en español, con
+  `candidates: 8` como compromiso razonable (89,6% de R@5 a 2 s).
+
+## Pendiente que este banco deja abierto
+
+Un dataset español **difícil** (preguntas formuladas por alguien que no vio el
+record, no el turno de origen) daría el número absoluto real. Requiere
+preguntas escritas a mano o por un LLM sobre una muestra, y esas preguntas
+también contendrían el corpus personal, así que vivirían fuera del repo.

@@ -120,6 +120,13 @@
   de si el hub tiene la ingesta cableada y del estado real (`ingest_state`):
   `pendiente` → `listo` cuando hay raws ingeridos, con `raws ingeridos` y
   `última pasada`. El banner de «siguiente paso» también lo incluye.
+- **Benchmark en español + reranker multilingüe.** Se agregó
+  `tools/bench-recall-es.mts`, que arma el dataset del corpus real (turno del
+  usuario → records derivados) sin commitear datos personales. Hallazgo: el
+  reranker **inglés perjudica al español** (R@5 85,2% → 83,5%), mientras que
+  `bge-reranker-base` (multilingüe) lo mejora (→ 93,0%, a ~2-5 s). La sección
+  Búsqueda de `/ui/config` ahora ofrece los dos modelos con su número medido y
+  el idioma al que corresponde cada uno.
 - **Multi-representación: medida y descartada por ahora.** Se implementó una
   cuarta rama vectorial con vistas de keywords y se midió en LoCoMo: **R@5
   58,5% → 53,2%**, MRR −20% (dilución del ranking). Revertida entera; el
