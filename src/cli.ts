@@ -759,13 +759,33 @@ program
       // Modelo de embeddings cacheado. En un data dir aún no inicializado
       // (sin `amh init`) la config de embeddings puede faltar: no revienta,
       // reporta que falta correr init.
-      const embedding = (await getConfig(store.pg, "embedding")) as EmbeddingConfig | null;
+      const embedding = (await getConfig(store.pg, "embedding")) as
+        | (EmbeddingConfig & { provider?: string; url?: string })
+        | null;
+      if (embedding?.provider === "http") {
+        // Provider remoto: lo que importa es que el endpoint responda con la
+        // dimensión correcta (un desajuste silencioso indexa basura).
+        try {
+          const t = Date.now();
+          const vecs = await createEmbeddingProvider(embedding as never, opts.dataDir).embed(["diagnóstico"]);
+          console.log(
+            `✓ Embeddings por HTTP: ${embedding.url} (${embedding.model_id}, ${vecs[0].length}d, ${Date.now() - t} ms)`,
+          );
+        } catch (err) {
+          console.error(
+            `✗ Embeddings por HTTP: ${embedding.url} no responde bien (${String(err)})`,
+          );
+          process.exitCode = 1;
+        }
+      }
       const modelsDir = path.join(opts.dataDir, "models");
       const cacheado = existsSync(modelsDir) && readdirSync(modelsDir).length > 0;
       if (embedding === null) {
         console.warn(
           "· Config de embeddings ausente: corré `amh init` para sembrarla.",
         );
+      } else if (embedding?.provider === "http") {
+        // Sin caché local: el modelo vive en el servidor.
       } else if (cacheado) {
         console.log(`✓ Modelo ${embedding.model_id} cacheado en ${modelsDir}`);
       } else {

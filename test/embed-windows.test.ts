@@ -10,7 +10,7 @@
 // 3. el vector resultante es unitario (los cosenos siguen siendo válidos);
 // 4. una ventana jamás excede el tope de caracteres del modelo.
 import { describe, it, expect } from "vitest";
-import { splitWindows } from "../src/embeddings/transformers.js";
+import { splitWindows } from "../src/embeddings/catalog.js";
 
 describe("splitWindows", () => {
   it("texto corto: una sola ventana, sin copiar de más", () => {

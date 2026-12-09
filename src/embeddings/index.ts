@@ -20,5 +20,16 @@ export {
 export {
   TransformersEmbeddingProvider,
   createEmbeddingProvider,
-  EMBED_PREFIXES,
 } from "./transformers.js";
+export {
+  EMBED_PREFIXES,
+  REPOS as EMBED_REPOS,
+  DEFAULT_CHAR_LIMIT,
+  splitWindows,
+} from "./catalog.js";
+export {
+  HttpEmbeddingProvider,
+  createHttpEmbeddingProvider,
+  DEFAULT_HTTP_EMBED_TIMEOUT_MS,
+  type HttpEmbeddingConfig,
+} from "./http.js";

@@ -194,7 +194,15 @@ function isFiniteNumber(x: unknown): x is number {
 
 export function validateEmbeddingValue(value: unknown): string[] {
   const errors: string[] = [];
-  const embedding = value as { model_id?: unknown; dim?: unknown } | null;
+  const embedding = value as {
+    model_id?: unknown;
+    dim?: unknown;
+    provider?: unknown;
+    url?: unknown;
+    api_key?: unknown;
+    timeout_ms?: unknown;
+    max_chars?: unknown;
+  } | null;
   if (
     !embedding ||
     typeof embedding.model_id !== "string" ||
@@ -209,6 +217,53 @@ export function validateEmbeddingValue(value: unknown): string[] {
     embedding.dim <= 0
   ) {
     errors.push("config.embedding.dim inválido (debe ser entero > 0)");
+  }
+  // Provider: `local` (in-process, default) o `http` (servidor OpenAI-
+  // compatible del operador, p. ej. bge-m3 detrás de LiteLLM). Con `http` el
+  // hub depende de ese servicio para escribir y buscar por vector.
+  const prov = embedding?.provider;
+  if (prov !== undefined && prov !== null) {
+    if (prov !== "local" && prov !== "http") {
+      errors.push(
+        `config.embedding.provider inválido (${String(prov)}): "local" | "http"`,
+      );
+    }
+    if (prov === "http") {
+      if (
+        typeof embedding?.url !== "string" ||
+        !/^https?:\/\//.test(embedding.url.trim())
+      ) {
+        errors.push(
+          "config.embedding.url requerida con provider=http (http(s)://host:puerto/v1)",
+        );
+      }
+      if (
+        embedding?.timeout_ms !== undefined &&
+        (!isFiniteNumber(embedding.timeout_ms) || embedding.timeout_ms <= 0)
+      ) {
+        errors.push("config.embedding.timeout_ms inválido (ms > 0)");
+      }
+      if (
+        embedding?.max_chars !== undefined &&
+        (!isFiniteNumber(embedding.max_chars) || embedding.max_chars <= 0)
+      ) {
+        errors.push("config.embedding.max_chars inválido (entero > 0)");
+      }
+      if (
+        embedding?.api_key !== undefined &&
+        embedding.api_key !== null &&
+        typeof embedding.api_key !== "string"
+      ) {
+        errors.push("config.embedding.api_key debe ser string");
+      }
+    }
+  }
+  for (const k of Object.keys(embedding ?? {})) {
+    if (
+      !["model_id", "dim", "provider", "url", "api_key", "timeout_ms", "max_chars"].includes(k)
+    ) {
+      errors.push(`config.embedding: clave desconocida "${k}"`);
+    }
   }
   return errors;
 }

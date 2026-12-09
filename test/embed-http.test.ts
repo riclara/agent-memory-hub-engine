@@ -1,0 +1,170 @@
+// Embeddings por HTTP (servidor OpenAI-compatible del operador).
+//
+// Caso de uso real: `bge-m3` in-process tarda 4,35 s por raw en un CPU sin
+// AVX-512/VNNI; el operador ya tiene un servidor propio sirviendo embeddings
+// (vLLM/TEI/Ollama detrás de LiteLLM) y el hub puede pedírselos.
+//
+// Lo que se fija:
+// 1. protocolo correcto (`POST {url}/embeddings` con `{model, input}`);
+// 2. un vector por input, EN ORDEN (el protocolo permite `index` desordenado);
+// 3. dimensión distinta a la configurada → error claro, no basura indexada;
+// 4. respuesta malformada → error, nunca vectores inventados;
+// 5. prefijos por modelo y tope de caracteres, igual que el camino local;
+// 6. la factory despacha por `provider` y el default sigue siendo local.
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import {
+  HttpEmbeddingProvider,
+  createEmbeddingProvider,
+} from "../src/embeddings/index.js";
+import { validateEmbeddingValue } from "../src/config.js";
+
+let server: Server;
+let baseUrl: string;
+let ultimoBody: { model?: string; input?: string[] } | null = null;
+let responder: (body: { model?: string; input?: string[] }) => {
+  status: number;
+  json: unknown;
+};
+
+beforeEach(async () => {
+  ultimoBody = null;
+  responder = (body) => ({
+    status: 200,
+    json: {
+      data: (body.input ?? []).map((_, i) => ({
+        index: i,
+        embedding: Array.from({ length: 4 }, (_, d) => (i + 1) * (d + 1)),
+      })),
+    },
+  });
+  server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      ultimoBody = JSON.parse(raw || "{}");
+      const r = responder(ultimoBody ?? {});
+      res.writeHead(r.status, { "content-type": "application/json" });
+      res.end(JSON.stringify(r.json));
+    });
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+});
+
+afterEach(async () => {
+  await new Promise<void>((ok) => server.close(() => ok()));
+});
+
+const provider = () =>
+  new HttpEmbeddingProvider({ model_id: "bge-m3", dim: 4, url: baseUrl });
+
+describe("embeddings HTTP", () => {
+  it("manda {model, input} a /embeddings y devuelve un vector por texto", async () => {
+    const vecs = await provider().embed(["uno", "dos", "tres"]);
+    expect(ultimoBody).toEqual({ model: "bge-m3", input: ["uno", "dos", "tres"] });
+    expect(vecs).toHaveLength(3);
+    expect(Array.from(vecs[0])).toEqual([1, 2, 3, 4]);
+    expect(Array.from(vecs[2])).toEqual([3, 6, 9, 12]);
+  });
+
+  it("respeta `index` cuando el servidor devuelve desordenado", async () => {
+    responder = (body) => ({
+      status: 200,
+      json: {
+        data: (body.input ?? [])
+          .map((_, i) => ({ index: i, embedding: [i, i, i, i] }))
+          .reverse(),
+      },
+    });
+    const vecs = await provider().embed(["a", "b", "c"]);
+    expect(vecs.map((v) => v[0])).toEqual([0, 1, 2]);
+  });
+
+  it("dimensión distinta a config → error que dice qué llegó", async () => {
+    responder = () => ({
+      status: 200,
+      json: { data: [{ index: 0, embedding: [1, 2, 3] }] },
+    });
+    await expect(provider().embed(["x"])).rejects.toThrow(/dimensión 3.*se esperaba 4/);
+  });
+
+  it("respuesta malformada o cantidad distinta → error", async () => {
+    responder = () => ({ status: 200, json: { data: [] } });
+    await expect(provider().embed(["x"])).rejects.toThrow(/esperaba 1 vectores/);
+    responder = () => ({ status: 200, json: { data: [{ index: 0 }] } });
+    await expect(provider().embed(["x"])).rejects.toThrow(/no es un array/);
+  });
+
+  it("HTTP no-2xx → error con status y cuerpo", async () => {
+    responder = () => ({ status: 503, json: { error: "sin modelo cargado" } });
+    await expect(provider().embed(["x"])).rejects.toThrow(/HTTP 503/);
+  });
+
+  it("aplica prefijos del modelo y recorta al tope de caracteres", async () => {
+    const p = new HttpEmbeddingProvider({
+      model_id: "multilingual-e5-small",
+      dim: 4,
+      url: baseUrl,
+      max_chars: 12,
+    });
+    await p.embed(["texto de documento largo"]);
+    // prefijo "passage: " (9) + recorte a 12 → 12 chars en total.
+    expect(ultimoBody?.input?.[0]).toBe("passage: tex");
+  });
+
+  it("la factory despacha por provider y el default es local", () => {
+    const http = createEmbeddingProvider(
+      { model_id: "bge-m3", dim: 1024, provider: "http", url: baseUrl },
+      "/tmp",
+    );
+    expect(http).toBeInstanceOf(HttpEmbeddingProvider);
+    const local = createEmbeddingProvider(
+      { model_id: "bge-m3", dim: 1024 },
+      "/tmp",
+    );
+    expect(local).not.toBeInstanceOf(HttpEmbeddingProvider);
+    expect(local.modelId).toBe("bge-m3");
+  });
+});
+
+describe("validación de config.embedding con provider http", () => {
+  it("acepta http con url y rechaza lo incompleto", () => {
+    expect(
+      validateEmbeddingValue({
+        model_id: "bge-m3",
+        dim: 1024,
+        provider: "http",
+        url: "http://pico:4000/v1",
+      }),
+    ).toEqual([]);
+    expect(
+      validateEmbeddingValue({ model_id: "bge-m3", dim: 1024, provider: "http" }),
+    ).toContain(
+      "config.embedding.url requerida con provider=http (http(s)://host:puerto/v1)",
+    );
+    expect(
+      validateEmbeddingValue({ model_id: "bge-m3", dim: 1024, provider: "rpc" }),
+    ).toContain('config.embedding.provider inválido (rpc): "local" | "http"');
+    expect(
+      validateEmbeddingValue({
+        model_id: "bge-m3",
+        dim: 1024,
+        provider: "http",
+        url: "pico:4000",
+      }),
+    ).toContain(
+      "config.embedding.url requerida con provider=http (http(s)://host:puerto/v1)",
+    );
+    expect(
+      validateEmbeddingValue({
+        model_id: "bge-m3",
+        dim: 1024,
+        provider: "http",
+        url: "http://pico:4000/v1",
+        typo: 1,
+      }),
+    ).toContain('config.embedding: clave desconocida "typo"');
+  });
+});
