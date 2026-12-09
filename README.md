@@ -13,6 +13,7 @@ Docs completos en [`docs/`](docs/).
 
 - **Por qué existe y qué resuelve** → [`docs/proposito.md`](docs/proposito.md)
 - **Mapa de componentes, diagramas y guía de depuración** → [`docs/arquitectura.md`](docs/arquitectura.md)
+- **Competencia (relevamiento dic 2026) y por qué este hub** → [`docs/competencia.md`](docs/competencia.md)
 
 ## Características
 
