@@ -224,6 +224,34 @@ async function readForm(c: Context): Promise<Record<string, string>> {
   return out;
 }
 
+/**
+ * Valores del formulario de embeddings para re-renderizar sin guardar.
+ * El form pide el intervalo en MINUTOS y la config lo guarda en ms: el draft
+ * conserva lo que el usuario tipeó para no devolverle un número distinto.
+ */
+function embeddingDraft(
+  b: Record<string, string | undefined>,
+  provider: "local" | "http",
+): {
+  provider: string;
+  url: string;
+  timeout_ms: string;
+  model_id: string;
+  vectorize_batch: string;
+  vectorize_interval_ms: string;
+  fallback_local: boolean;
+} {
+  return {
+    provider,
+    url: b.url ?? "",
+    timeout_ms: b.timeout_ms ?? "",
+    model_id: b.model_id ?? "",
+    vectorize_batch: b.vectorize_batch ?? "",
+    vectorize_interval_ms: b.vectorize_interval_ms ?? "",
+    fallback_local: b.fallback_local === "1",
+  };
+}
+
 const SAVED_MESSAGES: Record<string, string> = {
   curator: "Modelos del curador guardados.",
   decision: "Decision provider guardado.",
@@ -1308,66 +1336,6 @@ export function createUiApp(
       );
     });
 
-    // Detectar modelos de embeddings del servidor: lista `/models` y prueba
-    // `/embeddings` con un texto mínimo por candidato (los de chat no
-    // responden y se descartan). Re-renderiza la página con el dropdown.
-    app.post("/ui/config/embedding/models", auth, async (c) => {
-      const b = await readForm(c);
-      if (!validCsrf(b.csrf)) {
-        return c.text(
-          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
-          403,
-        );
-      }
-      try {
-        const found = await settings.lookupEmbeddingModels({
-          url: b.url,
-          apiKey: b.api_key,
-        });
-        const snapshot = await settings.snapshot();
-        return c.html(
-          settingsView(snapshot, {
-            flash: { ok: `${found.detail}. Elegí el modelo y guardá.` },
-            values: {
-              embedding: {
-                provider: "http",
-                url: found.url,
-                timeout_ms: b.timeout_ms ?? "",
-                model_id: found.models[0]?.model_id ?? "",
-                vectorize_batch: b.vectorize_batch ?? "",
-                vectorize_interval_ms: b.vectorize_interval_ms ?? "",
-                fallback_local: b.fallback_local !== "0",
-              },
-            },
-            embeddingModels: found.models,
-            csrf: csrfToken,
-          }),
-        );
-      } catch (err) {
-        const snapshot = await settings.snapshot();
-        return c.html(
-          settingsView(snapshot, {
-            flash: {
-              errors: [err instanceof Error ? err.message : String(err)],
-            },
-            values: {
-              embedding: {
-                provider: "http",
-                url: b.url ?? "",
-                timeout_ms: b.timeout_ms ?? "",
-                model_id: b.model_id ?? "",
-                vectorize_batch: b.vectorize_batch ?? "",
-                vectorize_interval_ms: b.vectorize_interval_ms ?? "",
-                fallback_local: b.fallback_local !== "0",
-              },
-            },
-            csrf: csrfToken,
-          }),
-          400,
-        );
-      }
-    });
-
     app.post("/ui/config/embedding", auth, async (c) => {
       const b = await readForm(c);
       if (!validCsrf(b.csrf)) {
@@ -1377,12 +1345,50 @@ export function createUiApp(
         );
       }
       try {
+        // "Detectar modelos" es un submit del MISMO formulario (HTML no permite
+        // forms anidados): si llega esa acción, no se guarda nada, se consulta
+        // el servidor y se re-renderiza con el dropdown de modelos.
+        if (b.accion === "detectar") {
+          try {
+            const found = await settings.lookupEmbeddingModels({
+              url: b.url,
+              apiKey: b.api_key,
+            });
+            const snapshot = await settings.snapshot();
+            return c.html(
+              settingsView(snapshot, {
+                flash: { ok: `${found.detail}. Elegí el modelo y guardá.` },
+                values: { embedding: embeddingDraft(b, "http") },
+                embeddingModels: found.models,
+                csrf: csrfToken,
+              }),
+            );
+          } catch (err) {
+            const snapshot = await settings.snapshot();
+            return c.html(
+              settingsView(snapshot, {
+                flash: {
+                  errors: [err instanceof Error ? err.message : String(err)],
+                },
+                values: { embedding: embeddingDraft(b, "http") },
+                csrf: csrfToken,
+              }),
+              400,
+            );
+          }
+        }
         await settings.updateEmbedding({
           provider: b.provider,
           url: b.url,
           apiKey: b.api_key,
           timeoutMs: b.timeout_ms,
           modelId: b.model_id,
+          // Dimensión descubierta del servidor: el catálogo local no aplica a
+          // modelos remotos con nombre propio.
+          modelDim:
+            b.embedding_detected === "1" && b.model_dim
+              ? Number(b.model_dim)
+              : undefined,
           // Checkbox: ausente = desmarcado (misma semántica que el resto).
           fallbackLocal: b.fallback_local === "1",
           vectorizeBatch: b.vectorize_batch,
@@ -1396,15 +1402,7 @@ export function createUiApp(
         return c.redirect("/ui/config?saved=embedding", 303);
       } catch (err) {
         return renderWithError(c, err, {
-          embedding: {
-            provider: b.provider ?? "local",
-            url: b.url ?? "",
-            timeout_ms: b.timeout_ms ?? "",
-            model_id: b.model_id ?? "",
-            fallback_local: b.fallback_local === "1",
-            vectorize_batch: b.vectorize_batch ?? "",
-            vectorize_interval_ms: b.vectorize_interval_ms ?? "",
-          },
+          embedding: embeddingDraft(b, b.provider === "http" ? "http" : "local"),
         });
       }
     });

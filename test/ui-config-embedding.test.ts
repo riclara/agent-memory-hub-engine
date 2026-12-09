@@ -343,7 +343,9 @@ describe("/ui/config · URL condicional y modelos del servidor", () => {
     const { port } = srv.address() as { port: number };
     try {
       const a = app();
-      const res = await a.request("/ui/config/embedding/models", {
+      // "Detectar modelos" es un submit del mismo formulario de embeddings
+      // (HTML no permite forms anidados): llega con `accion=detectar`.
+      const res = await a.request("/ui/config/embedding", {
         method: "POST",
         headers: {
           Host: "127.0.0.1:8787",
@@ -352,7 +354,10 @@ describe("/ui/config · URL condicional y modelos del servidor", () => {
         },
         body: new URLSearchParams({
           csrf: await csrf(a),
+          accion: "detectar",
+          provider: "http",
           url: `http://127.0.0.1:${port}/v1`,
+          timeout_ms: "30000",
         }).toString(),
       });
       expect(res.status).toBe(200);
@@ -364,5 +369,54 @@ describe("/ui/config · URL condicional y modelos del servidor", () => {
     } finally {
       await new Promise<void>((ok) => srv.close(() => ok()));
     }
+  });
+});
+
+describe("/ui/config · el modelo elegido no 'vuelve al primero'", () => {
+  it("el dropdown muestra el modelo PENDIENTE, no el activo", async () => {
+    const a = app();
+    await post(a, { csrf: await csrf(a), model_id: "bge-m3" });
+    const html = await (
+      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+    ).text();
+    const select = /<select name="model_id">(.*?)<\/select>/s.exec(html)?.[1] ?? "";
+    // La opción con `selected` es la pendiente...
+    expect(select).toMatch(/<option value="bge-m3"[^>]*selected[^>]*>bge-m3 · 1024d \(pendiente\)/);
+    // ...y el activo (fake-model) queda listado como activo, sin seleccionar.
+    expect(select).toMatch(/fake-model · 384d \(activo\)<\/option>/);
+  });
+});
+
+describe("/ui/config · modelos fuera del catálogo", () => {
+  it("un modelo remoto guardado aparece en el dropdown y queda seleccionado", async () => {
+    const a = app();
+    // Se guarda un modelo que NO está en el catálogo local, con su dim
+    // descubierta del servidor (como hace "Detectar modelos").
+    const res = await a.request("/ui/config/embedding", {
+      method: "POST",
+      headers: {
+        Host: "127.0.0.1:8787",
+        "Content-Type": "application/x-www-form-urlencoded",
+        Origin: "http://127.0.0.1:8787",
+      },
+      body: new URLSearchParams({
+        csrf: await csrf(a),
+        provider: "http",
+        url: "http://localhost:4000/v1",
+        model_id: "e5-small-server",
+        model_dim: "384",
+        embedding_detected: "1",
+        fallback_local: "1",
+      }).toString(),
+    });
+    expect(res.status).toBe(303);
+    const html = await (
+      await a.request("/ui/config", { headers: { Host: "127.0.0.1:8787" } })
+    ).text();
+    const select = /<select name="model_id">(.*?)<\/select>/s.exec(html)?.[1] ?? "";
+    // Está en la lista (aunque no sea del catálogo) y con `selected`: antes el
+    // navegador marcaba el primero y parecía que no se guardaba.
+    expect(select).toContain("e5-small-server · 384d (pendiente)");
+    expect(select).toMatch(/<option value="e5-small-server" selected>/);
   });
 });

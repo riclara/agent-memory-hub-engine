@@ -91,6 +91,31 @@ function pageHead(opts: {
 </div>`;
 }
 
+/**
+ * Lista del dropdown de modelos.
+ *
+ * Si el modelo activo no está en el catálogo (p. ej. uno remoto descubierto, o
+ * un valor legado en la config) se AGREGA: sin eso, el `<select>` no podía
+ * mostrar cuál estaba en uso y el navegador marcaba el primero de la lista.
+ */
+function modelosParaElegir(
+  descubiertos: { model_id: string; dim: number }[] | undefined,
+  s: SettingsSnapshot,
+): { model_id: string; dim: number }[] {
+  const base = [...(descubiertos ?? s.embedding.available)];
+  // El activo y el pendiente tienen que estar SIEMPRE en la lista, aunque no
+  // sean del catálogo local (un modelo remoto descubierto, o un valor legado).
+  // Sin esto el `<select>` no puede marcarlos y el navegador elige el primero.
+  const agregar = (model_id: string | undefined, dim: number | undefined) => {
+    if (model_id === undefined || model_id === "") return;
+    if (base.some((m) => m.model_id === model_id)) return;
+    base.push({ model_id, dim: dim ?? 0 });
+  };
+  agregar(s.embedding.model_id, s.embedding.dim);
+  agregar(s.embedding.next?.model_id, s.embedding.next?.dim);
+  return base;
+}
+
 /** Dimensión del modelo elegido en la lista descubierta (hidden del form). */
 function hashDim(
   models: { model_id: string; dim: number }[],
@@ -307,7 +332,16 @@ export function embeddingServerFields(opts: {
       checked: opts.fallback_local,
     })}
     <p class="hint">Con el respaldo local activo, si el servidor no responde el
-      hub calcula con el mismo modelo acá (tarda más, pero no falla).</p>`;
+      hub calcula con el mismo modelo acá (tarda más, pero no falla).</p>
+    <div class="form__actions">
+      ${btn({
+        variant: "quiet",
+        name: "accion",
+        value: "detectar",
+        children: "Detectar modelos del servidor",
+      })}
+      <span class="hint">consulta /models y prueba /embeddings con cada uno</span>
+    </div>`;
 }
 
 function recordsForm(f: RecordsFilters): string {
@@ -1458,10 +1492,19 @@ export function settingsView(
         ${selectField({
           label: "Modelo de embeddings",
           name: "model_id",
-          options: (opts.embeddingModels ?? s.embedding.available).map((m) => ({
+          options: modelosParaElegir(opts.embeddingModels, s).map((m) => ({
             value: m.model_id,
-            label: `${m.model_id} · ${m.dim}d${"active" in m && m.active ? " (activo)" : ""}`,
-            selected: (embedding.model_id || s.embedding.model_id) === m.model_id,
+            label:
+              `${m.model_id} · ${m.dim}d` +
+              (m.model_id === s.embedding.model_id ? " (activo)" : "") +
+              (s.embedding.next?.model_id === m.model_id ? " (pendiente)" : ""),
+            // Prioridad: lo que el usuario tiene en el formulario (draft o
+            // detección) > el cambio pendiente > el activo. Antes miraba el
+            // activo y el dropdown parecía "volver al primero".
+            selected:
+              (v.embedding?.model_id ||
+                s.embedding.next?.model_id ||
+                s.embedding.model_id) === m.model_id,
           })),
           hint:
             opts.embeddingModels === undefined
@@ -1574,6 +1617,11 @@ export function settingsView(
           required: true,
           hint: "Cuántos hits del ranking híbrido se re-ordenan antes de cortar.",
         })}
+        <p class="hint">El reranker es <strong>independiente</strong> del modelo de
+          embeddings: no comparte dimensiones ni índice, así que cambiar de modelo
+          de embeddings no lo rompe. Lo que sí importa es el <strong>idioma</strong>:
+          con corpus en español conviene <code>bge-reranker-base</code>, no el de
+          inglés.</p>
         <p class="hint"><strong>Medido</strong> (<code>docs/bench.md</code>):<br/>
           · inglés (LoCoMo): sin rerank R@5 50,1% · ms-marco R@5 66,7% (~0,5 s)<br/>
           · español (corpus real): sin rerank R@5 85,2% · ms-marco R@5 83,5%
