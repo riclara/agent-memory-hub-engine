@@ -11,6 +11,9 @@ Diseño basado en [NapMem](https://arxiv.org/abs/2607.05794)
 (estados epistémicos + curador programado + cola de revisión).
 Docs completos en [`docs/`](docs/).
 
+- **Por qué existe y qué resuelve** → [`docs/proposito.md`](docs/proposito.md)
+- **Mapa de componentes, diagramas y guía de depuración** → [`docs/arquitectura.md`](docs/arquitectura.md)
+
 ## Características
 
 - **Pirámide de 4 capas**: raw entries → records tipados → topic
