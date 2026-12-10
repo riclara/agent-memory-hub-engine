@@ -1247,12 +1247,41 @@ function lastJobBlock(job: LastCuratorJob | null): string {
   if (!job) {
     return `<p class="hint">Todavía no hay ninguna corrida del curador.</p>`;
   }
-  const when = job.finished_at ?? job.scheduled_at;
-  return `<p>${chip(job.status, { mono: true })}
-      <span class="hint">${fmtLocalDateTime(when)}</span>
+  const enCurso = job.status === "running";
+  // Fecha según el estado: terminado → finished_at; en curso → started_at;
+  // programada → scheduled_at. (Antes era finished_at ?? scheduled_at, así que
+  // una corrida en curso —sin finished_at ni scheduled_at— quedaba sin fecha.)
+  const when = job.finished_at ?? job.started_at ?? job.scheduled_at;
+  const whenStr = when ? fmtLocalDateTime(when) : "—";
+  // Banner destacado mientras corre: el chip de estado, solito, se pasa por alto.
+  const banner = enCurso
+    ? note({
+        kind: "info",
+        title: "Corrida del curador en curso",
+        children: `Empezó ${whenStr}. El estado se actualiza solo; no hace falta recargar.`,
+      })
+    : "";
+  return `${banner}
+    <p>${chip(job.status, { mono: true })}
+      <span class="hint">${whenStr}</span>
       <span class="hint">job <span class="mono">${esc(job.id.slice(0, 8))}…</span></span>
     </p>
     ${job.error ? note({ kind: "danger", title: "error", children: esc(job.error) }) : ""}`;
+}
+
+/**
+ * Bloque «Última corrida» con auto-refresco. Mientras hay una corrida en curso
+ * (`status === "running"`), el bloque se suscribe a un polling de 5s que
+ * re-solicita `/ui/config/last-job` y se re-renderiza solo: cuando la corrida
+ * termina, el server devuelve el bloque SIN el atributo de polling y el
+ * refresco se corta solo. Sin corrida en curso, el bloque es estático.
+ */
+export function ultimaCorridaBlock(job: LastCuratorJob | null): string {
+  const enCurso = job?.status === "running";
+  const poll = enCurso
+    ? ` hx-get="/ui/config/last-job" hx-trigger="every 5s" hx-target="#amh-last-job" hx-swap="outerHTML"`
+    : "";
+  return `<div id="amh-last-job"${poll}>${lastJobBlock(job)}</div>`;
 }
 
 /** Campos del modo local: el catálogo del paquete, con su dimensión. */
@@ -1611,7 +1640,7 @@ export function settingsView(
       ${fold({
         summary: "Última corrida",
         open: true,
-        children: `${lastJobBlock(s.lastJob)}
+        children: `${ultimaCorridaBlock(s.lastJob)}
         ${
           opts.puedeCurar === true
             ? `${form({

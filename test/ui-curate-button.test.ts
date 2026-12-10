@@ -9,6 +9,7 @@
 //    avisa en vez de fallar raro.
 // 4. CSRF obligatorio.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -156,5 +157,55 @@ describe("/ui/config · preparación fallida", () => {
     expect(html).toMatch(/No se pudo lanzar la corrida/);
     expect(html).toContain("config.curator.url no configurada");
     expect(html).not.toContain("Corrida lanzada");
+  });
+});
+
+describe("/ui/config · «Última corrida» en vivo", () => {
+  // Simula una corrida `running` (la que ve la UI): job curate en curso.
+  const insertRunningJob = () =>
+    store.pg.query(
+      `INSERT INTO jobs (id, kind, status, started_at)
+       VALUES ($1, 'curate', 'running', now())`,
+      [randomUUID()],
+    );
+
+  it("con corrida en curso: banner destacado + polling de 5s", async () => {
+    const a = app({
+      curator: { start: async () => ({ done: Promise.resolve() }) },
+    });
+    await insertRunningJob();
+    const html = await (
+      await a.request("/ui/config?tab=horario", {
+        headers: { Host: "127.0.0.1:8787" },
+      })
+    ).text();
+    expect(html).toContain("Corrida del curador en curso");
+    expect(html).toContain('id="amh-last-job"');
+    expect(html).toContain('hx-get="/ui/config/last-job"');
+    expect(html).toContain('hx-trigger="every 5s"');
+  });
+
+  it("sin corrida en curso: el bloque existe pero no hace polling", async () => {
+    const a = app();
+    const html = await (
+      await a.request("/ui/config?tab=horario", {
+        headers: { Host: "127.0.0.1:8787" },
+      })
+    ).text();
+    expect(html).toContain('id="amh-last-job"');
+    expect(html).not.toContain('hx-trigger="every 5s"');
+  });
+
+  it("GET /ui/config/last-job devuelve el bloque re-renderizado (con polling si running)", async () => {
+    const a = app();
+    await insertRunningJob();
+    const res = await a.request("/ui/config/last-job", {
+      headers: { Host: "127.0.0.1:8787" },
+    });
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).toContain('id="amh-last-job"');
+    expect(body).toContain("Corrida del curador en curso");
+    expect(body).toContain('hx-trigger="every 5s"');
   });
 });

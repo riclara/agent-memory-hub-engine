@@ -96,6 +96,8 @@ export interface LastCuratorJob {
   id: string;
   status: string;
   scheduled_at: Date;
+  /** Cuándo arrancó (null si aún no arranca). Da la fecha de una corrida en curso. */
+  started_at: Date | null;
   finished_at: Date | null;
   error: string | null;
 }
@@ -334,7 +336,7 @@ export class SettingsService {
       | null;
 
     const job = await this.pg.query<LastCuratorJob>(
-      `SELECT id::text AS id, status, scheduled_at, finished_at, error
+      `SELECT id::text AS id, status, scheduled_at, started_at, finished_at, error
        FROM jobs
        WHERE kind = 'curate'
        ORDER BY coalesce(finished_at, started_at, scheduled_at) DESC

@@ -31,6 +31,7 @@ import {
   reviewView,
   searchView,
   settingsView,
+  ultimaCorridaBlock,
   CONFIG_TABS,
   type ConfigTab,
   trackDetailView,
@@ -1613,6 +1614,15 @@ export function createUiApp(
         console.warn(`[amh] corrida lanzada desde la UI: ${String(err)}`);
       });
       return c.redirect("/ui/config?saved=curate&tab=horario", 303);
+    });
+
+    // Partial para el polling de «Última corrida» (ultimaCorridaBlock):
+    // devuelve el bloque re-renderizado. Mientras la corrida esté `running`,
+    // el bloque trae el hx-trigger de polling (se sigue refrescando); al
+    // terminar viene sin él y el polling se corta solo. GET de solo lectura.
+    app.get("/ui/config/last-job", auth, async (c) => {
+      const snap = await settings.snapshot();
+      return c.html(ultimaCorridaBlock(snap.lastJob));
     });
 
     app.post("/ui/config/schedule", auth, async (c) => {

@@ -1,5 +1,25 @@
 # Changelog
 
+## Sin publicar — «Última corrida» del curador en vivo (polling + banner)
+
+La corrida del curador corre en segundo plano, pero la UI no se enteraba:
+había que recargar `/ui/config` a mano para ver el `running → done/failed`,
+y mientras corría la fecha quedaba vacía.
+
+- **Fecha según el estado**: terminado → `finished_at`, en curso →
+  `started_at`, programada → `scheduled_at`. Antes era
+  `finished_at ?? scheduled_at`, así que una corrida en curso (sin
+  `finished_at` ni `scheduled_at`) no mostraba fecha.
+- **Banner destacado** «Corrida del curador en curso» mientras
+  `status = running` (el chip de estado, solito, se pasaba por alto).
+- **Polling de 5 s**: el bloque se suscribe a `GET /ui/config/last-job`
+  (hx-get/hx-trigger/hx-target) y se re-renderiza solo; al terminar la
+  corrida el bloque viene sin el atributo de polling y el refresco se
+  corta solo. Sin corrida en curso, el bloque es estático.
+- Nuevo endpoint `GET /ui/config/last-job` (parcial, auth, solo lectura).
+- Tests: `test/ui-curate-button.test.ts` (+3: banner+polling con corrida
+  en curso, sin polling sin corrida, y el endpoint re-renderiza el bloque).
+
 ## Sin publicar — destilador consciente de la memoria (fix de causa raíz)
 
 Tercera parte del fix de duplicados (dogfood dic 2026): el auto-skip y el
