@@ -1,5 +1,35 @@
 # Changelog
 
+## Sin publicar — reglas de uso de la memoria auto-generadas (MCP `instructions` + `amh memory-file` + guía en la UI)
+
+La convención de uso que el agente necesita (buscar antes de afirmar, qué
+`tipo` guardar, los estados, cómo dar feedback) se pegaba **a mano** en el
+`AGENTS.md`/`CLAUDE.md` de cada proyecto y quedaba vieja cuando cambiaba el
+contrato. Ahora un único generador (`src/mcp/agent-rules.ts`) arma el bloque
+desde las tools y los enums reales (`src/mcp/tools.ts` + `src/memory/types.ts`)
+y las tres superficies lo consumen, así nunca divergen:
+
+- **A — `instructions` del server MCP** (`server.ts`): el `initialize` lleva el
+  bloque. Claude Code y Codex lo inyectan al modelo al iniciar la sesión.
+  **pi no** —solo muestra la primera línea en el system prompt (verificado
+  contra su código: `mcp-servers.js` no inyecta las `instructions`)—, por eso
+  B es el mecanismo confiable para pi.
+- **B — `amh memory-file`** (`cli.ts`): escribe el bloque en `AGENTS.md`
+  (`--harness ag`) o `CLAUDE.md` (`--harness claude`). Idempotente por
+  marcadores `<!-- amh:memory:start/end -->`: reemplaza solo la región y no
+  pisa el resto del archivo. `--check` sale 1 si quedó desactualizado (para
+  CI). Es un generador puro código→archivo: no necesita el hub prendido.
+- **C — guía en la UI** (`views.ts`, paso 3 de `/ui/estado`): tras los snippets
+  de conexión, muestra las reglas (plegadas) + el comando `amh memory-file` +
+  el matiz de pi.
+
+Tests: `agent-rules` (cada tool/enum citado existe en el contrato, los enums
+_curados_ matchean, `syncMemoryFile` es idempotente y conserva la prosa
+alrededor), `h8` (el `initialize` expone las `instructions` y coinciden con el
+generador) y `ui-estado` (el paso 3 incluye la guía + el comando). Suite
+**652/653**: el único fallo fue `pack-install`, que pasa aislado (fluidez bajo
+carga paralela, no regresión).
+
 ## Sin publicar — `amh init --model <id>`: elegir el modelo de embeddings al instalar
 
 `amh init` sembraba siempre el default (`bge-m3`, 1,4 GB) y lo bajaba en el

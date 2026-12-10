@@ -147,6 +147,19 @@ describe("estado: hub recién instalado", () => {
     expect(html).not.toMatch(/Authorization: Bearer [A-Za-z0-9_-]{16,}/);
   });
 
+  it("el paso 3 incluye las reglas de uso + el comando memory-file", async () => {
+    const html = await (await get(makeApp(), "/ui/estado")).text();
+    // La guía va después de los snippets de conexión (paso 3).
+    expect(html).toContain("Reglas de uso para el agente");
+    expect(html).toContain("amh memory-file --harness ag");
+    // El bloque mostrado es el mismo generador que el MCP `instructions`.
+    expect(html).toContain("long-term memory hub");
+    // Explica el matiz de pi (solo muestra la 1ª línea → AGENTS.md es lo
+    // confiable) y que las reglas viajan por el MCP instructions.
+    expect(html).toContain("pi solo muestra la primera línea");
+    expect(html).toContain("instructions");
+  });
+
   it("un bind wildcard no se propone como host de conexión", async () => {
     const app = createUiApp(service, {
       token: "t",

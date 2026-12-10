@@ -26,6 +26,7 @@ import type {
 import { nextRuns, parseCron } from "../curator/schedule.js";
 import { RECORD_TYPES, STATE_TRANSITIONS } from "../memory/types.js";
 import { CURATOR_MAX_TIMEOUT_MS } from "../curator/types.js";
+import { agentRulesBlock } from "../mcp/agent-rules.js";
 import {
   btn,
   check,
@@ -2096,7 +2097,11 @@ export function estadoView(d: EstadoData): string {
        <h4>pi</h4>${codeBlock({ caption: "pi", code: snip.pi })}
        <h4>Claude Code</h4>${codeBlock({ caption: "Claude Code", code: snip.claude })}
        <h4>Cualquier otro cliente MCP</h4>${codeBlock({ caption: "mcpServers JSON", code: snip.json })}
-       <p class="hint">Verificación rápida: <code>curl -fsS ${esc(snip.url.replace("/mcp", "/ui"))} -o /dev/null &amp;&amp; echo OK</code></p>`,
+       <p class="hint">Verificación rápida: <code>curl -fsS ${esc(snip.url.replace("/mcp", "/ui"))} -o /dev/null &amp;&amp; echo OK</code></p>
+       <h4>Reglas de uso para el agente</h4>
+       <p class="hint">El hub ya le manda estas reglas al agente por el propio MCP (campo <code>instructions</code> del <code>initialize</code>). Claude Code y Codex las inyectan al modelo; <strong>pi solo muestra la primera línea</strong>, así que para pi —y para dejar constancia— escribilas en el archivo de reglas del proyecto:</p>
+       ${codeBlock({ caption: "amh", code: "amh memory-file --harness ag    # --harness claude para CLAUDE.md" })}
+       ${fold({ summary: "Ver las reglas que recibe el agente", meta: `${agentRulesBlock().split("\n").length} líneas`, children: codeBlock({ caption: "reglas (idénticas a las del MCP instructions)", code: agentRulesBlock() }) })}`, 
       )}
       ${step(
         4,

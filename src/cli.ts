@@ -4,7 +4,7 @@ import { serve } from "@hono/node-server";
 import os from "node:os";
 import path from "node:path";
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { openStore, StoreLockedError } from "./db/store.js";
@@ -14,6 +14,7 @@ import { reindexEmbeddings } from "./db/reindex.js";
 import { vectorizePending, vectorStats } from "./memory/vectorize.js";
 import type { SqlExecutor } from "./memory/repository.js";
 import { createUiApp } from "./ui/index.js";
+import { syncMemoryFile } from "./mcp/agent-rules.js";
 import {
   ensureDefaults,
   validateConfig,
@@ -1628,6 +1629,59 @@ configCmd
       await store.close();
     }
   });
+
+program
+  .command("memory-file")
+  .description(
+    "Escribe el bloque de reglas de uso de la memoria en AGENTS.md o CLAUDE.md (idempotente por marcadores)",
+  )
+  .option(
+    "--harness <h>",
+    "ag → AGENTS.md (pi, Codex); claude → CLAUDE.md (Claude Code)",
+    "ag",
+  )
+  .option("--dir <path>", "directorio del proyecto", ".")
+  .option(
+    "--check",
+    "no escribe; sale 1 si el archivo está desactualizado (para CI)",
+  )
+  .action(
+    async (opts: { harness: string; dir: string; check?: boolean }) => {
+      if (opts.harness !== "ag" && opts.harness !== "claude") {
+        console.error(
+          `✗ Harness desconocido: ${opts.harness}. Usá "ag" (AGENTS.md) o "claude" (CLAUDE.md).`,
+        );
+        process.exitCode = 1;
+        return;
+      }
+      const fileName = opts.harness === "claude" ? "CLAUDE.md" : "AGENTS.md";
+      const target = path.resolve(opts.dir, fileName);
+
+      let existing = "";
+      if (existsSync(target)) existing = await readFile(target, "utf8");
+      const next = syncMemoryFile(existing);
+
+      if (opts.check) {
+        if (next !== existing) {
+          console.error(
+            `✗ ${target} está desactualizado. Corré \`amh memory-file --harness ${opts.harness}\`.`,
+          );
+          process.exitCode = 1;
+        } else {
+          console.log(`✓ ${target} sincronizado con el contrato del hub.`);
+        }
+        return;
+      }
+
+      await writeFile(target, next, "utf8");
+      const harnessName =
+        opts.harness === "claude" ? "Claude Code" : "AGENTS.md";
+      console.log(`✓ Reglas de memoria (${harnessName}) escritas en ${target}.`);
+      console.log(
+        "· El agente las lee al arrancar; renová con el mismo comando si cambia el contrato.",
+      );
+    },
+  );
 
 program.parseAsync().catch((err) => {
   console.error(err);

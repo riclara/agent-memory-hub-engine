@@ -22,6 +22,7 @@ import { openTestStore } from "./helpers/store-template.js";
 import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
 import { createUiApp } from "../src/ui/index.js";
 import { createMcpHandler, type McpHttpHandler } from "../src/mcp/index.js";
+import { agentRulesBlock } from "../src/mcp/agent-rules.js";
 import { ensureDefaults, setConfig, resolveUiBind } from "../src/config.js";
 import {
   CURATOR_MAX_TIMEOUT_MS,
@@ -159,6 +160,17 @@ describe("H8: cliente MCP real por Streamable HTTP", () => {
       expect(t.description, `description de ${t.name}`).toBeTruthy();
       expect(t.inputSchema, `inputSchema de ${t.name}`).toBeDefined();
     }
+  });
+
+  // La convención de uso de la memoria viaja por el initialize del MCP
+  // (campo `instructions`), generada desde el mismo contrato que
+  // `amh memory-file` y la UI. Claude Code y Codex la inyectan al modelo.
+  it("el initialize expone las instructions y coinciden con el generador", async () => {
+    await setup();
+    const client = await connectMcp();
+    const instructions = client.getInstructions();
+    expect(instructions).toBe(agentRulesBlock());
+    expect(instructions).toContain("Project memory");
   });
 
   // Regresión P1 post-fix H8: el fix de "tipos incorrectos devuelven

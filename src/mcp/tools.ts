@@ -96,13 +96,13 @@ interface ToolContext {
 }
 
 /** Nombres de las capas de búsqueda (contrato `search.capa`). */
-const SEARCH_CAPAS = ["records", "raw", "all"] as const;
+export const SEARCH_CAPAS = ["records", "raw", "all"] as const;
 /** Tipos de captura (contrato `capture.source`). */
 const CAPTURE_SOURCES = ["capture", "session", "manual"] as const;
 /** Resoluciones de revisión (contrato `resolve_review.resolucion`, D13). */
 const REVIEW_RESOLUTIONS = ["accepted", "dismissed"] as const;
 /** Destino de `read` (contrato). */
-const READ_DESTINOS = ["profile", "track"] as const;
+export const READ_DESTINOS = ["profile", "track"] as const;
 
 /**
  * `z.enum` sobre nuestras constantes de dominio. Las constantes están

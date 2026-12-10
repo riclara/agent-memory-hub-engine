@@ -14,6 +14,7 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { registerTools, type McpToolDeps } from "./tools.js";
+import { agentRulesBlock } from "./agent-rules.js";
 import { VERSION } from "../version.js";
 
 export interface McpDeps extends McpToolDeps {
@@ -203,7 +204,14 @@ export function createMcpHandler(deps: McpDeps): McpHttpHandler {
       let server: Server | null = null;
       let transport: WebStandardStreamableHTTPServerTransport | null = null;
       try {
-        server = new Server(SERVER_INFO, { capabilities: { tools: {} } });
+        // `instructions`: la convención de uso de la memoria, generada desde
+        // el mismo contrato que `amh memory-file` y la UI (agent-rules.ts).
+        // Claude Code y Codex la inyectan al modelo al conectar; pi solo muestra
+        // su primera línea (el resto vive en el AGENTS.md del proyecto).
+        server = new Server(SERVER_INFO, {
+          capabilities: { tools: {} },
+          instructions: agentRulesBlock(),
+        });
         registerTools(server, deps);
         transport = new WebStandardStreamableHTTPServerTransport({
           sessionIdGenerator: () => crypto.randomUUID(),
