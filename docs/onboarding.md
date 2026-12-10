@@ -303,15 +303,22 @@ schema de cada tool.
 ```markdown
 ## Project memory (MCP: `amh`)
 
-This project has a long-term memory hub with MCP tools. Use them:
+This project has a long-term memory hub, exposed as MCP tools by the `amh`
+server. Use them to recall and persist knowledge across sessions:
 
 - `search` before answering anything about past decisions, conventions, or
-  bugs, and before editing a file that has history. Choose `capa: "records"`
-  for distilled knowledge, `"raw"` for original material, `"all"` when unsure.
-- `get` when a search hit is not enough: full record plus provenance
-  (which raw entries it came from) and state history.
-- `remember` for durable conclusions (decision, preference, instruction,
-  convention). Prefer few, well-written records over many fragments.
+  bugs, and before editing a file that has history. `capa: "records"` for
+  distilled knowledge, `"raw"` for original material, `"all"` when unsure.
+- `get` when a search hit is not enough: full record plus provenance (the raw
+  entries it came from) and its state history.
+- `list_tracks` / `read` for the narrative layer: list the topic tracks, then
+  `read` one (`destino: "track"` with its `id`) or the whole profile
+  (`destino: "profile"`) when you want synthesis, not individual records.
+- `remember` for durable conclusions. Pick the closest `tipo`: `decision`
+  (design/architecture choices), `preference` (user or team tastes),
+  `instruction` (rules to follow), `fact` (stable project facts), `event`
+  (things that happened), `link` (references). Prefer few, well-written
+  records over many fragments.
 - `capture` for raw material (logs, excerpts, notes) that should be distilled
   later. It is cheap and does not promote anything.
 - `feedback` after using a record: `veredicto: "useful"` when it helped;
@@ -330,11 +337,12 @@ If you cannot find a record for something you are about to assert, say so
 instead of inventing it.
 ```
 
-Los nombres `search`, `get`, `remember`, `capture`, `feedback` y los estados
-`learning`/`backed`/`verified`/`disputed`/`debunked` son los reales del
-contrato (`src/mcp/tools.ts` y `src/memory/types.ts`). Si alguno cambia, este
-bloque queda desactualizado: es una de las razones por las que conviene
-convertirlo en un archivo generado.
+Los nombres `search`, `get`, `remember`, `capture`, `feedback`, `list_tracks` y
+`read`, los `tipo` (`fact`/`event`/`instruction`/`preference`/`decision`/`link`)
+y los estados `learning`/`backed`/`verified`/`disputed`/`debunked` son los
+reales del contrato (`src/mcp/tools.ts` y `src/memory/types.ts`). Si alguno
+cambia, este bloque queda desactualizado: es una de las razones por las que
+conviene convertirlo en un archivo generado (`amh memory-file`, pendiente).
 
 ---
 
