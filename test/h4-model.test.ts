@@ -6,10 +6,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Store } from "../src/db/store.js";
 import { openTestStore } from "./helpers/store-template.js";
-import { ensureDefaults } from "../src/config.js";
+import { ensureDefaults, setConfig } from "../src/config.js";
 import type { EmbeddingProvider } from "../src/embeddings/index.js";
 import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
-import { sharedRealProvider } from "./helpers/real-model.js";
+import {
+  sharedRealProvider,
+  REAL_MODEL_ID,
+  REAL_MODEL_DIM,
+} from "./helpers/real-model.js";
 
 let dataDir: string;
 let store: Store;
@@ -20,6 +24,14 @@ beforeEach(async () => {
   dataDir = await mkdtemp(path.join(tmpdir(), "amh-h4-model-"));
   store = await openTestStore(dataDir);
   await ensureDefaults(store.pg);
+  // ensureDefaults siembra el default de producción (bge-m3/1024), pero el
+  // provider real de este test es MiniLM/384: alinear la config o
+  // assertEmbedding tira embedding_mismatch (mismo patrón que los tests fake
+  // con fake-model/384).
+  await setConfig(store.pg, "embedding", {
+    model_id: REAL_MODEL_ID,
+    dim: REAL_MODEL_DIM,
+  });
   // Singleton: el pipeline ONNX se carga una vez por proceso, no por test.
   provider = sharedRealProvider();
   service = new MemoryService(PgMemoryRepository.fromStore(store.pg), provider);

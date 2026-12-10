@@ -1,5 +1,21 @@
 # Changelog
 
+## Sin publicar — la suite de tests vuelve a verde: h3/h4 alinean la config al provider real
+
+`bb14217` cambió el default de embeddings a `bge-m3` (1024d) pero `test/h3` y
+`test/h4-model` seguían usando el provider MiniLM (384d) sin alinear la config del
+store. Como `ensureDefaults` siembra el default de producción (bge-m3),
+`assertEmbedding` rechazaba con `embedding_mismatch` → 9 tests caídos.
+
+- **Fix (test/h3, test/h4-model)**: tras `ensureDefaults`, un
+  `setConfig("embedding", {model_id: REAL_MODEL_ID, dim: REAL_MODEL_DIM})` alinea la
+  config con el provider real — el mismo patrón que el resto de los tests con su
+  provider fake. No se tocó `src/`.
+- El 10º fallo (`test/pack-install`) no era de código: es una prueba de integración
+  pesada que la primera corre baja `bge-m3` (1,4 GB) y bajo carga paralela llegaba a
+  caerse; con el modelo cacheado pasa (verificado aislado y dentro de la suite).
+- Suite: **640/640 verdes** (antes 10 caídos).
+
 ## Sin publicar — separar desarrollo y producción en la misma máquina (`AMH_DATA_DIR`)
 
 Desarrollo (el hub que corre del repo) y producción (la app de npm) apuntaban a
