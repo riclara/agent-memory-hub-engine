@@ -367,6 +367,22 @@ No. Hay tres capas, y conviene saber cuál hace qué:
    encuentra lo mismo ya procesado.
 
 Consecuencia práctica de un cron demasiado corto: la curación **no se
-duplica**, pero el hub pasa el día corriendo curador (gasto de LLM y CPU) sin
-tiempo muerto. Si una corrida tarda 20 minutos y el cron es cada 5, se ejecuta
-una corrida por vez y el resto de los ticks se descartan.
+duplica**, pero el hub pasa el día corriendo curador. Si una corrida tarda 20
+minutos y el cron es cada 5, se ejecuta una corrida por vez y el resto de los
+ticks se descartan.
+
+### ¿Y si no hay nada nuevo?
+
+Medido (mocks, sin red): una corrida sin material tarda **10 ms** y hace
+**0 llamadas al LLM** — `distill`, `tracks` y `profile` están gateados por
+"¿hay raws/records nuevos?". Lo único que cuesta es:
+
+- la ingesta previa (`beforeRun`): recorre los `.jsonl` con cache por
+  `(size, mtime)` — decenas de ms en caliente;
+- la retención posterior (`afterRun`): una query;
+- **una fila en `jobs`** por corrida. Con cron cada minuto son 1.440 por día,
+  así que `amh start` poda dejando las últimas 500 (`pruneJobs`).
+
+O sea: no gasta LLM, pero tampoco es gratis. Un cron cada minuto con un hub
+personal no aporta nada: `0 3 * * *` (una vez por noche) es el punto razonable,
+y `*/30 * * * *` si estás en un día de mucho trabajo.

@@ -15,8 +15,10 @@ import { ensureDefaults, setConfig } from "../src/config.js";
 import {
   runCurator,
   curatorEnCurso,
+  CuratorStore,
   type CuratorDeps,
 } from "../src/curator/index.js";
+import type { SqlExecutor } from "../src/memory/repository.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
 import { MemoryService } from "../src/memory/index.js";
 import { PgMemoryRepository } from "../src/memory/repository.js";
@@ -110,5 +112,54 @@ describe("una corrida a la vez", () => {
     llm.failDistill = false;
     const r = await runCurator(deps());
     expect(r.jobId).toBeTruthy();
+  });
+});
+
+describe("corrida sin material (cron corto)", () => {
+  it("no llama al LLM y deja el resumen vacío", async () => {
+    await service.capture({ texto: "material único" });
+    await runCurator(deps()); // procesa el raw
+    const antes = {
+      d: llm.distillCalls,
+      t: llm.trackCalls.length,
+      p: llm.profileCalls.length,
+    };
+    const r = await runCurator(deps()); // nada nuevo
+    expect(r.resumen).toEqual({
+      raw_procesados: 0,
+      records_creados: 0,
+      records_actualizados: 0,
+      transiciones_estado: 0,
+      tracks_actualizados: 0,
+      profile_refrescado: false,
+      review_items_creados: 0,
+    });
+    // Cero gasto de LLM: las tres etapas están gateadas por "nada nuevo".
+    expect(llm.distillCalls - antes.d).toBe(0);
+    expect(llm.trackCalls.length - antes.t).toBe(0);
+    expect(llm.profileCalls.length - antes.p).toBe(0);
+  });
+});
+
+describe("poda de jobs", () => {
+  it("deja los últimos N y borra el resto", async () => {
+    const root = new CuratorStore(store.pg as unknown as SqlExecutor);
+    for (let i = 0; i < 12; i += 1) {
+      const id = await root.createJob("curate");
+      await root.markJobDone(id, {
+        raw_procesados: 0,
+        records_creados: 0,
+        records_actualizados: 0,
+        transiciones_estado: 0,
+        tracks_actualizados: 0,
+        profile_refrescado: false,
+        review_items_creados: 0,
+      });
+    }
+    expect(await root.pruneJobs(5)).toBe(7);
+    const n = await store.pg.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM jobs",
+    );
+    expect(n.rows[0].n).toBe(5);
   });
 });

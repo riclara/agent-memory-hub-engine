@@ -239,6 +239,14 @@ program
           `· Recuperados ${recovered} job(s) colgados en running → failed`,
         );
       }
+      // Poda: cada corrida inserta una fila y un cron corto genera miles por
+      // día (incluso sin trabajo). La tabla es historial de diagnóstico.
+      const podados = await new CuratorStore(
+        store.pg as unknown as SqlExecutor,
+      ).pruneJobs(500);
+      if (podados > 0) {
+        console.log(`· Poda de jobs: ${podados} fila(s) viejas borradas`);
+      }
     } catch (err) {
       console.warn(
         `Aviso: no se pudieron recuperar jobs colgados (${String(err)}).`,

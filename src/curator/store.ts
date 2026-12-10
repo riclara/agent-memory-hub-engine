@@ -403,6 +403,25 @@ export class CuratorStore {
    * (D2), al arrancar todo `running` heredado es de un proceso muerto →
    * se marca `failed` con motivo. Devuelve cuántas recuperó.
    */
+  /**
+   * Poda de `jobs` (mantenimiento): deja los últimos `keep` y borra el resto.
+   *
+   * Por qué: cada corrida inserta una fila, y con un cron corto eso son miles
+   * por día — incluso cuando la corrida no hizo nada (0 LLM, 10 ms). La tabla
+   * es solo historial de diagnóstico: no hace falta guardar años.
+   */
+  async pruneJobs(keep = 500): Promise<number> {
+    const res = await this.exec.query<{ id: string }>(
+      `DELETE FROM jobs
+       WHERE id IN (
+         SELECT id FROM jobs ORDER BY coalesce(scheduled_at, started_at) DESC OFFSET $1
+       )
+       RETURNING id`,
+      [Math.max(1, keep)],
+    );
+    return res.rows.length;
+  }
+
   async recoverInterruptedJobs(): Promise<number> {
     const res = await this.exec.query(
       `UPDATE jobs SET status = 'failed', finished_at = now(),
