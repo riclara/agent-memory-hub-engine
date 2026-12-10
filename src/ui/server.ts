@@ -1392,6 +1392,45 @@ export function createUiApp(
             );
           }
         }
+        // "Probar el modelo elegido": embed real contra el servidor, sin
+        // guardar. Sirve para confirmar dimensión y latencia antes de dejar el
+        // cambio pendiente (una dim equivocada indexaría basura).
+        if (b.accion === "probar") {
+          try {
+            const prueba = await settings.testEmbeddingModel({
+              url: b.url,
+              apiKey: b.api_key,
+              modelId: b.model_id,
+              dim: b.model_dim ? Number(b.model_dim) : undefined,
+            });
+            const snapshot = await settings.snapshot();
+            return c.html(
+              settingsView(snapshot, {
+                flash: {
+                  // `detail` ya termina en punto.
+                  ok: `${prueba.detail} Si es el correcto, guardá para dejarlo pendiente.`,
+                },
+                values: { embedding: embeddingDraft(b, "http") },
+                embeddingModels: prueba.models,
+                tab: "embeddings",
+                csrf: csrfToken,
+              }),
+            );
+          } catch (err) {
+            const snapshot = await settings.snapshot();
+            return c.html(
+              settingsView(snapshot, {
+                flash: {
+                  errors: [err instanceof Error ? err.message : String(err)],
+                },
+                values: { embedding: embeddingDraft(b, "http") },
+                tab: "embeddings",
+                csrf: csrfToken,
+              }),
+              400,
+            );
+          }
+        }
         await settings.updateEmbedding({
           provider: b.provider,
           url: b.url,

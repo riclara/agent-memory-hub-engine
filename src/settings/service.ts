@@ -722,6 +722,81 @@ export class SettingsService {
     };
   }
 
+  /**
+   * Prueba real de un modelo de embeddings del servidor, SIN guardar.
+   *
+   * Por qué existe: elegir un modelo remoto cambia la dimensión del índice. Si
+   * el usuario confirma a ciegas y la dim no es la que dice el catálogo, el
+   * `amh reindex` fallaría (o peor, indexaría basura). Probar hace un embed de
+   * verdad y devuelve dimensión + latencia medidas.
+   */
+  async testEmbeddingModel(input: {
+    url?: string;
+    apiKey?: string;
+    modelId?: string;
+    dim?: number;
+  }): Promise<{
+    detail: string;
+    models: { model_id: string; dim: number }[];
+    dim: number;
+    latency_ms: number;
+  }> {
+    const modelId = text(input.modelId);
+    const errors: string[] = [];
+    if (!modelId) errors.push("Elegí un modelo (o detectá los del servidor)");
+    const url = text(input.url);
+    if (!url) errors.push("Falta la URL del servidor");
+    if (errors.length > 0) throw validationError(errors);
+    const cfg =
+      ((await getConfig(this.pg, "embedding")) as { api_key?: string } | null) ?? {};
+    const apiKey = text(input.apiKey) || (cfg.api_key ?? "");
+    const base = url.replace(/\/+$/, "");
+    const started = Date.now();
+    let res: Response;
+    try {
+      res = await fetch(`${base}/embeddings`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+        },
+        body: JSON.stringify({ model: modelId, input: ["prueba de embeddings"] }),
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (err) {
+      throw new ToolError(
+        "validation",
+        `No se pudo conectar a ${base}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (!res.ok) {
+      throw new ToolError(
+        "validation",
+        `El servidor respondió ${res.status} para «${modelId}»: ${(await res.text()).slice(0, 160)}`,
+      );
+    }
+    const json = (await res.json()) as { data?: { embedding?: unknown }[] };
+    const vec = json.data?.[0]?.embedding;
+    if (!Array.isArray(vec) || vec.length === 0) {
+      throw new ToolError(
+        "validation",
+        `«${modelId}» respondió sin vector: no parece un modelo de embeddings`,
+      );
+    }
+    const latency = Date.now() - started;
+    const dim = vec.length;
+    const aviso =
+      input.dim !== undefined && input.dim !== dim
+        ? ` Ojo: el catálogo decía ${input.dim}d.`
+        : "";
+    return {
+      detail: `«${modelId}» responde: ${dim} dimensiones en ${latency} ms.${aviso}`,
+      models: [{ model_id: modelId, dim }],
+      dim,
+      latency_ms: latency,
+    };
+  }
+
   /** Guarda el horario del curador (cron + enabled). */
   async updateSchedule(input: ScheduleUpdateInput): Promise<void> {
     const current =

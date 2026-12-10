@@ -285,10 +285,11 @@ describe("/ui/config · URL condicional y modelos del servidor", () => {
       })
     ).text();
     const bloque = html.slice(
-      html.indexOf("embedding-server-fields"),
+      html.indexOf("t-embeddings"),
       html.indexOf("t-busqueda"),
     );
-    expect(bloque).toContain("se calculan en esta máquina");
+    expect(bloque).toContain("en esta máquina (in-process)");
+    expect(bloque).toContain("Modelo de embeddings (local)");
     expect(bloque).not.toContain('name="url"');
   });
 
@@ -438,5 +439,116 @@ describe("/ui/config · modelos fuera del catálogo", () => {
     // navegador marcaba el primero y parecía que no se guardaba.
     expect(select).toContain("e5-small-server · 384d (pendiente)");
     expect(select).toMatch(/<option value="e5-small-server" selected>/);
+  });
+});
+
+describe("/ui/config · el modelo remoto viene del servidor", () => {
+  it("en modo local el dropdown es el catálogo; en remoto, sin detectar, no hay dropdown", async () => {
+    const a = app();
+    const seccion = (html: string) =>
+      html.slice(html.indexOf("t-embeddings"), html.indexOf("t-busqueda"));
+    const local = seccion(
+      await (
+        await a.request("/ui/config?tab=embeddings", {
+          headers: { Host: "127.0.0.1:8787" },
+        })
+      ).text(),
+    );
+    expect(local).toContain("Modelo de embeddings (local)");
+    expect(local).toContain("multilingual-e5-small");
+
+    const remoto = seccion(
+      await (
+        await a.request("/ui/config?emb=http&tab=embeddings", {
+          headers: { Host: "127.0.0.1:8787" },
+        })
+      ).text(),
+    );
+    // Sin detectar no se ofrece el catálogo local como si fuera del servidor:
+    // sólo lo que ya está configurado, más la invitación a detectar.
+    expect(remoto).toContain("Detectar modelos del servidor");
+    expect(remoto).toContain("Detectar modelos del servidor» para ver todos");
+    expect(remoto).not.toContain("Modelo de embeddings (local)");
+    expect(remoto).not.toContain("multilingual-e5-small");
+    expect(remoto).toContain("Probar el modelo elegido");
+  });
+
+  it("probar el modelo hace un embed real y reporta dimensión y latencia", async () => {
+    const { createServer } = await import("node:http");
+    const srv = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c2) => (raw += c2));
+      req.on("end", () => {
+        const body = JSON.parse(raw || "{}");
+        if (req.url?.endsWith("/models")) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ data: [{ id: "bge-m3-remoto" }] }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: (body.input ?? []).map((_: unknown, i: number) => ({
+              index: i,
+              embedding: Array.from({ length: 16 }, () => 0.1),
+            })),
+          }),
+        );
+      });
+    });
+    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+    const { port } = srv.address() as { port: number };
+    try {
+      const a = app();
+      const url = `http://127.0.0.1:${port}/v1`;
+      const post = (body: Record<string, string>) =>
+        a.request("/ui/config/embedding", {
+          method: "POST",
+          headers: {
+            Host: "127.0.0.1:8787",
+            "Content-Type": "application/x-www-form-urlencoded",
+            Origin: "http://127.0.0.1:8787",
+          },
+          body: new URLSearchParams(body).toString(),
+        });
+      // Probar un modelo que NO fue detectado todavía: reporta su dimensión.
+      const res = await post({
+        csrf: await csrf(a),
+        accion: "probar",
+        provider: "http",
+        url,
+        model_id: "bge-m3-remoto",
+      });
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      expect(html).toMatch(/responde: 16 dimensiones/);
+      // Queda listado para poder guardarlo después de probarlo.
+      expect(html).toContain("bge-m3-remoto · 16d");
+    } finally {
+      await new Promise<void>((ok) => srv.close(() => ok()));
+    }
+  });
+
+  it("probar un modelo inexistente devuelve error y no guarda nada", async () => {
+    const a = app();
+    const res = await a.request("/ui/config/embedding", {
+      method: "POST",
+      headers: {
+        Host: "127.0.0.1:8787",
+        "Content-Type": "application/x-www-form-urlencoded",
+        Origin: "http://127.0.0.1:8787",
+      },
+      body: new URLSearchParams({
+        csrf: await csrf(a),
+        accion: "probar",
+        provider: "http",
+        url: "http://127.0.0.1:9/v1", // puerto cerrado
+        model_id: "bge-m3",
+      }).toString(),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toMatch(/No se pudo conectar/);
+    const cfg = (await getConfig(store.pg, "embedding")) as { provider?: string };
+    expect(cfg.provider).not.toBe("http");
   });
 });

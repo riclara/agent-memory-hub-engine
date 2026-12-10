@@ -1255,6 +1255,101 @@ function lastJobBlock(job: LastCuratorJob | null): string {
     ${job.error ? note({ kind: "danger", title: "error", children: esc(job.error) }) : ""}`;
 }
 
+/** Campos del modo local: el catálogo del paquete, con su dimensión. */
+function embeddingLocalFields(
+  s: SettingsSnapshot,
+  v: SettingsFormValues,
+): string {
+  return `${selectField({
+    label: "Modelo de embeddings (local)",
+    name: "model_id",
+    options: modelosParaElegir(undefined, s).map((m) => ({
+      value: m.model_id,
+      label:
+        `${m.model_id} · ${m.dim}d` +
+        (m.model_id === s.embedding.model_id ? " (activo)" : "") +
+        (s.embedding.next?.model_id === m.model_id ? " (pendiente)" : ""),
+      selected:
+        (v.embedding?.model_id ||
+          s.embedding.next?.model_id ||
+          s.embedding.model_id) === m.model_id,
+    })),
+    hint: "Modelos que corren in-process. Cambiar queda pendiente hasta correr amh reindex.",
+  })}
+  <p class="hint">¿El modelo ya lo sirve tu servidor (vLLM/TEI/LiteLLM)? Cambiá
+    arriba a «en un servidor propio» y detectá sus modelos.</p>`;
+}
+
+/**
+ * Campos del modo servidor: URL/key/timeout/respaldo, detección de modelos del
+ * SERVIDOR y prueba real. El catálogo local no aplica acá: el modelo lo define
+ * el endpoint, y puede llamarse distinto de nuestros cuatro conocidos.
+ */
+function embeddingRemoteFields(opts: {
+  s: SettingsSnapshot;
+  v: SettingsFormValues;
+  descubiertos?: { model_id: string; dim: number }[];
+  hidden?: Record<string, string>;
+  csrf?: string;
+}): string {
+  const { s, v } = opts;
+  const campos = embeddingServerFields({
+    provider: "http",
+    url: v.embedding?.url ?? s.embedding.url,
+    timeout_ms:
+      v.embedding?.timeout_ms ??
+      (s.embedding.timeout_ms === null ? "" : String(s.embedding.timeout_ms)),
+    fallback_local: v.embedding?.fallback_local ?? s.embedding.fallbackLocal,
+    hasApiKey: s.embedding.hasApiKey,
+    hidden: opts.hidden,
+    csrf: opts.csrf,
+  });
+  const elegido =
+    v.embedding?.model_id || s.embedding.next?.model_id || s.embedding.model_id;
+  // Sin detección, la lista mínima es lo que ya conocemos del servidor: el
+  // modelo activo y el pendiente. Nunca el catálogo local (no aplica a un
+  // endpoint remoto).
+  const conocidos: { model_id: string; dim: number }[] = [];
+  const sumar = (id: string | undefined, dim: number | undefined) => {
+    if (id === undefined || id === "") return;
+    if (!conocidos.some((m) => m.model_id === id)) {
+      conocidos.push({ model_id: id, dim: dim ?? 0 });
+    }
+  };
+  sumar(s.embedding.model_id, s.embedding.dim);
+  sumar(s.embedding.next?.model_id, s.embedding.next?.dim);
+  const modelos = opts.descubiertos ?? conocidos;
+  const selector = `${selectField({
+          label: "Modelo del servidor",
+          name: "model_id",
+          options: modelos.map((m) => ({
+            value: m.model_id,
+            label:
+              `${m.model_id} · ${m.dim}d` +
+              (m.model_id === s.embedding.model_id ? " (activo)" : "") +
+              (s.embedding.next?.model_id === m.model_id ? " (pendiente)" : ""),
+            selected: elegido === m.model_id,
+          })),
+          hint:
+            opts.descubiertos === undefined
+              ? "Lo que ya está configurado. Pulsá «Detectar modelos del servidor» para ver todos los que sirve."
+              : "Modelos descubiertos en el servidor. Elegí uno, probalo y guardá.",
+        })}
+        <input type="hidden" name="model_dim" value="${hashDim(modelos, elegido)}">
+        <input type="hidden" name="embedding_detected" value="1">`;
+  return `${campos}
+  ${selector}
+  <div class="form__actions">
+    ${btn({
+      variant: "quiet",
+      name: "accion",
+      value: "probar",
+      children: "Probar el modelo elegido",
+    })}
+    <span class="hint">hace un embed real de prueba contra el servidor</span>
+  </div>`;
+}
+
 export function settingsView(
   s: SettingsSnapshot,
   opts: {
@@ -1533,30 +1628,32 @@ export function settingsView(
         action: "/ui/config/embedding",
         hidden,
         children: `
-        ${selectField({
-          label: "Modelo de embeddings",
-          name: "model_id",
-          options: modelosParaElegir(opts.embeddingModels, s).map((m) => ({
-            value: m.model_id,
-            label:
-              `${m.model_id} · ${m.dim}d` +
-              (m.model_id === s.embedding.model_id ? " (activo)" : "") +
-              (s.embedding.next?.model_id === m.model_id ? " (pendiente)" : ""),
-            // Prioridad: lo que el usuario tiene en el formulario (draft o
-            // detección) > el cambio pendiente > el activo. Antes miraba el
-            // activo y el dropdown parecía "volver al primero".
-            selected:
-              (v.embedding?.model_id ||
-                s.embedding.next?.model_id ||
-                s.embedding.model_id) === m.model_id,
-          })),
-          hint:
-            opts.embeddingModels === undefined
-              ? "Cambiar de modelo queda pendiente hasta correr `amh reindex`."
-              : "Modelos descubiertos en el servidor. Elegí uno y guardá para dejarlo pendiente.",
-        })}
-        ${opts.embeddingModels === undefined ? "" : `<input type="hidden" name="model_dim" value="${hashDim(opts.embeddingModels, embedding.model_id)}">`}
-        ${opts.embeddingModels === undefined ? "" : `<input type="hidden" name="embedding_detected" value="1">`}
+        ${/**
+         * Sin JS a propósito: el CSP es `default-src 'none'` y el layout sólo
+         * carga htmx si la vista lo pide, así que un `<select hx-post>` no
+         * hace nada. El link con `?emb=` es un borrador: muestra los campos
+         * del modo elegido y se persiste al guardar.
+         */ ""}
+        <div class="field">
+          <label>Dónde se calculan</label>
+          <p class="hint">
+            ${embedding.provider === "http"
+              ? `<strong>en un servidor propio (OpenAI-compatible)</strong> · <a href="/ui/config?emb=local">cambiar a esta máquina</a>`
+              : `<strong>en esta máquina (in-process)</strong> · <a href="/ui/config?emb=http">calcular en un servidor propio</a>`}
+          </p>
+          <input type="hidden" name="provider" value="${embedding.provider === "http" ? "http" : "local"}">
+        </div>
+
+        ${embedding.provider === "http"
+          ? embeddingRemoteFields({
+              s,
+              v,
+              descubiertos: opts.embeddingModels,
+              hidden,
+              csrf: opts.csrf,
+            })
+          : embeddingLocalFields(s, v)}
+
         ${field({
           label: "Intervalo del goteo (min)",
           name: "vectorize_interval_ms",
@@ -1574,35 +1671,10 @@ export function settingsView(
           max: 500,
           hint: "Cuántos por cada tick. 0 = apagado.",
         })}
-        ${/**
-         * Sin JS a propósito: el CSP es `default-src 'none'` y el layout sólo
-         * carga htmx si la vista lo pide, así que un `<select hx-post>` no
-         * hace nada. Dos links navegan con `?emb=`, que es un borrador: los
-         * campos de servidor aparecen al elegirlo, y se persiste al guardar.
-         */ ""}
-        <div class="field">
-          <label>Dónde se calculan</label>
-          <p class="hint">
-            ${embedding.provider === "http"
-              ? `<strong>en un servidor propio (OpenAI-compatible)</strong> · <a href="/ui/config?emb=local">cambiar a esta máquina</a>`
-              : `<strong>en esta máquina (in-process)</strong> · <a href="/ui/config?emb=http">calcular en un servidor propio</a>`}
-          </p>
-          <input type="hidden" name="provider" value="${embedding.provider === "http" ? "http" : "local"}">
-        </div>
-        <div id="embedding-server-fields">
-          ${embeddingServerFields({
-            provider: embedding.provider === "http" ? "http" : "local",
-            url: embedding.url,
-            timeout_ms: embedding.timeout_ms,
-            fallback_local: embedding.fallback_local,
-            hasApiKey: s.embedding.hasApiKey,
-            hidden,
-            csrf: opts.csrf,
-          })}
-        </div>
         <p class="hint">Cambiar de <strong>modelo</strong> o de dimensión no se
-          hace acá: exige migrar el esquema y re-vectorizar. Se hace con el hub
-          parado: <code>amh reindex --model &lt;id&gt;</code>.</p>
+          hace acá: exige migrar el esquema y re-vectorizar. Queda
+          <em>pendiente</em> y se aplica con el hub parado:
+          <code>amh reindex</code>.</p>
         <div class="form__actions">${btn({ variant: "primary", children: "Guardar" })}</div>`,
       })}`,
     })}
