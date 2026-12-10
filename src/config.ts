@@ -65,6 +65,14 @@ export const DEFAULT_INGEST = {
 export const DEFAULT_DEDUPE = {
   remember_threshold: 0.5,
   candidate_threshold: 0.45,
+  /**
+   * Duplicados de confianza media con similitud vectorial >= este valor se
+   * auto-saltean (no se crea record ni van a revisión): el texto es casi
+   * idéntico o una paráfrasis fuerte al existente. Default 0,85 (medido en
+   * dogfood: captura ~42% de los duplicados reales sin tocar la zona
+   * arriesgada <0,8). Config `dedupe.auto_skip_similarity`.
+   */
+  auto_skip_similarity: 0.85,
 } as const;
 
 /**
@@ -562,6 +570,7 @@ export function validateDedupeValue(value: unknown): string[] {
   const dedupe = value as {
     remember_threshold?: unknown;
     candidate_threshold?: unknown;
+    auto_skip_similarity?: unknown;
   } | null;
   if (
     !dedupe ||
@@ -578,6 +587,14 @@ export function validateDedupeValue(value: unknown): string[] {
     return [
       "config.dedupe inválido (0 < candidate_threshold <= remember_threshold <= 1)",
     ];
+  }
+  if (
+    dedupe.auto_skip_similarity !== undefined &&
+    (!isFiniteNumber(dedupe.auto_skip_similarity) ||
+      dedupe.auto_skip_similarity <= 0 ||
+      dedupe.auto_skip_similarity > 1)
+  ) {
+    return ["config.dedupe.auto_skip_similarity inválido (0 < x <= 1)"];
   }
   return [];
 }

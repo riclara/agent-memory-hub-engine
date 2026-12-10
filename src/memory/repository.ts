@@ -195,6 +195,11 @@ export interface DuplicateCandidate {
   similitud: number;
   text: string;
   keywords: string[];
+  /**
+   * Fecha de creación del record: contexto temporal para que los
+   * dictámenes no confundan evolución temporal con contradicción.
+   */
+  createdAt: Date | null;
 }
 
 /** Parámetros de búsqueda híbrida (D5). */
@@ -491,8 +496,9 @@ export class PgMemoryRepository implements MemoryRepository {
       sim: number;
       text: string;
       keywords: string[];
+      created_at: Date | null;
     }>(
-      `SELECT id, 1 - (embedding <=> $1::vector) AS sim, text, keywords
+      `SELECT id, 1 - (embedding <=> $1::vector) AS sim, text, keywords, created_at
        FROM records
        WHERE state <> 'debunked'
          AND embedding <=> $1::vector <= $2
@@ -505,6 +511,7 @@ export class PgMemoryRepository implements MemoryRepository {
       similitud: Number(r.sim.toFixed(4)),
       text: r.text,
       keywords: r.keywords,
+      createdAt: r.created_at ?? null,
     }));
   }
 

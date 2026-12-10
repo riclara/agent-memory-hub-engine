@@ -1,5 +1,109 @@
 # Changelog
 
+## Sin publicar — destilador consciente de la memoria (fix de causa raíz)
+
+Tercera parte del fix de duplicados (dogfood dic 2026): el auto-skip y el
+supersede atacan los duplicados YA destilados, pero la causa raíz era más
+profunda — el destilador era **ciego a la memoria**. A diferencia de
+`consolidateTracks` (que sí recibe los tracks existentes para contrastar),
+`distill` solo recibía el lote de raws, así que re-destilaba conocimiento
+ya almacenado sesión tras sesión (protocolos de Orca, preferencias, reglas,
+OpenSpec, informes): el duplicado nacía ANTES de la cola.
+
+- **Recuperación híbrida antes de destilar**: el pipeline recupera los
+  `K=5` records existentes más relevantes por raw (búsqueda vector+FTS,
+  unión deduplicada con tope 25) y se los pasa al destilador como
+  `existing`. La rama FTS pesa en raws multi-tema (vocabulario de dominio).
+- **`skip` explícito con `target_id`**: el destilador puede marcar un hecho
+  como CUBIERTO por un record existente (`accion: "skip"` + `target_id`).
+  El pipeline no inserta nada y audita el dictamen (trazabilidad). El
+  mapeo del provider ya no coacciona todo lo que no sea `update`/`merge`
+  a `store` — ahora respeta `skip`.
+- **Defensivo**: `target_id` inexistente o no-UUID cae al flujo normal
+  (dictamen por similitud), no rompe la corrida. La recuperación es
+  best-effort: un raw cuya búsqueda falle no tumba el lote.
+- Tests: `test/curator-distill-aware.test.ts` (3 casos: el destilador
+  recibe `existing`, skip con target válido → auditado sin insertar, skip
+  con target inexistente → flujo normal). Doc: `docs/curator.md`.
+
+## Sin publicar — auto-skip de duplicados por similitud vectorial
+
+En un corpus repetitivo (dogfood dic 2026: conocimiento operativo
+re-destilado sesión tras sesión — protocolos de Orca, preferencias, reglas,
+OpenSpec, informes) los duplicados de confianza media llenaban la cola de
+revisión humana (~3/min). La causa raíz medida:
+83 pares pendientes con similitud vectorial media 0,82 (max 0,985) — son
+prácticamente el mismo texto re-destilado.
+
+- **Auto-skip por similitud**: un duplicado de confianza media con
+  similitud vectorial ≥ `dedupe.auto_skip_similarity` (default **0,85**)
+  y confirmado por Jev **no crea record ni se encola** — el existente ya lo
+  captura. El dictamen de Jev queda auditado en `curator_decisions`.
+  Medido: el umbral 0,85 auto-salta ~42 % de los duplicados reales (casi
+  idénticos + paráfrasis fuertes) y deja en revisión la zona <0,8.
+- **Guard `dup.yes`**: si Jev dice que NO es duplicado (aunque la
+  similitud sea alta), no se auto-salta — se respeta el juicio y va a
+  revisión (preferimos ruido revisable a perder un record).
+- **Configurable**: `dedupe.auto_skip_similarity` (0 < x ≤ 1). Default
+  0,85; subir a 0,9 para ser más conservador o bajar para agresivar.
+- Tests: `test/curator-dedupe-autoskip.test.ts` (3 casos: auto-skip,
+  umbral no alcanzado → comportamiento previo, guard `dup.yes`). Doc:
+  `docs/curator.md` (duplicado de confianza media).
+
+## Sin publicar — supersede: el record nuevo reemplaza al viejo (opción 2)
+
+Segunda parte del fix de contradicciones temporales (dogfood dic 2026):
+tras quitar las falsas contradicciones de la cola de revisión, los pares de
+evolución temporal dejaban los DOS estados conviviendo (el viejo seguía
+apareciendo como vigente en búsqueda). Se automatiza la decisión que antes
+tomaba un humano al resolver una contradicción («keep»).
+
+- **Cuarto dictamen `supersede`**: cuando la contradicción no dispara
+  (confianza baja), se pregunta si el record nuevo **reemplaza** al
+  existente (estado posterior del mismo tema). Va dentro del MISMO llamado
+  (`decideTriplet` ahora pide cuatro dictámenes en una llamada; los
+  providers sin triplete siguen en cascada secuencial).
+- **Confianza alta → misma semántica que «keep»** (`review-actions`): el
+  nuevo entra como record (`learning`) y el existente pasa a `debunked`
+  con relación `supersedes`. El estado viejo deja de aparecer como vigente
+  (excluido de `findSimilarRecords`/búsqueda) y el linaje queda visible en
+  `/ui/records/:id`. Nada se borra; el dictamen se audita en
+  `curator_decisions` (migración `013` amplía el CHECK constraint).
+- **Sin confianza alta → conviven** (comportamiento previo: el nuevo entra
+  como `learning` y el viejo queda como estaba). Ningún supersede genera
+  trabajo humano: o se aplica solo con confianza alta, o no pasa nada.
+- Tests: `test/curator-supersede.test.ts` (5 casos: camino secuencial,
+  triplete, confianza media sin efecto, forma del request, fechas).
+  Ajustados los mocks de `h6`/`curator-temporal-context` al cuarto
+  dictamen. Doc: `docs/curator.md` (tabla de dictámenes + supersede).
+
+## Sin publicar — fix: contradicciones falsas por progresión temporal
+
+Dogfood dic 2026: la corrida sobre el corpus real llenaba la cola de
+revisión con «contradicciones» que eran evoluciones temporales («estado
+tras el rollback» vs «versión nueva adoptada», conf 0.50–0.89 → banda
+media → `review_items`). El curador compara el destilado contra su
+vecino más similar SIN contexto de tiempo y la pregunta era «¿no pueden
+ser verdaderas al mismo tiempo?».
+
+- **Contexto temporal en los dictámenes**: el par (nueva, existente) viaja
+  con las fechas de cada lado — el raw más reciente que cita el destilado
+  (`raw_entries.created_at`) para el lado nuevo y `records.created_at`
+  para el existente (`DuplicateCandidate.createdAt`, campo nuevo de
+  `findSimilarRecords`). Campos opcionales `aFecha`/`bFecha` en
+  `DecisionQuestion` (caminos secuencial y `decideTriplet`) → `*_fecha`
+  en el `state` del request TypeSafe.
+- **Regla de evolución en la instrucción de contradicción**: momentos
+  distintos (versión que reemplaza, rollback → re-adopción, decisión
+  revisada) = EVOLUCIÓN temporal, no contradicción → responde no y el
+  record cae a corroboración/sin señal (queda `learning`, sin trabajo
+  humano). Instrucciones compartidas entre `buildRequest` y
+  `decideTriplet` para que no diverjan.
+- Backward-compatible: sin fechas, el state manda `null`.
+- Tests: `test/curator-temporal-context.test.ts` (5 casos: wiring
+  secuencial, triplete, forma del request, compatibilidad sin fechas).
+  Doc: `docs/curator.md` (sección de dictámenes).
+
 ## Sin publicar — refactor de la UI (D15)
 
 ### Nuevo

@@ -85,8 +85,37 @@ Por cada par candidato, una pregunta tipada. Salidas esperadas:
 |---|---|---|
 | ¿dup? | `{duplicate: bool, action: store\|skip\|update\|merge, confidence}` | skip → no crear; merge/update → `merged_into` + provenance unida |
 | ¿contradiction? | `{contradicts: bool, confidence}` | alto → relación `contradicts` + ambos a `disputed` |
+| ¿supersede? | `{supersedes: bool, confidence}` | alto → el nuevo entra y el existente a `debunked` + relación `supersedes` (opción 2, dic 2026) |
 | ¿corroboration? | `{corroborates: bool, confidence}` | alto → suma corroboración (etapa 6) |
 | ¿tipo? | `{type: record_type, confidence}` | para records destilados sin tipo claro |
+
+**Contexto temporal (fix dogfood dic 2026):** el par viaja con las fechas
+de cada lado (`aFecha`/`bFecha`, YYYY-MM-DD): la fecha del raw más reciente
+que cita el destilado para el lado nuevo, y `records.created_at` para el
+existente. Van como `*_fecha` en el `state` del request TypeSafe, y la
+instrucción de contradicción incluye la regla de **evolución temporal**:
+cuando las afirmaciones describen momentos distintos (una versión
+reemplaza a otra, rollback → re-adopción, decisión revisada más tarde),
+eso es evolución, NO contradicción → responde no. Sin esto, las
+progresiones de un corpus que evoluciona («estado tras el rollback» vs
+«versión nueva adoptada») se dictaminaban como contradicción y llenaban
+la cola de revisión humana (banda media → `review_items`). Campos
+opcionales: sin fechas, el state manda `null` (contrato backward-
+compatible).
+
+**Supersede (opción 2, dic 2026):** cuando la contradicción NO dispara
+(confianza baja: el par es evolución temporal o señales distintas), se
+pregunta si el record nuevo **reemplaza** al existente (versión posterior,
+decisión tomada después, estado actualizado). Con confianza alta se aplica
+la misma semántica que la resolución humana «keep» de una contradicción
+(`review-actions`): el nuevo entra como record (`learning`) y el existente
+pasa a `debunked` con relación `supersedes` — el estado viejo deja de
+aparecer como vigente (excluido de `findSimilarRecords`/búsqueda) y el
+linaje queda visible en `/ui/records/:id`. Nada se borra: el histórico
+queda en `debunked` y el dictamen se audita en `curator_decisions`
+(migración 013 amplía el CHECK constraint). Sin confianza alta, los dos
+records conviven (comportamiento previo) y ningún supersede genera
+trabajo humano.
 
 **Auditoría (P2-8):** cada dictamen del DecisionProvider —incluido el
 `skip` de confianza alta— queda en `curator_decisions` (migración 005):
@@ -231,14 +260,15 @@ de insertarse (misma ronda o la siguiente).
 - **Timeout HTTP del provider** (`config.curator.http_timeout_ms`, default
   180 s): con los 60 s fijos, un `distill` de 20 raws reales fallaba siempre.
   Es distinto del timeout de la corrida (`timeout_ms`).
-- **Tres dictámenes, una llamada (`decideTriplet`)**: el curador pregunta
-  duplicado → contradicción → corroboración sobre el mismo par. En un hub
-  personal el corpus es homogéneo (medido: 380 de 440 records tenían un vecino
-  con similitud ≥0,60), así que la cascada se paga **siempre**: 2,6 llamadas
-  al provider por record. System One acepta varias preguntas por request, así
-  que `TypeSafeDecisionProvider.decideTriplet` pide los tres en una sola
-  llamada y el pipeline los consume del cache (`makeJudge`). Los providers sin
-  `decideTriplet` siguen usando la cascada secuencial sin cambios.
+- **Cuatro dictámenes, una llamada (`decideTriplet`)**: el curador pregunta
+  duplicado → contradicción → supersede → corroboración sobre el mismo par.
+  En un hub personal el corpus es homogéneo (medido: 380 de 440 records
+  tenían un vecino con similitud ≥0,60), así que la cascada se paga
+  **siempre**: ~3 llamadas al provider por record sin esto. System One
+  acepta varias preguntas por request, así que
+  `TypeSafeDecisionProvider.decideTriplet` pide los cuatro en una sola
+  llamada y el pipeline los consume del cache (`makeJudge`). Los providers
+  sin `decideTriplet` siguen usando la cascada secuencial sin cambios.
 - **Reserva para las etapas narrativas (E2E dic2026):** con un backlog
   grande, el bucle de lotes consumía el timeout completo y `estados`/
   `tracks`/`profile` **no corrían nunca** (medido: 120 raws curados → 0
@@ -291,6 +321,30 @@ de insertarse (misma ronda o la siguiente).
   `accion_sugerida=merge`. Al resolverse `accepted`, el merge se ejecuta
   (relación `merged_into` nuevo→top). Nada se pierde ni queda
   inresoluble.
+- **Destilador consciente de la memoria (fix raíz dic 2026):** antes de
+  destilar un lote, el pipeline recupera los `K` records existentes más
+  relevantes por raw (búsqueda híbrida vector+FTS, `K=5`, unión deduplicada
+  con tope 25) y se los pasa al destilador (`existing`). El destilador puede
+  responder `accion: "skip"` + `target_id` cuando el hecho ya está cubierto
+  por un record existente: no se inserta nada y el dictamen queda auditado
+  (trazabilidad). Motivo: el destilador era **ciego a la memoria** (a
+  diferencia de `consolidateTracks`, que sí recibe `existing`), así que
+  re-destilaba conocimiento ya almacenado sesión tras sesión — la causa
+  raíz de los duplicados masivos en la cola. Con esto se ataca el origen;
+  el auto-skip de abajo queda como red de seguridad para los casi-idénticos
+  que igual se colaran.
+- **Auto-skip por similitud (fix dic 2026):** antes de encolar un duplicado
+  de confianza media, si la similitud vectorial con el candidato top es
+  ≥ `dedupe.auto_skip_similarity` (default **0,85**) y Jev confirmó
+  duplicado, **no se crea record ni se encola**: el existente ya lo captura
+  (el dictamen de Jev queda auditado en `curator_decisions`). Motivo: en un
+  corpus repetitivo (medido en dogfood: conocimiento operativo
+  re-destilado por sesión — protocolos de Orca, preferencias, reglas,
+  OpenSpec, informes) los duplicados de confianza media llenaban la cola de
+  trabajo humano. Medición: 83 pares pendientes con similitud media
+  0,82 — el umbral 0,85 auto-salta ~42 % (casi idénticos + paráfrasis
+  fuertes, lo que un humano saltearía sin dudar) y deja en revisión la zona
+  <0,8 (más arriesgada: puede haber matices nuevos). Ajustable por config.
 - **Corroboración y tipo (P1-6):** ambas preguntas del DecisionProvider
   están implementadas (ya no son código muerto). Corroboración con
   confianza alta promueve al candidato a `verified` (auditado

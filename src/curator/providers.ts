@@ -11,6 +11,7 @@ import type {
   Decision,
   DecisionProvider,
   DecisionQuestion,
+  DistillContextRecord,
   DistilledRecord,
   ProviderCallOptions,
   TrackProposal,
@@ -232,16 +233,26 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
 
   async distill(
     batch: { id: string; text: string }[],
+    existing: DistillContextRecord[],
     opts?: ProviderCallOptions,
   ): Promise<DistilledRecord[]> {
     const system =
       `Destilas material bruto en records de memoria tipados. Responde SOLO JSON. ` +
       `Formato: {"records":[{"texto":"...","tipo":"${RECORD_TYPES_LIST}",` +
-      `"keywords":["..."],"raw_ids":["uuid"],"accion":"store|update|merge","target_id":null}]} ` +
+      `"keywords":["..."],"raw_ids":["uuid"],"accion":"store|skip|merge|update","target_id":null}]} ` +
       `Reglas: prohibido inventar — todo record debe citar raw_ids reales del lote; ` +
       `preferir menos records mejores (lista vacía si nada es memorable); ` +
-      `texto en el idioma original del material.`;
-    const user = JSON.stringify({ raw_entries: batch });
+      `texto en el idioma original del material. ` +
+      // Causa raíz dic 2026: el destilador ahora ve la memoria (`existing`)
+      // para NO re-destilar lo ya cubierto sesión tras sesión (protocolos,
+      // preferencias y reglas operativas que se repiten en cada sesión).
+      `El payload trae "existing": records YA guardados en la memoria, relevantes para el material. ` +
+      `Compará cada hecho que extraigas contra "existing" y decidí: ` +
+      `hecho NUEVO (no se parece a ninguno) → accion "store", target_id null; ` +
+      `hecho totalmente CUBIERTO por un record de existing → accion "skip" con el target_id de ese record; ` +
+      `hecho que EXTIENDE o CORRIGE a uno de existing → accion "merge" (o "update" si lo reemplaza) con su target_id. ` +
+      `target_id siempre debe ser un id que figura en "existing" (nunca lo inventes); si dudás, preferí "store".`;
+    const user = JSON.stringify({ raw_entries: batch, existing });
     const out = parseJsonBlock(
       await this.chat(system, user, opts),
       "destilar",
@@ -256,7 +267,7 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
           ? rec.keywords.map(String)
           : [],
         raw_ids: Array.isArray(rec.raw_ids) ? rec.raw_ids.map(String) : [],
-        accion: (rec.accion === "update" || rec.accion === "merge"
+        accion: (rec.accion === "update" || rec.accion === "merge" || rec.accion === "skip"
           ? rec.accion
           : "store") as DistilledRecord["accion"],
         target_id:
@@ -327,6 +338,45 @@ const TYPE_CRITERIA: Record<RecordType, string> = {
   link: "Referencia o enlace a otro recurso",
 };
 
+/**
+ * Instrucciones de los dictámenes (compartidas entre `buildRequest` y
+ * `decideTriplet` para que no diverjan).
+ *
+ * La de contradicción incluye la regla de EVOLUCIÓN TEMPORAL (dogfood dic
+ * 2026): el curador compara el destilado contra su vecino más similar SIN
+ * contexto de tiempo, y en corpus que evolucionan («estado tras el
+ * rollback» vs «versión nueva adoptada») las progresiones temporales se
+ * dictaminaban como contradicción y llenaban la cola de revisión humana.
+ * Con la regla + las fechas en el state, esos casos responden no y caen a
+ * corroboración / sin señal (el record se guarda como `learning`).
+ */
+const DUPLICATE_INSTRUCTIONS =
+  "Las dos afirmaciones expresan el mismo hecho, conocimiento o información (son duplicados)?";
+const CONTRADICTION_INSTRUCTIONS =
+  "¿Las dos afirmaciones se contradicen, es decir, no pueden ser verdaderas al mismo tiempo? " +
+  "Respondé yes SOLO si son incompatibles en el mismo contexto y momento. Si cada afirmación " +
+  "describe el estado de las cosas en un momento DISTINTO (una versión reemplaza a otra, hubo " +
+  "un rollback y después una nueva adopción, una decisión fue revisada o corregida más tarde), " +
+  "eso es una EVOLUCIÓN temporal, NO una contradicción: respondé no. Usá las fechas de cada " +
+  "afirmación (campos *_fecha del state) y las fechas que aparezcan en los propios textos.";
+const CORROBORATION_INSTRUCTIONS =
+  "La evidencia corrobora o respalda el record indicado?";
+/**
+ * Supersede (opción 2, dogfood dic 2026): se pregunta cuando la
+ * contradicción NO disparó (el par es evolución temporal o señales
+ * distintas). Con confianza alta, el record nuevo entra y el existente pasa
+ * a `debunked` con relación `supersedes` (la misma semántica que la
+ * resolución humana «keep» de una contradicción en review-actions).
+ */
+const SUPERSEDE_INSTRUCTIONS =
+  "¿La afirmación nueva REEMPLAZA a la existente? Es decir: la nueva es un " +
+  "estado POSTERIOR del mismo tema (versión más nueva, decisión tomada después, " +
+  "configuración o estado actualizado) y, si la nueva pasa a ser la memoria " +
+  "vigente, la existente deja de describir el estado actual. Respondé no si " +
+  "son temas distintos, se complementan, o describen el mismo momento. Usá " +
+  "las fechas (campos *_fecha del state) y las fechas que aparezcan en los " +
+  "propios textos.";
+
 type TypeSafeAnswer = {
   type?: string;
   noul?: unknown;
@@ -372,13 +422,14 @@ export class TypeSafeDecisionProvider implements DecisionProvider {
           model: this.model,
           state: {
             afirmacion_a: question.a,
+            afirmacion_a_fecha: question.aFecha ?? null,
             afirmacion_b: question.b,
+            afirmacion_b_fecha: question.bFecha ?? null,
           },
           questions: {
             duplicate: {
               type: "noul",
-              instructions:
-                "Las dos afirmaciones expresan el mismo hecho, conocimiento o información (son duplicados)?",
+              instructions: DUPLICATE_INSTRUCTIONS,
             },
             action: {
               type: "choice",
@@ -400,13 +451,30 @@ export class TypeSafeDecisionProvider implements DecisionProvider {
           model: this.model,
           state: {
             afirmacion_a: question.a,
+            afirmacion_a_fecha: question.aFecha ?? null,
             afirmacion_b: question.b,
+            afirmacion_b_fecha: question.bFecha ?? null,
           },
           questions: {
             contradiction: {
               type: "noul",
-              instructions:
-                "Las dos afirmaciones se contradicen (no pueden ser verdaderas al mismo tiempo)?",
+              instructions: CONTRADICTION_INSTRUCTIONS,
+            },
+          },
+        };
+      case "supersede":
+        return {
+          model: this.model,
+          state: {
+            afirmacion_a: question.a,
+            afirmacion_a_fecha: question.aFecha ?? null,
+            afirmacion_b: question.b,
+            afirmacion_b_fecha: question.bFecha ?? null,
+          },
+          questions: {
+            supersede: {
+              type: "noul",
+              instructions: SUPERSEDE_INSTRUCTIONS,
             },
           },
         };
@@ -420,8 +488,7 @@ export class TypeSafeDecisionProvider implements DecisionProvider {
           questions: {
             corroboration: {
               type: "noul",
-              instructions:
-                "La evidencia corrobora o respalda el record indicado?",
+              instructions: CORROBORATION_INSTRUCTIONS,
             },
           },
         };
@@ -512,7 +579,7 @@ export class TypeSafeDecisionProvider implements DecisionProvider {
   }
 
   /**
-   * Los TRES dictámenes sobre el mismo par en UNA llamada (System One acepta
+   * Los CUATRO dictámenes sobre el mismo par en UNA llamada (System One acepta
    * varias preguntas por request). Un solo `state` con las dos afirmaciones:
    * la evidencia de la corroboración es la afirmación nueva.
    *
@@ -520,12 +587,18 @@ export class TypeSafeDecisionProvider implements DecisionProvider {
    * siempre porque el corpus es homogéneo).
    */
   async decideTriplet(
-    pair: { nueva: string; existente: string },
+    pair: {
+      nueva: string;
+      existente: string;
+      nuevaFecha?: string;
+      existenteFecha?: string;
+    },
     opts?: ProviderCallOptions,
   ): Promise<{
     duplicate: Decision;
     contradiction: Decision;
     corroboration: Decision;
+    supersede: Decision;
   }> {
     const res = (await postJson(
       this.url,
@@ -533,23 +606,27 @@ export class TypeSafeDecisionProvider implements DecisionProvider {
         model: this.model,
         state: {
           afirmacion_nueva: pair.nueva,
+          afirmacion_nueva_fecha: pair.nuevaFecha ?? null,
           afirmacion_existente: pair.existente,
+          afirmacion_existente_fecha: pair.existenteFecha ?? null,
         },
         questions: {
           duplicate: {
             type: "noul",
-            instructions:
-              "Las dos afirmaciones expresan el mismo hecho, conocimiento o información (son duplicados)?",
+            instructions: DUPLICATE_INSTRUCTIONS,
           },
           contradiction: {
             type: "noul",
-            instructions:
-              "Las dos afirmaciones se contradicen (no pueden ser verdaderas al mismo tiempo)?",
+            instructions: CONTRADICTION_INSTRUCTIONS,
           },
           corroboration: {
             type: "noul",
             instructions:
               "La afirmación nueva corrobora o respalda la existente?",
+          },
+          supersede: {
+            type: "noul",
+            instructions: SUPERSEDE_INSTRUCTIONS,
           },
         },
       },
@@ -576,6 +653,7 @@ export class TypeSafeDecisionProvider implements DecisionProvider {
       duplicate: pick("duplicate"),
       contradiction: pick("contradiction"),
       corroboration: pick("corroboration"),
+      supersede: pick("supersede"),
     };
   }
 }

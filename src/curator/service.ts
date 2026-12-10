@@ -36,6 +36,7 @@ interface DecisionConfig {
 
 interface DedupeConfig {
   candidate_threshold: number;
+  auto_skip_similarity?: number;
 }
 
 /**
@@ -158,6 +159,7 @@ export async function buildCuratorDeps(
     // P2-2: el fallback es el default REAL (0.45); el 0.85 hardcodeado
     // quedaba por encima de la similitud de cualquier paráfrasis real.
     candidateThreshold: dedupe?.candidate_threshold ?? DEFAULT_DEDUPE.candidate_threshold,
+    autoSkipSimilarity: dedupe?.auto_skip_similarity ?? DEFAULT_DEDUPE.auto_skip_similarity,
     timeoutMs,
   };
 }

@@ -7,9 +7,19 @@ import type { RecordState, RecordType } from "../memory/types.js";
 
 // --- DecisionProvider (Jev) ---
 
+/**
+ * Pregunta de dictamen. `a`/`b` son las dos afirmaciones del par (en
+ * duplicate/contradiction, `a` = la nueva y `b` = la existente). Los
+ * `aFecha`/`bFecha` opcionales (YYYY-MM-DD) dan contexto temporal al
+ * provider: sin ellos, las progresiones temporales del corpus («estado tras
+ * el rollback» vs «versión nueva adoptada») se dictaminan como contradicción
+ * y llenan la cola de revisión humana (dogfood dic 2026).
+ */
 export type DecisionQuestion =
-  | { kind: "duplicate"; a: string; b: string }
-  | { kind: "contradiction"; a: string; b: string }
+  | { kind: "duplicate"; a: string; b: string; aFecha?: string; bFecha?: string }
+  | { kind: "contradiction"; a: string; b: string; aFecha?: string; bFecha?: string }
+  /** ¿La nueva REEMPLAZA a la existente (estado posterior del mismo tema)? */
+  | { kind: "supersede"; a: string; b: string; aFecha?: string; bFecha?: string }
   | { kind: "corroboration"; record: string; evidence: string[] }
   | { kind: "type"; text: string };
 
@@ -33,6 +43,7 @@ export type CuratorDecisionKind =
   | "duplicate"
   | "contradiction"
   | "corroboration"
+  | "supersede"
   | "type";
 
 /**
@@ -72,22 +83,31 @@ export interface DecisionProvider {
     opts?: ProviderCallOptions,
   ): Promise<Decision>;
   /**
-   * Opcional: los TRES dictámenes sobre el mismo par (duplicado,
-   * contradicción, corroboración) en UNA sola llamada.
+   * Opcional: los CUATRO dictámenes sobre el mismo par (duplicado,
+   * contradicción, supersede, corroboración) en UNA sola llamada.
    *
    * Motivo (medido en E2E): en un hub personal el corpus es homogéneo —380 de
-   * 440 records tenían un vecino con similitud ≥0,60— así que la cascada de 3
-   * dictámenes se paga siempre: 2,6 llamadas por record. TypeSafe acepta
-   * varias preguntas por request; con esto son 3× menos llamadas con el mismo
-   * juicio. Los providers que no lo implementan caen al camino secuencial.
+   * 440 records tenían un vecino con similitud ≥0,60— así que la cascada de
+   * dictámenes se paga siempre: ~3 llamadas por record sin esto. TypeSafe
+   * acepta varias preguntas por request; con esto es 1 llamada por par con
+   * el mismo juicio. Los providers que no lo implementan caen al camino
+   * secuencial.
    */
   decideTriplet?(
-    pair: { nueva: string; existente: string },
+    pair: {
+      nueva: string;
+      existente: string;
+      /** Fecha (YYYY-MM-DD) del lado nuevo, si se conoce. */
+      nuevaFecha?: string;
+      /** Fecha (YYYY-MM-DD) del lado existente, si se conoce. */
+      existenteFecha?: string;
+    },
     opts?: ProviderCallOptions,
   ): Promise<{
     duplicate: Decision;
     contradiction: Decision;
     corroboration: Decision;
+    supersede: Decision;
   }>;
 }
 
@@ -116,6 +136,19 @@ export interface DistilledRecord {
   target_id: string | null;
 }
 
+/**
+ * Record existente que se pasa al destilador como contexto de memoria
+ * (causa raíz dic 2026: el destilador no veía la memoria y re-destilaba
+ * lo ya cubierto sesión tras sesión). El destilador usa `id` como
+ * `target_id` cuando marca `skip`/`merge`/`update`.
+ */
+export interface DistillContextRecord {
+  id: string;
+  texto: string;
+  tipo: RecordType | null;
+  state: RecordState | null;
+}
+
 export interface TrackProposal {
   /** Id de track existente a actualizar; null = crear uno nuevo. */
   id: string | null;
@@ -142,9 +175,15 @@ export interface CuratorRecordInput {
 
 export interface CuratorLLMProvider {
   readonly id: string;
-  /** Etapa 4: raw → records tipados con provenance. */
+  /**
+   * Etapa 4: raw → records tipados con provenance. `existing` trae los
+   * records de memoria más relevantes para el lote (recuperación híbrida):
+   * el destilador NO debe re-destilar lo ya cubierto; usa sus `id` como
+   * `target_id` al marcar skip/merge/update.
+   */
   distill(
     batch: { id: string; text: string }[],
+    existing: DistillContextRecord[],
     opts?: ProviderCallOptions,
   ): Promise<DistilledRecord[]>;
   /** Etapa 7: consolidar records en topic tracks (≤20). */

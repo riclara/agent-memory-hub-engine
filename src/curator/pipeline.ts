@@ -53,6 +53,7 @@ import {
   type Decision,
   type DecisionProvider,
   type DecisionThresholds,
+  type DistillContextRecord,
   type DistilledRecord,
   type TrackProposal,
 } from "./types.js";
@@ -64,6 +65,10 @@ const WATERMARK_KEY = "watermark";
 const LAST_TRACKS_KEY = "last_tracks_at";
 const LAST_PROFILE_KEY = "last_profile_at";
 const CORROBORATION_MIN = 2;
+// Recuperación de memoria para el destilador (causa raíz dic 2026): cuántos
+// records existentes traer por raw (búsqueda híbrida) y tope de la unión.
+const RECUPERAR_K_POR_RAW = 5;
+const RECUPERAR_TOPE = 25;
 
 export interface CuratorDeps {
   /** Instancia raíz (abre transacciones). */
@@ -79,6 +84,14 @@ export interface CuratorDeps {
   embeddings: EmbeddingProvider;
   thresholds: DecisionThresholds;
   candidateThreshold: number;
+  /**
+   * Similitud vectorial a partir de la cual un duplicado de confianza
+   * media se auto-salte (no se crea record ni va a revisión humana).
+   * Default 0,85 (casi idéntico o paráfrasis fuerte). Config
+   * `dedupe.auto_skip_similarity`. Corrige corpus repetitivos (p.ej. CSS
+   * re-destilado por sesión) que llenaban la cola de confianza media.
+   */
+  autoSkipSimilarity: number;
   /**
    * Timeout por defecto de la corrida (ms; 0 = sin timeout). Default de
    * `config.curator.timeout_ms`; `run_curator`/`amh curate` pueden
@@ -515,15 +528,21 @@ async function runBatchLoop(
       deps.batchChars ?? DEFAULT_BATCH_CHARS,
     );
     for (const grupo of grupos) {
+    // Causa raíz dic 2026: recuperar los records existentes más relevantes
+    // por raw (búsqueda híbrida) para que el destilador NO re-destile lo ya
+    // cubierto. La rama FTS pesa en raws multi-tema (vocabulario de dominio).
+    const existentes = await recuperarExistentes(readMem, deps, grupo, signal);
     // Embeddings del destilado fuera de la tx (provider externo/pesado);
     // el signal le viaja al provider (timeout HTTP propio + abort externo).
     const destilados = await llm.distill(
       grupo.map((r) => ({ id: r.id, text: r.text })),
+      existentes,
       { signal },
     );
     throwIfAborted(signal);
 
     const idsLote = new Set(grupo.map((r) => r.id));
+    const rawsAt = new Map(grupo.map((r) => [r.id, r.createdAt]));
     // El watermark avanza al último raw del grupo (orden created_at,id).
     const last = grupo[grupo.length - 1];
     const cursorLote: Watermark = {
@@ -535,7 +554,7 @@ async function runBatchLoop(
     const ops: PreparedOp[] = [];
     for (const d of destilados) {
       throwIfAborted(signal);
-      ops.push(...(await prepareDistilled(readMem, deps, d, idsLote, signal)));
+      ops.push(...(await prepareDistilled(readMem, deps, d, idsLote, rawsAt, signal)));
     }
     throwIfAborted(signal);
 
@@ -594,26 +613,52 @@ async function readWatermark(deps: CuratorDeps): Promise<Watermark | null> {
 /**
  * Evaluador de dictámenes sobre un par (nueva vs existente).
  *
- * Si el provider soporta `decideTriplet`, los TRES dictámenes se piden en UNA
+ * Si el provider soporta `decideTriplet`, los CUATRO dictámenes se piden en UNA
  * llamada y se cachean; si no, cada `judge(kind)` delega al `decide` de
  * siempre. La lógica de ramas de `prepareDistilled` no cambia: pide los
  * mismos tres kinds en el mismo orden, solo que con el provider real salen
  * de un único request (3× menos llamadas).
  */
+/** Date → "YYYY-MM-DD" (o undefined). Contexto temporal de los dictámenes. */
+function isoFecha(d: Date | null | undefined): string | undefined {
+  if (!(d instanceof Date) || Number.isNaN(d.getTime())) return undefined;
+  return d.toISOString().slice(0, 10);
+}
+
 function makeJudge(
   decision: DecisionProvider,
   nueva: string,
   existente: string,
   signal: AbortSignal,
-): (kind: "duplicate" | "contradiction" | "corroboration") => Promise<Decision> {
+  /**
+   * Fechas (YYYY-MM-DD) de cada lado del par, cuando se conocen: el
+   * provider las usa para distinguir evolución temporal de contradicción
+   * real (dogfood dic 2026: progresiones tipo «rollback → nueva adopción»
+   * entraban a revisión como falsas contradicciones).
+   */
+  fechas?: { nueva?: string; existente?: string },
+): (
+  kind: "duplicate" | "contradiction" | "corroboration" | "supersede",
+) => Promise<Decision> {
   let cache: Partial<
-    Record<"duplicate" | "contradiction" | "corroboration", Decision>
+    Record<
+      "duplicate" | "contradiction" | "corroboration" | "supersede",
+      Decision
+    >
   > | null = null;
   let prefetch: Promise<void> | null = null;
 
   const run = async (): Promise<void> => {
     if (decision.decideTriplet === undefined) return;
-    const t = await decision.decideTriplet({ nueva, existente }, { signal });
+    const t = await decision.decideTriplet(
+      {
+        nueva,
+        existente,
+        nuevaFecha: fechas?.nueva,
+        existenteFecha: fechas?.existente,
+      },
+      { signal },
+    );
     cache = { ...t };
   };
 
@@ -622,7 +667,13 @@ function makeJudge(
       return decision.decide(
         kind === "corroboration"
           ? { kind, record: existente, evidence: [nueva] }
-          : { kind, a: nueva, b: existente },
+          : {
+              kind,
+              a: nueva,
+              b: existente,
+              aFecha: fechas?.nueva,
+              bFecha: fechas?.existente,
+            },
         { signal },
       );
     }
@@ -639,11 +690,54 @@ function makeJudge(
   };
 }
 
+/**
+ * Recuperación de memoria para el destilador (causa raíz dic 2026): por cada
+ * raw del lote trae los K records existentes más relevantes (búsqueda
+ * híbrida vector+FTS; la FTS pesa en raws multi-tema por vocabulario de
+ * dominio) y devuelve la unión deduplicada con tope. Debunked queda fuera
+ * (default del repo). Best-effort: un raw cuya búsqueda falle no tumba el
+ * lote (se sigue con menos contexto).
+ */
+async function recuperarExistentes(
+  mem: PgMemoryRepository,
+  deps: CuratorDeps,
+  grupo: { id: string; text: string }[],
+  signal: AbortSignal,
+): Promise<DistillContextRecord[]> {
+  if (grupo.length === 0) return [];
+  throwIfAborted(signal);
+  const vecs = await deps.embeddings.embed(grupo.map((r) => r.text));
+  const vistos = new Set<string>();
+  const out: DistillContextRecord[] = [];
+  for (let i = 0; i < grupo.length && out.length < RECUPERAR_TOPE; i++) {
+    throwIfAborted(signal);
+    let hits;
+    try {
+      hits = await mem.searchRecords({
+        query: grupo[i].text,
+        embedding: vecs[i],
+        limite: RECUPERAR_K_POR_RAW,
+      });
+    } catch {
+      continue; // best-effort
+    }
+    for (const h of hits) {
+      if (vistos.has(h.id)) continue;
+      vistos.add(h.id);
+      out.push({ id: h.id, texto: h.text, tipo: h.type, state: h.state });
+      if (out.length >= RECUPERAR_TOPE) break;
+    }
+  }
+  return out;
+}
+
 async function prepareDistilled(
   mem: PgMemoryRepository,
   deps: CuratorDeps,
   d: DistilledRecord,
   idsLote: Set<string>,
+  /** rawId → created_at del lote (contexto temporal del record nuevo). */
+  rawsAt: Map<string, Date>,
   signal: AbortSignal,
 ): Promise<PreparedOp[]> {
   // Validaciones del output del LLM (prohibido inventar provenance).
@@ -675,6 +769,20 @@ async function prepareDistilled(
         confidence: null,
       }),
     ];
+  }
+
+  // Contexto temporal del record nuevo: fecha del raw MÁS RECIENTE que cita
+  // (aproxima cuándo se registró el hecho). Los dictámenes la usan para no
+  // confundir evolución temporal con contradicción (dogfood dic 2026).
+  let ultimoRaw: Date | undefined;
+  for (const id of rawIds) {
+    const fecha = rawsAt.get(id);
+    if (
+      fecha !== undefined &&
+      (ultimoRaw === undefined || fecha.getTime() > ultimoRaw.getTime())
+    ) {
+      ultimoRaw = fecha;
+    }
   }
 
   const ops: PreparedOp[] = [];
@@ -754,6 +862,36 @@ async function prepareDistilled(
     // target inexistente → cae al dictamen por similitud (más abajo).
   }
 
+  // Causa raíz dic 2026: el destilador marcó el hecho como CUBIERTO por un
+  // record existente (accion=skip + target_id válido). No se inserta nada;
+  // se audita (trazabilidad: qué hecho quedó cubierto por qué record) y el
+  // raw queda trazable por el watermark. Target inexistente → cae al dictamen.
+  if (
+    dValido.accion === "skip" &&
+    dValido.target_id &&
+    isUuid(dValido.target_id)
+  ) {
+    const target = await mem.getRecord(dValido.target_id);
+    if (target) {
+      ops.push(
+        auditOp(
+          "duplicate",
+          dValido.texto,
+          target.text,
+          {
+            yes: true,
+            confidence: 1.0,
+            reason: "el destilador lo marcó como cubierto por un record existente",
+          },
+          [target.id],
+          rawIds,
+          deps.llm?.id ?? "destilador",
+        ),
+      );
+      return ops;
+    }
+  }
+
   throwIfAborted(signal);
   const [vec] = await deps.embeddings.embed([d.texto]);
   // P0-4: candidatos por similitud pura (sin exigir keywords solapadas).
@@ -764,13 +902,17 @@ async function prepareDistilled(
   );
 
   // Evaluador ÚNICO para el par (nueva, top): con un provider que soporta
-  // `decideTriplet`, los tres dictámenes sobre ese par salen de UNA llamada
-  // (2,6 → ~1 por record). Sin candidatos no se instancia ni se exige provider.
+  // `decideTriplet`, los cuatro dictámenes sobre ese par salen de UNA
+  // llamada (~1 por record). Sin candidatos no se instancia ni se exige
+  // provider.
   const topCandidato = candidatos[0];
   const judge =
     topCandidato === undefined
       ? null
-      : makeJudge(requireDecision(deps), dValido.texto, topCandidato.text, signal);
+      : makeJudge(requireDecision(deps), dValido.texto, topCandidato.text, signal, {
+          nueva: isoFecha(ultimoRaw),
+          existente: isoFecha(topCandidato.createdAt),
+        });
 
   if (candidatos.length > 0) {
     const top = candidatos[0];
@@ -821,6 +963,16 @@ async function prepareDistilled(
     }
 
     if (resDup === "mid") {
+      // Auto-skip por similitud (fix dic 2026): si el texto nuevo es casi
+      // idéntico o paráfrasis fuerte del candidato (similitud vectorial >=
+      // auto_skip_similarity, default 0,85) y Jev confirmó duplicado, el
+      // record existente ya lo captura: no se crea nada ni va a revisión.
+      // El dictamen de Jev ya quedó auditado arriba. Evita que corpus
+      // repetitivos (p.ej. CSS re-destilado por sesión) llenen la cola de
+      // confianza media.
+      if (dup.yes && top.similitud >= deps.autoSkipSimilarity) {
+        return ops; // no se crea nada; la candidata existente gana.
+      }
       // P0-3: confianza media → nada se pierde. Se inserta el record
       // destilado como `learning` y se encola con record_ids=[nuevo,
       // top] para que la acción sugerida (merge) sea EJECUTABLE al
@@ -930,9 +1082,44 @@ async function prepareDistilled(
       return ops;
     }
 
-    // P1-6: si no fue duplicado ni contradicción (los casos above ya
-    // retornaron), se pregunta corroboración. Con confianza alta, el
-    // candidato existente se promueve a `verified` y el record destilado
+    // Supersede (opción 2, dogfood dic 2026): la contradicción NO disparó
+    // (confianza baja: el par es evolución temporal o señales distintas).
+    // Se pregunta si el record nuevo REEMPLAZA al existente (versión
+    // posterior, decisión tomada después, estado actualizado). Con
+    // confianza alta se aplica la misma semántica que la resolución
+    // humana «keep» de una contradicción (review-actions): el nuevo entra
+    // como record y el existente pasa a `debunked` con relación
+    // `supersedes` — el estado viejo deja de aparecer como vigente y la
+    // linaje queda visible. Sin confianza alta se sigue a corroboración /
+    // sin señal (comportamiento previo: los dos records conviven).
+    const sup = await judge!("supersede");
+    // P2-8: auditar el dictamen (antes de aplicar).
+    ops.push(
+      auditOp("supersede", dValido.texto, top.text, sup, [top.id], rawIds, decision.id),
+    );
+    if (classify(sup.confidence, deps.thresholds) === "high" && sup.yes) {
+      const id = crypto.randomUUID();
+      ops.push({ op: "insert", id, record: dValido, vec, rawIds });
+      ops.push({
+        op: "link",
+        fromId: id,
+        toId: top.id,
+        kind: "supersedes",
+        note: "supersede por dictamen del curador (evolución temporal)",
+      });
+      ops.push({
+        op: "transition",
+        recordId: top.id,
+        to: "debunked",
+        justification:
+          "superseded por el record nuevo (dictamen supersede de confianza alta)",
+      });
+      return ops;
+    }
+
+    // P1-6: si no fue duplicado, contradicción ni supersede (los casos
+    // above ya retornaron), se pregunta corroboración. Con confianza alta,
+    // el candidato existente se promueve a `verified` y el record destilado
     // entra como evidencia (relación `supports`).
     throwIfAborted(signal);
     const cor = await judge!("corroboration");

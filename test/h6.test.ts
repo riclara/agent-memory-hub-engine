@@ -792,6 +792,7 @@ describe("H6 review: P1-6 corroboración → verified", () => {
     decision.script(
       { yes: false, confidence: 0.95 }, // dup: high, no
       { yes: false, confidence: 0.95 }, // contradicción: high, no
+      { yes: false, confidence: 0.1 }, // supersede: no (no es evolución)
       { yes: true, confidence: 0.95 }, // corroboración: high, yes
     );
     const { resumen } = await runCurator(deps());
@@ -1322,12 +1323,13 @@ class SlowLLM extends MockCuratorLLM {
   sawSignal = false;
 
   override async distill(
-    batch: { id: string; text: string }[],
-    opts?: ProviderCallOptions,
+    batch: Parameters<MockCuratorLLM["distill"]>[0],
+    existing: Parameters<MockCuratorLLM["distill"]>[1],
+    opts?: Parameters<MockCuratorLLM["distill"]>[2],
   ): Promise<DistilledRecord[]> {
     this.calls += 1;
     this.sawSignal = Boolean(opts?.signal);
-    if (this.calls < this.hangFrom) return super.distill(batch, opts);
+    if (this.calls < this.hangFrom) return super.distill(batch, existing, opts);
     return await new Promise<DistilledRecord[]>((resolve, reject) => {
       const settle = () => {
         const reason = opts?.signal?.reason;
@@ -1729,6 +1731,7 @@ describe("H6 P2-8: auditoría de dictámenes (curator_decisions)", () => {
     decision.script(
       { yes: false, confidence: 0.95 }, // dup: high, no
       { yes: false, confidence: 0.95 }, // contradicción: high, no
+      { yes: false, confidence: 0.1 }, // supersede: no (no es evolución)
       { yes: true, confidence: 0.95 }, // corroboración: high, yes
     );
 
@@ -1744,10 +1747,11 @@ describe("H6 P2-8: auditoría de dictámenes (curator_decisions)", () => {
     expect(filas.rows.map((f) => f.kind)).toEqual([
       "duplicate",
       "contradiction",
+      "supersede",
       "corroboration",
     ]);
     // En corroboration: a = el record evaluado, b = la evidencia.
-    const cor = filas.rows[2];
+    const cor = filas.rows[3];
     expect(cor.a).toBe("París es la capital de Francia");
     expect(cor.record_ids).toEqual([r.id]);
   });
@@ -1992,12 +1996,14 @@ describe("curador: decideTriplet (una llamada para los tres dictámenes)", () =>
       duplicate: Decision;
       contradiction: Decision;
       corroboration: Decision;
+      supersede: Decision;
     };
 
     constructor(answers: {
       duplicate: Decision;
       contradiction: Decision;
       corroboration: Decision;
+      supersede: Decision;
     }) {
       super();
       this.answers = answers;
@@ -2014,6 +2020,7 @@ describe("curador: decideTriplet (una llamada para los tres dictámenes)", () =>
       duplicate: Decision;
       contradiction: Decision;
       corroboration: Decision;
+      supersede: Decision;
     }> {
       this.tripletCalls += 1;
       return this.answers;
@@ -2040,6 +2047,7 @@ describe("curador: decideTriplet (una llamada para los tres dictámenes)", () =>
       duplicate: { yes: false, confidence: 0.1 },
       contradiction: { yes: false, confidence: 0.1 },
       corroboration: { yes: true, confidence: 0.95 },
+      supersede: { yes: false, confidence: 0.1 },
     });
 
     const { resumen } = await runCurator({
@@ -2059,6 +2067,7 @@ describe("curador: decideTriplet (una llamada para los tres dictámenes)", () =>
       duplicate: { yes: false, confidence: 0.1 },
       contradiction: { yes: false, confidence: 0.1 },
       corroboration: { yes: false, confidence: 0.1 },
+      supersede: { yes: false, confidence: 0.1 },
     });
     const { resumen } = await runCurator({ ...deps(), decision: triplet });
     expect(triplet.tripletCalls).toBe(0);
@@ -2081,12 +2090,14 @@ describe("curador: decideTriplet (una llamada para los tres dictámenes)", () =>
     const seq = new MockDecisionProvider().script(
       { yes: false, confidence: 0.1 }, // duplicate
       { yes: false, confidence: 0.1 }, // contradiction
+      { yes: false, confidence: 0.1 }, // supersede
       { yes: false, confidence: 0.1 }, // corroboration
     );
     await runCurator({ ...deps(), decision: seq });
     expect(seq.calls.map((c) => c.kind)).toEqual([
       "duplicate",
       "contradiction",
+      "supersede",
       "corroboration",
     ]);
   });

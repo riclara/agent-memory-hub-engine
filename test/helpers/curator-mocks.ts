@@ -5,6 +5,7 @@ import type {
   Decision,
   DecisionProvider,
   DecisionQuestion,
+  DistillContextRecord,
   DistilledRecord,
   ProviderCallOptions,
   TrackProposal,
@@ -52,13 +53,17 @@ export class MockCuratorLLM implements CuratorLLMProvider {
   /** P2-11: input recibido en cada corrida de las etapas 7–8. */
   trackCalls: CuratorRecordInput[][] = [];
   profileCalls: CuratorRecordInput[][] = [];
+  /** Contexto de memoria (`existing`) que recibió el destilador por llamada. */
+  distillExistingCalls: DistillContextRecord[][] = [];
 
   async distill(
     batch: { id: string; text: string }[],
+    existing: DistillContextRecord[],
     opts?: ProviderCallOptions,
   ): Promise<DistilledRecord[]> {
     void opts;
     this.distillCalls += 1;
+    this.distillExistingCalls.push(existing);
     if (this.failDistill) {
       throw new Error("provider caído (mock)");
     }
