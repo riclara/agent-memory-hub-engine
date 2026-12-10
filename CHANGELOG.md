@@ -1,5 +1,25 @@
 # Changelog
 
+## Sin publicar — `amh init --model <id>`: elegir el modelo de embeddings al instalar
+
+`amh init` sembraba siempre el default (`bge-m3`, 1,4 GB) y lo bajaba en el
+warmup, sin posibilidad de elegir otro. `--model <id>` siembra el modelo pedido
+(validado contra el catálogo, con su dimensión) y lo cachea durante el init: una
+instalación puede arrancar con un modelo liviano (p. ej.
+`paraphrase-multilingual-MiniLM-L12-v2`, ~130 MB) sin bajar el default.
+
+- **`--model <id>` (cli.ts)**: se siembra antes de validar/warmup y mergea sobre
+  la config vigente (no la pisa: conserva `vectorize_batch`/`interval`). Un id
+  fuera del catálogo falla claro listando los válidos. `amh reindex` ya tenía
+  `--model` con la misma semántica (y baja el modelo al re-vectorizar).
+- **Test `pack-install`**: siembra con `--model MiniLM` (~130 MB) en vez del
+  default bge-m3 (1,4 GB). Verificaba que el binario instalado sirve HTTP pero
+  pagaba la bajada de 1,4 GB, flaky en la primera corrida bajo carga paralela.
+  Además chequea que la config quedó sembrada con MiniLM (sin eso, un bug de
+  `--model` pasaba desapercibido).
+- Test nuevo `test/cli-init-model.test.ts`: id fuera del catálogo → error claro.
+  Suite: **641/641 verde**.
+
 ## Sin publicar — la suite de tests vuelve a verde: h3/h4 alinean la config al provider real
 
 `bb14217` cambió el default de embeddings a `bge-m3` (1024d) pero `test/h3` y

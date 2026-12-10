@@ -164,10 +164,36 @@ program
   .command("init")
   .description("Crea el data dir, aplica migraciones, siembra config y cachea el modelo")
   .option("--data-dir <dir>", "directorio de datos", DEFAULT_DATA_DIR)
+  .option(
+    "--model <id>",
+    "siembra y cachea este modelo de embeddings en vez del default (bge-m3)",
+  )
   .action(async (opts) => {
     const store = await openStore(opts.dataDir);
     try {
       await ensureDefaults(store.pg);
+      // `--model`: sembrar el modelo pedido antes de validar / warmup (así el
+      // warmup baja éste y no el default bge-m3). ensureDefaults ya siembró la
+      // config; setConfig REEMPLAZA la sección, así que mergeamos sobre lo
+      // vigente para no perder vectorize_batch/interval. Un id fuera del
+      // catálogo no tiene dim conocida → error claro (los remotos se descubren
+      // con `config set` + probe, no por acá).
+      if (opts.model) {
+        const dim: number | undefined = EMBED_MODEL_DIMS[opts.model];
+        if (dim === undefined) {
+          console.error(
+            `✗ Modelo desconocido: ${opts.model}. Del catálogo: ${Object.keys(EMBED_MODEL_DIMS).join(", ")}`,
+          );
+          process.exitCode = 1;
+          return;
+        }
+        const current = (await getConfig(store.pg, "embedding")) ?? {};
+        await setConfig(store.pg, "embedding", {
+          ...(current as Record<string, unknown>),
+          model_id: opts.model,
+          dim,
+        });
+      }
       const result = await runValidateJob(store);
       if (!result.ok) {
         console.error("Validación fallida:");

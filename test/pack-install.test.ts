@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { mkdtemp, rm, writeFile, mkdir, readdir, symlink, cp } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { openTestStore } from "./helpers/store-template.js";
-import { setConfig } from "../src/config.js";
+import { setConfig, getConfig } from "../src/config.js";
 
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(
@@ -140,13 +140,25 @@ describe("P2 re-review: el tarball instalado corre en ambiente limpio", () => {
       expect(docOut).toMatch(/migracion|migración|tablas|Data dir/i);
 
       // 5. init sobre el data dir de la corrida (T1); el cache del modelo
-      // se comparte vía symlink (la primera baja el modelo — tolerante a
-      // fallos de red, pero aquí hay red y el timeout da margen).
+      // se comparte vía symlink. `--model` elige MiniLM (~125 MB) en vez del
+      // default bge-m3 (1,4 GB): este test sólo verifica que el binario
+      // instalado sirve HTTP (/ui + /mcp), nunca usa embeddings, así que no
+      // conviene bajar un modelo pesado (y la bajada de 1,4 GB en la primera
+      // corrida, bajo carga paralela, era flaky). Se baja la primera vez
+      // (tolerante a fallos de red; aquí hay red y el timeout da margen) y
+      // después queda cacheado vía symlink.
       const dataDir = await makeDataDir(tmp);
-      const init = await run(amh, ["init", "--data-dir", dataDir], {
-        cwd: proj,
-        timeout: 600_000,
-      });
+      const init = await run(
+        amh,
+        [
+          "init",
+          "--data-dir",
+          dataDir,
+          "--model",
+          "paraphrase-multilingual-MiniLM-L12-v2",
+        ],
+        { cwd: proj, timeout: 600_000 },
+      );
       expect(init.code, `amh init falló: ${init.stderr}`).toBe(0);
       expect(`${init.stdout}${init.stderr}`).toContain("Hub inicializado");
 
@@ -157,6 +169,16 @@ describe("P2 re-review: el tarball instalado corre en ambiente limpio", () => {
       {
         const store = await openTestStore(dataDir, { migrate: false });
         try {
+          // `--model MiniLM` debió sembrar la config de embeddings con ESE
+          // modelo (no con el default bge-m3). Sin este chequeo el test
+          // pasaría igual si `--model` se ignorara (bajaría bge-m3 y
+          // arrancaría tarde, pero en verde).
+          const emb = (await getConfig(store.pg, "embedding")) as {
+            model_id?: string;
+            dim?: number;
+          };
+          expect(emb.model_id).toBe("paraphrase-multilingual-MiniLM-L12-v2");
+          expect(emb.dim).toBe(384);
           await setConfig(store.pg, "server", {
             host: "127.0.0.1",
             port,
