@@ -69,12 +69,17 @@ import {
 } from "./ingest/index.js";
 import { VERSION } from "./version.js";
 
-const DEFAULT_DATA_DIR = path.join(
-  os.homedir(),
-  ".local",
-  "share",
-  "agent-memory-hub",
-);
+/**
+ * Directorio de datos por defecto de todos los comandos del CLI (el default
+ * de `--data-dir`). `AMH_DATA_DIR` lo sobreescribe: permite tener varias
+ * instancias en la misma máquina sin pelearse por el lock ni por los datos
+ * (p. ej. desarrollo en `…-hub-dev` + producción en el default). Como todos
+ * los comandos toman esta constante como default de `--data-dir`, alcanza
+ * con setear la variable una vez en el shell. `--data-dir` explícito gana.
+ */
+const DEFAULT_DATA_DIR =
+  process.env.AMH_DATA_DIR ||
+  path.join(os.homedir(), ".local", "share", "agent-memory-hub");
 
 interface EmbeddingConfig {
   model_id: string;

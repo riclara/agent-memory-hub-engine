@@ -13,6 +13,9 @@ Lo que corre hoy en la máquina de desarrollo
 reinicia sola y comparte código con el build de trabajo. No es un
 despliegue.
 
+> **¿Desarrollo y producción en la misma máquina?** Cómo aislarlos para que no
+> choquen por el data dir ni por el puerto: ver **§5**.
+
 ---
 
 ### 0.1 Distribución: el paquete se llama `agent-memory-hub-engine`
@@ -403,3 +406,61 @@ reporta y sale con código 1. Es el modo para un chequeo en producción.
 ```sh
 amh doctor --no-migrate
 ```
+
+---
+
+## 5. Separación de ambientes: desarrollo + producción en la misma máquina
+
+Las dos instancias comparten los **defaults** (data dir
+`~/.local/share/agent-memory-hub` + puerto `8787`), así que levantarlas sin
+aislar choca: el `hub.lock` es de **dueño único** (un segundo hub no abre el
+mismo data dir) y el puerto no bindea dos veces. Además la receta de §1.A hace
+`amh init` sobre el default —o sea que producción "de entrada" pisaría el data
+dir de desarrollo.
+
+**El aislamiento** — producción se queda con los defaults; desarrollo se muda:
+
+| | Desarrollo (repo) | Producción (npm) |
+|---|---|---|
+| Código | `dist/` del repo | `npm i -g agent-memory-hub-engine` → `amh` |
+| Data dir | `~/.local/share/agent-memory-hub-dev` | `~/.local/share/agent-memory-hub` (default) |
+| Puerto | `8788` | `8787` (ahí conectan los agentes) |
+| Cómo corre | `AMH_DATA_DIR=… node dist/cli.js start` (a mano) | `amh` como servicio (§2) |
+
+Producción conserva los defaults a propósito: los agentes conectan al puerto
+canónico `8787` y `amh init`/el servicio (§1.A, §2) funcionan "de entrada", sin
+flags. Desarrollo va etiquetado (`-dev`) + puerto raro → cero ambigüedad.
+
+### 5.A `AMH_DATA_DIR`
+
+Fija el data dir por defecto de **todos** los comandos (el default de
+`--data-dir`), así no hay que pasarlo comando por comando:
+
+```sh
+export AMH_DATA_DIR=~/.local/share/agent-memory-hub-dev   # shell de dev
+amh start          # → usa …-hub-dev + el puerto de ESA config (8788)
+amh curate         # ídem
+amh config set …   # ídem
+```
+
+- `--data-dir` explícito **gana** sobre la variable (útil para operar la otra
+  instancia desde el mismo shell).
+- Se lee al arrancar el proceso: cambiarla requiere re-abrir el CLI.
+- Sin la variable, todo comando cae al default (producción).
+
+### 5.B Estado actual (ya migrado)
+
+El data dir de desarrollo se movió a `~/.local/share/agent-memory-hub-dev` y su
+`server.port` quedó en `8788`. El default (`~/.local/share/agent-memory-hub`)
+queda **libre** para que producción haga su `amh init` limpio (§1.A). Desarrollo
+se lanza con `AMH_DATA_DIR` puesto (ver §5.A).
+
+### 5.C Notas
+
+- **Cache de modelos**: vive *dentro* del data dir (`<dataDir>/models`), así que
+  cada instancia cachea su modelo. Para que producción no re-descargue, se
+  pre-siembra copiando el cache (ver §1, "Sin salida a internet").
+- **Servidores externos compartidos**: el servidor de embeddings (LiteLLM) y el
+  LLM del curador son stateless — desarrollo y producción los comparten sin
+  problema (tené en cuenta la carga compartida).
+- **RAM**: cada hub pico ~976 MB (ver §2); dos instancias ≈ ~2 GB.

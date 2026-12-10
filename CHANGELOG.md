@@ -1,5 +1,23 @@
 # Changelog
 
+## Sin publicar — separar desarrollo y producción en la misma máquina (`AMH_DATA_DIR`)
+
+Desarrollo (el hub que corre del repo) y producción (la app de npm) apuntaban a
+los **mismos defaults** — data dir `~/.local/share/agent-memory-hub` + puerto
+`8787` — así que coexistir en una máquina choca: `hub.lock` es de dueño único y
+el puerto no bindea dos veces. La receta de producción (`docs/produccion.md`
+§1.A) además hace `amh init` sobre ese default.
+
+- **`AMH_DATA_DIR` (cli.ts)**: el default de `--data-dir` de *todos* los
+  comandos ahora respeta `AMH_DATA_DIR`. El shell de desarrollo lo setea una vez
+  y todo apunta a un data dir propio; `--data-dir` explícito sigue ganando.
+- **Migración aplicada**: el data dir de desarrollo se movió a `…-hub-dev` +
+  `server.port=8788`; el default queda libre para producción.
+- **Docs**: `docs/produccion.md` §5 (esquema de separación, `AMH_DATA_DIR`,
+  estado migrado y notas de cache/servidores/RAM) + puntero en el intro.
+- Test: `test/cli-data-dir.test.ts` — la env var fija el dir y `--data-dir`
+  gana. 2/2 verdes.
+
 ## Sin publicar — el reindex usa el provider configurado (servidor HTTP), no siempre local
 
 Activar un modelo de embeddings nuevo exige `amh reindex`, pero el reindex
