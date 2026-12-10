@@ -22,6 +22,7 @@
 | `invalid_transition` | transición de estado no permitida (ver matriz) |
 | `embedding_mismatch` | modelo de embeddings ≠ modelo con el que se indexó (D4) |
 | `curator_unavailable` | `run_curator` sin URL de curador configurada o endpoint caído |
+| `curator_busy` | `run_curator` mientras **otra** corrida está en vuelo (cron o otro agente). El candado es el índice parcial `jobs_una_corrida_curate` (013); nunca se solapan dos corridas |
 | `curator_timeout` | `run_curator` excedió su timeout (`timeout_ms`); la corrida se abortó de verdad y el job queda `failed` |
 | `internal` | error inesperado |
 

@@ -126,22 +126,40 @@ interface Watermark {
   id: string;
 }
 
-// --- P0-1: lock de corrida ---
+// --- P0-1: lock de corrida (fail-fast) ---
 //
 // El hub es un solo proceso dueño del data dir (D2), así que un mutex
-// in-process basta para que scheduler + CLI + MCP no procesen el mismo
-// raw en paralelo. Las corridas se serializan: la segunda espera a que
-// la primera termine (y para entonces el watermark ya avanzó, así que
-// no re-procesa). Si una corrida falla, la siguiente igual arranca.
-let runLock: Promise<unknown> = Promise.resolve();
+// in-process basta para que scheduler + CLI + MCP no procesen el mismo raw en
+// paralelo. Antes la segunda corrida ESPERABA a que terminara la primera; con
+// corridas de minutos eso deja a un agente colgado (y su `run_curator` sin
+// respuesta hasta el timeout del cliente). Ahora falla al instante con
+// `curator_busy`, que dice desde cuándo corre y dónde mirar.
+//
+// El scheduler no se ve afectado: ya serializa sus propias corridas y dispara
+// como máximo una por minuto, así que un cron corto NO duplica la curación.
+let enCursoDesde: Date | null = null;
+
+/** Ventana en la que una corrida está en vuelo (diagnóstico y tests). */
+export function curatorEnCurso(): Date | null {
+  return enCursoDesde;
+}
 
 function withRunLock<T>(fn: () => Promise<T>): Promise<T> {
-  const run = runLock.then(fn, fn);
-  runLock = run.then(
-    () => {},
-    () => {},
-  );
-  return run;
+  if (enCursoDesde !== null) {
+    return Promise.reject(
+      new ToolError(
+        "curator_busy",
+        `Ya hay una corrida del curador en curso (desde ${enCursoDesde.toISOString()}). ` +
+          "Esperá a que termine o mirá el progreso en /ui/config → Última corrida.",
+      ),
+    );
+  }
+  enCursoDesde = new Date();
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      enCursoDesde = null;
+    });
 }
 
 function requireDecision(deps: CuratorDeps): DecisionProvider {
@@ -272,6 +290,9 @@ async function runCuratorInner(
   }
 
   const root = new CuratorStore(deps.pg as unknown as SqlExecutor);
+  // Single-flight: si ya hay una corrida en vuelo (cron + `run_curator` por
+  // MCP, o dos agentes a la vez), se falla con un error accionable en vez de
+  // duplicar la destilación. El candado real es el índice de la migración 013.
   const jobId = await root.createJob("curate");
   await root.markJobRunning(jobId);
 

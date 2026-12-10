@@ -7,6 +7,8 @@ export class ToolError extends Error {
       | "invalid_transition"
       | "embedding_mismatch"
       | "curator_unavailable"
+      // `run_curator` mientras otra corrida está en vuelo (migración 013).
+      | "curator_busy"
       | "curator_timeout"
       | "internal",
     message: string,

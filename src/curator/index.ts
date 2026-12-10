@@ -28,6 +28,7 @@ export {
 } from "./providers.js";
 export {
   runCurator,
+  curatorEnCurso,
   type CuratorDeps,
   type RunCuratorOptions,
   type RunCuratorResult,

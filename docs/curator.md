@@ -351,3 +351,22 @@ enum actual). La recuperación de jobs `running` colgados y el timeout de
 `{ "tareas": ["destilar","reconciliar","tracks","profile","estados"] }`
 filtra etapas del pipeline (default: todas las pendientes). El resumen
 de salida cuenta trabajos por etapa.
+## ¿Se duplica la curación con un cron muy corto?
+
+No. Hay tres capas, y conviene saber cuál hace qué:
+
+1. **Un disparo por minuto como máximo.** El scheduler revisa cada 30 s y
+   guarda el último minuto disparado (`lastRunMinute`): un cron `* * * * *`
+   dispara una vez por minuto, no dos por tick.
+2. **Fail-fast si ya hay una corrida en vuelo.** El mutex de `runCurator`
+   responde `curator_busy` al instante (antes **esperaba**: un agente que
+   llamaba `run_curator` por MCP podía quedar colgado minutos hasta el timeout
+   de su cliente). El mensaje dice desde cuándo corre.
+3. **Watermark.** Cada corrida procesa solo los raws posteriores al watermark
+   y lo avanza al aplicar. Aunque entren dos corridas seguidas, la segunda
+   encuentra lo mismo ya procesado.
+
+Consecuencia práctica de un cron demasiado corto: la curación **no se
+duplica**, pero el hub pasa el día corriendo curador (gasto de LLM y CPU) sin
+tiempo muerto. Si una corrida tarda 20 minutos y el cron es cada 5, se ejecuta
+una corrida por vez y el resto de los ticks se descartan.

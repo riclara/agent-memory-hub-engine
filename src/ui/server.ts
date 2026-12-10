@@ -127,9 +127,11 @@ const SECURITY_HEADERS: Record<string, string> = {
     "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'self'",
 };
 
-function statusForCode(code: string): 400 | 404 | 500 {
+function statusForCode(code: string): 400 | 404 | 409 | 500 {
   if (code === "not_found") return 404;
   if (code === "validation") return 400;
+  // Otra corrida en vuelo: conflicto, no error del servidor.
+  if (code === "curator_busy") return 409;
   return 500;
 }
 

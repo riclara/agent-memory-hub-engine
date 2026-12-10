@@ -599,14 +599,21 @@ describe("H6 review: P0-1 lock de corrida", () => {
       runCurator(deps()),
       runCurator(deps()),
     ]);
-    expect(results[0].status).toBe("fulfilled");
-    expect(results[1].status).toBe("fulfilled");
-    // El lock serializa: la segunda corrida encuentra el watermark ya
-    // avanzado y no re-procesa. Un solo record en total.
+    // Una corre; la otra falla al instante con `curator_busy` (antes esperaba
+    // en el mutex, y un agente quedaba colgado hasta el timeout de su cliente).
+    // En cualquier caso NO se procesa el raw dos veces.
+    const ok = results.filter(
+      (r): r is PromiseFulfilledResult<{ resumen: { records_creados: number } }> =>
+        r.status === "fulfilled",
+    );
+    const busy = results.filter(
+      (r): r is PromiseRejectedResult => r.status === "rejected",
+    );
+    expect(ok).toHaveLength(1);
+    expect(busy).toHaveLength(1);
+    expect(busy[0].reason).toMatchObject({ code: "curator_busy" });
     expect(await count("SELECT count(*)::int AS n FROM records")).toBe(1);
-    const r0 = results[0] as PromiseFulfilledResult<{ resumen: { records_creados: number } }>;
-    const r1 = results[1] as PromiseFulfilledResult<{ resumen: { records_creados: number } }>;
-    expect(r0.value.resumen.records_creados + r1.value.resumen.records_creados).toBe(1);
+    expect(ok[0].value.resumen.records_creados).toBe(1);
   });
 });
 
