@@ -72,6 +72,14 @@ const post = (a: ReturnType<typeof app>, body: Record<string, string>) =>
     body: new URLSearchParams(body).toString(),
   });
 
+// Simula una corrida `running` (la que ve la UI): job curate en curso.
+const insertRunningJob = () =>
+  store.pg.query(
+    `INSERT INTO jobs (id, kind, status, started_at)
+     VALUES ($1, 'curate', 'running', now())`,
+    [randomUUID()],
+  );
+
 describe("/ui/config · lanzar una corrida", () => {
   it("con lanzador: aparece el botón y el POST responde 303 sin esperar", async () => {
     let arrancada = false;
@@ -161,14 +169,6 @@ describe("/ui/config · preparación fallida", () => {
 });
 
 describe("/ui/config · «Última corrida» en vivo", () => {
-  // Simula una corrida `running` (la que ve la UI): job curate en curso.
-  const insertRunningJob = () =>
-    store.pg.query(
-      `INSERT INTO jobs (id, kind, status, started_at)
-       VALUES ($1, 'curate', 'running', now())`,
-      [randomUUID()],
-    );
-
   it("con corrida en curso: banner destacado + polling de 5s", async () => {
     const a = app({
       curator: { start: async () => ({ done: Promise.resolve() }) },
@@ -207,5 +207,65 @@ describe("/ui/config · «Última corrida» en vivo", () => {
     expect(body).toContain('id="amh-last-job"');
     expect(body).toContain("Corrida del curador en curso");
     expect(body).toContain('hx-trigger="every 5s"');
+  });
+});
+
+describe("/ui/config · detener una corrida", () => {
+  const postCancel = (
+    a: ReturnType<typeof app>,
+    body: Record<string, string>,
+  ) =>
+    a.request("/ui/config/curate/cancel", {
+      method: "POST",
+      headers: {
+        Host: "127.0.0.1:8787",
+        "Content-Type": "application/x-www-form-urlencoded",
+        Origin: "http://127.0.0.1:8787",
+      },
+      body: new URLSearchParams(body).toString(),
+    });
+
+  it("con corrida en curso: aparece «Detener corrida» (y no el de lanzar)", async () => {
+    const a = app({
+      curator: { start: async () => ({ done: Promise.resolve() }) },
+    });
+    await insertRunningJob();
+    const html = await (
+      await a.request("/ui/config?tab=horario", {
+        headers: { Host: "127.0.0.1:8787" },
+      })
+    ).text();
+    expect(html).toContain("Detener corrida");
+    expect(html).toContain('action="/ui/config/curate/cancel"');
+    // La corrida en curso tiene prioridad sobre el botón de lanzar.
+    expect(html).not.toContain("Lanzar una corrida ahora");
+  });
+
+  it("sin corrida en curso: no aparece «Detener» (sí el de lanzar, con lanzador)", async () => {
+    const a = app({
+      curator: { start: async () => ({ done: Promise.resolve() }) },
+    });
+    const html = await (
+      await a.request("/ui/config?tab=horario", {
+        headers: { Host: "127.0.0.1:8787" },
+      })
+    ).text();
+    expect(html).not.toContain("Detener corrida");
+    expect(html).toContain("Lanzar una corrida ahora");
+  });
+
+  it("el POST de cancel exige CSRF", async () => {
+    const a = app();
+    const res = await postCancel(a, {});
+    expect(res.status).toBe(403);
+  });
+
+  it("POST cancel sin corrida en curso → 303 a saved=curate_no_running", async () => {
+    const a = app();
+    const res = await postCancel(a, { csrf: await csrf(a) });
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe(
+      "/ui/config?saved=curate_no_running&tab=horario",
+    );
   });
 });

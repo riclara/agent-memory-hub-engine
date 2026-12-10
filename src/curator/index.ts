@@ -29,6 +29,7 @@ export {
 export {
   runCurator,
   curatorEnCurso,
+  cancelCuratorRun,
   type CuratorDeps,
   type RunCuratorOptions,
   type RunCuratorResult,

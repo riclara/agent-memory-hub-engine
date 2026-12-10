@@ -397,6 +397,19 @@ export class CuratorStore {
   }
 
   /**
+   * Terminal para una corrida detenida por el usuario (`cancelCuratorRun`).
+   * A diferencia de `markJobFailed`, no deja `error`: detener es una acción
+   * válida, no una falla. El estado `cancelled` existe desde la migración 014.
+   */
+  async markJobCancelled(id: string): Promise<void> {
+    await this.exec.query(
+      `UPDATE jobs SET status = 'cancelled', finished_at = now(), error = NULL
+       WHERE id = $1`,
+      [id],
+    );
+  }
+
+  /**
    * Deuda H8: recuperación de jobs `running` colgados. Si el proceso
    * terminó antes de completar un job (crash/OOM/kill), la fila queda
    * `running` para siempre. Como el data dir tiene lock de un solo dueño

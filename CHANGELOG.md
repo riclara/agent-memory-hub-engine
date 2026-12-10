@@ -1,5 +1,31 @@
 # Changelog
 
+## Sin publicar — detener una corrida del curador (cancelación cooperativa)
+
+Antes la única forma de cortar una corrida era matar el proceso del hub (el job
+quedaba `running` colgado hasta el próximo arranque). Ahora hay un stop limpio.
+
+- **`cancelCuratorRun()`**: aborta el `AbortController` de la corrida en curso.
+  La cancelación es cooperativa — el pipeline la chequea en el próximo
+  checkpoint y el `signal` viaja a los providers, así que las llamadas
+  LLM/Jev/embedding en vuelo se abortan (casi inmediato; el `embed()` local no
+  es abortable a mitad, se chequea antes).
+- **Estado terminal `cancelled`** (migración `014`, `ALTER TYPE job_status`):
+  detener es una acción válida del usuario, no una falla → el job queda
+  `cancelled` y **sin `error`** (distinto de `failed`). Lo commiteado conserva
+  su watermark → reintentar es seguro.
+- **UI**: botón «Detener corrida» en /ui/config → Horario (aparece solo con
+  corrida en curso) + `POST /ui/config/curate/cancel` (CSRF). Casca con el
+  bloque «Última corrida» en vivo: al detenerse, el polling se corta solo.
+- **Fix de race en `withRunLock`**: `fn` se ejecuta ahora síncrono (antes vía
+  `.then`), así el manejador de cancelación queda registrado en el mismo tick
+  en que la corrida figura «en curso» (antes había una ventana donde
+  `cancelCuratorRun` devolvía `false` con la corrida ya en vuelo).
+- Alcance: la corrida del hub (UI/MCP/scheduler) se detiene in-process; la CLI
+  `amh curate` (foreground) sigue deteniéndose con Ctrl-C.
+- Tests: `test/curator-cancel.test.ts` (corrida en curso → `cancelled`, sin
+  error, lock liberado) + 4 de UI (botón, CSRF, redirect). Suite 618 verdes.
+
 ## Sin publicar — «Última corrida» del curador en vivo (polling + banner)
 
 La corrida del curador corre en segundo plano, pero la UI no se enteraba:

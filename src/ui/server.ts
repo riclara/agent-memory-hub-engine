@@ -18,7 +18,7 @@ import type { IngestPlan } from "../ingest/index.js";
 import type { McpStats } from "../mcp/server.js";
 import { archiveDir as resolveArchiveDir } from "../memory/archive.js";
 // Estado del mutex de corrida: la UI no encola una segunda corrida.
-import { curatorEnCurso } from "../curator/pipeline.js";
+import { curatorEnCurso, cancelCuratorRun } from "../curator/pipeline.js";
 import { REVIEW_STATUSES, type ReviewActionType } from "../memory/types.js";
 import { errorPage, loginPage, parseCookie } from "./render.js";
 import {
@@ -277,6 +277,9 @@ const SAVED_MESSAGES: Record<string, string> = {
   schedule: "Horario del curador guardado. Aplica en el próximo tick (≤30 s).",
   ingest: "Ingesta y retención guardadas.",
   curate: "Corrida lanzada: corre en segundo plano. El estado aparece en «Última corrida».",
+  curate_cancelled:
+    "Corrida detenida: el job queda «cancelled». Los lotes ya commiteados conservan su watermark (reintentable).",
+  curate_no_running: "No había ninguna corrida en curso que detener.",
   embedding:
     "Embeddings guardados. Cambiar dónde se calculan no requiere reindexar; para cambiar de modelo usá `amh reindex` con el hub parado.",
   search:
@@ -1614,6 +1617,24 @@ export function createUiApp(
         console.warn(`[amh] corrida lanzada desde la UI: ${String(err)}`);
       });
       return c.redirect("/ui/config?saved=curate&tab=horario", 303);
+    });
+
+    // Detener la corrida en curso (cancelación cooperativa vía cancelCuratorRun).
+    // No lanza nada: aborta la corrida registrada en este proceso. Si no hay,
+    // avisa con un flash distinto.
+    app.post("/ui/config/curate/cancel", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      const detenido = cancelCuratorRun();
+      return c.redirect(
+        `/ui/config?saved=${detenido ? "curate_cancelled" : "curate_no_running"}&tab=horario`,
+        303,
+      );
     });
 
     // Partial para el polling de «Última corrida» (ultimaCorridaBlock):

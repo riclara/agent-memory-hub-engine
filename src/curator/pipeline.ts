@@ -157,6 +157,29 @@ export function curatorEnCurso(): Date | null {
   return enCursoDesde;
 }
 
+// Manejador de la corrida en curso, para `cancelCuratorRun`. Como `withRunLock`
+// garantiza UNA sola corrida a la vez, basta un slot (no un mapa por job). Se
+// registra apenas creado el AbortController de `runCurator` y se libera al
+// terminar. La cancelación es cooperativa: abortar el signal hace que el
+// pipeline lo chequee en el próximo checkpoint y aborta las llamadas al
+// provider que estén en vuelo (el signal les viaja).
+let runCancel: ((err: ToolError) => void) | null = null;
+
+/**
+ * Detiene la corrida del curador en curso. Devuelve `true` si había una corrida
+ * detenable (el job queda `cancelled`, estado terminal propio — migración 014);
+ * `false` si no había ninguna. Best-effort: el stop se materializa en el
+ * próximo checkpoint del pipeline (o al abortar una llamada al provider en
+ * vuelo), no en el instante exacto de la llamada.
+ */
+export function cancelCuratorRun(
+  motivo = "corrida detenida por el usuario",
+): boolean {
+  if (runCancel === null) return false;
+  runCancel(new ToolError("curator_cancelled", motivo));
+  return true;
+}
+
 function withRunLock<T>(fn: () => Promise<T>): Promise<T> {
   if (enCursoDesde !== null) {
     return Promise.reject(
@@ -168,11 +191,23 @@ function withRunLock<T>(fn: () => Promise<T>): Promise<T> {
     );
   }
   enCursoDesde = new Date();
-  return Promise.resolve()
-    .then(fn)
-    .finally(() => {
-      enCursoDesde = null;
-    });
+  // `fn` se ejecuta de forma SÍNCRONA (no vía `.then`): así el manejador de
+  // cancelación (`runCancel`, que se registra adentro de `fn`) queda disponible
+  // en el mismo tick en que `enCursoDesde` pasa a no-null. Si corriera en un
+  // microtask posterior, habría una ventana donde la corrida figura «en curso»
+  // pero `cancelCuratorRun` todavía no la encuentra (devolvería false). Un
+  // `throw` síncrono de `fn` (p. ej. `timeoutMs` inválido) se propaga como
+  // rejection y libera el candado.
+  let result: Promise<T>;
+  try {
+    result = fn();
+  } catch (err) {
+    enCursoDesde = null;
+    return Promise.reject(err);
+  }
+  return result.finally(() => {
+    enCursoDesde = null;
+  });
 }
 
 function requireDecision(deps: CuratorDeps): DecisionProvider {
@@ -230,6 +265,8 @@ export async function runCurator(
       );
     }
     const ac = new AbortController();
+    // Habilita la cancelación externa (cancelCuratorRun) sobre ESTA corrida.
+    runCancel = (err) => ac.abort(err);
     const timer =
       timeoutMs > 0
         ? setTimeout(
@@ -256,6 +293,7 @@ export async function runCurator(
         : Number.POSITIVE_INFINITY);
     return runCuratorInner(deps, opts, ac.signal, batchDeadlineAt).finally(() => {
       if (timer !== null) clearTimeout(timer);
+      runCancel = null;
     });
   });
 }
@@ -360,12 +398,20 @@ async function runCuratorInner(
     }
     return { jobId, resumen };
   } catch (err) {
-    // Provider caído, error inesperado o TIMEOUT de la corrida: el job
-    // queda failed con el error; los lotes ya commiteados conservan su
-    // watermark (data consistente, reintentable).
-    await root
-      .markJobFailed(jobId, err instanceof Error ? err.message : String(err))
-      .catch(() => {});
+    // Cancelada por el usuario (`cancelCuratorRun`) → estado terminal
+    // `cancelled` (una acción válida, no un error; migración 014). Timeout,
+    // provider caído o error inesperado → failed con el error. En ambos casos
+    // los lotes ya commiteados conservan su watermark (data consistente,
+    // reintentable). Se mira `signal.reason` (no `err`) porque una llamada al
+    // provider en vuelo puede tirar un AbortError propio en vez del ToolError.
+    const reason = signal.reason;
+    if (reason instanceof ToolError && reason.code === "curator_cancelled") {
+      await root.markJobCancelled(jobId).catch(() => {});
+    } else {
+      await root
+        .markJobFailed(jobId, err instanceof Error ? err.message : String(err))
+        .catch(() => {});
+    }
     throw err;
   }
 }

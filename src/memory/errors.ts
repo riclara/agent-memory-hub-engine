@@ -10,6 +10,8 @@ export class ToolError extends Error {
       // `run_curator` mientras otra corrida está en vuelo (migración 013).
       | "curator_busy"
       | "curator_timeout"
+      // Corrida detenida por el usuario (`cancelCuratorRun`, migración 014).
+      | "curator_cancelled"
       | "internal",
     message: string,
   ) {
