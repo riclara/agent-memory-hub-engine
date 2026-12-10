@@ -362,6 +362,24 @@ program
       const startedAt = Date.now();
       const uiApp = createUiApp(uiService, {
         token: bind.token,
+        // Botón «Lanzar una corrida» de /ui/config → Horario. Mismas deps que
+        // el scheduler (incluye ingesta previa y retención posterior).
+        curator: {
+          start: async () => {
+            // `buildCuratorDeps` falla acá si falta config: el usuario lo ve en
+            // la UI. La corrida en sí sigue en background.
+            const deps = await buildCuratorDeps(store.pg, provider, {
+              dataDir: opts.dataDir,
+            });
+            return {
+              done: runCurator(deps).then(({ resumen }) => {
+                console.log(
+                  `[amh] corrida lanzada desde la UI: ${JSON.stringify(resumen)}`,
+                );
+              }),
+            };
+          },
+        },
         // GET /health: `SELECT 1` + versión + uptime, sin token.
         health: {
           version: VERSION,

@@ -305,7 +305,7 @@ guardando:
 |---|---|---|
 | Curador | `curador` | `/ui/config/curator` (+ probar / ver modelos) |
 | Decisiones | `decisiones` | `/ui/config/decision` (+ probar) |
-| Horario | `horario` | `/ui/config/schedule` |
+| Horario | `horario` | `/ui/config/schedule` + **«Lanzar una corrida ahora»** (`/ui/config/curate`) |
 | Embeddings | `embeddings` | `/ui/config/embedding` (+ detectar modelos del servidor) |
 | Búsqueda | `busqueda` | `/ui/config/search` |
 | Ingesta | `ingesta` | `/ui/config/ingest` |
@@ -331,3 +331,23 @@ descubre con la detección y viaja en el formulario (`model_dim`).
 
 «Probar el modelo elegido» cierra el círculo: hace un embed real y reporta
 dimensión y latencia **antes** de dejar el cambio pendiente.
+
+### Lanzar una corrida desde la UI
+
+En la pestaña **Horario**, dentro de «Última corrida», hay un botón
+**«Lanzar una corrida ahora»** (sólo si el hub corre con curador en el mismo
+proceso, o sea `amh start`).
+
+- **Corre en segundo plano**: el POST responde al instante (medido: 9 ms) y la
+  corrida sigue; el progreso aparece en la misma tarjeta («Última corrida») con
+  el estado del job.
+- **La preparación se espera**: leer la config y armar las deps pasa *antes* de
+  responder, así un curador sin URL se informa con un 409 explicativo en vez de
+  decir «lanzada» y fallar en un log.
+- **No encola**: si ya hay una corrida en vuelo, responde 409 con el mismo
+  criterio que `run_curator` (`curator_busy`).
+- Si el hub está ingiriendo transcripts, el POST puede tardar: PGlite serializa
+  todas las queries con un mutex y las de la UI esperan detrás de la ingesta.
+
+Para automatizarlo, dos caminos: el cron (`/ui/config` → Horario) o
+`amh curate` / `run_curator` (MCP).

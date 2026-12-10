@@ -1373,6 +1373,8 @@ export function settingsView(
     embeddingModels?: { model_id: string; dim: number }[];
     /** Pestaña activa (una sección por vez). */
     tab?: ConfigTab;
+    /** Hay lanzador de corrida (el hub corre en este proceso). */
+    puedeCurar?: boolean;
   } = {},
 ): string {
   const v = opts.values ?? {};
@@ -1610,8 +1612,22 @@ export function settingsView(
         summary: "Última corrida",
         open: true,
         children: `${lastJobBlock(s.lastJob)}
-        <p class="hint">Para forzar una corrida ahora:
-          <code>amh curate</code> o la tool MCP <code>run_curator</code>.</p>`,
+        ${
+          opts.puedeCurar === true
+            ? `${form({
+                action: "/ui/config/curate",
+                hidden,
+                children: `
+                <p class="hint">Lanza una corrida en <strong>segundo plano</strong>:
+                  el hub sigue respondiendo y el progreso aparece acá arriba.
+                  Con un corpus grande puede tardar minutos.</p>
+                <div class="form__actions">
+                  ${btn({ variant: "primary", children: "Lanzar una corrida ahora" })}
+                </div>`,
+              })}`
+            : `<p class="hint">Para forzar una corrida ahora:
+                 <code>amh curate</code> o la tool MCP <code>run_curator</code>.</p>`
+        }`,
       })}`,
     })}
 

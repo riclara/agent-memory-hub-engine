@@ -17,6 +17,8 @@ import type { SettingsService } from "../settings/service.js";
 import type { IngestPlan } from "../ingest/index.js";
 import type { McpStats } from "../mcp/server.js";
 import { archiveDir as resolveArchiveDir } from "../memory/archive.js";
+// Estado del mutex de corrida: la UI no encola una segunda corrida.
+import { curatorEnCurso } from "../curator/pipeline.js";
 import { REVIEW_STATUSES, type ReviewActionType } from "../memory/types.js";
 import { errorPage, loginPage, parseCookie } from "./render.js";
 import {
@@ -59,6 +61,18 @@ export interface UiAppOptions {
    * la ruta no existe y la UI queda como antes (los tests de H9 no cambian).
    */
   estado?: EstadoDeps;
+  /**
+   * Lanzador de corrida del curador (`/ui/config` → Horario). Corre en
+   * SEGUNDO PLANO: una corrida tarda minutos y no puede colgar el request.
+   * Sin esto, el botón no existe.
+   */
+  /**
+   * `start()` prepara la corrida (lee config, arma deps) y devuelve la promesa
+   * que la ejecuta. Separar preparación de ejecución permite responder un
+   * error REAL (p. ej. curador sin URL) en vez de decir "lanzada" y fallar en
+   * silencio en background.
+   */
+  curator?: { start: () => Promise<{ done: Promise<unknown> }> };
   /**
    * `GET /health`: chequeo barato para `ExecStartPost` y monitores externos
    * (docs/produccion.md §4). Sin esto la ruta no existe.
@@ -261,6 +275,7 @@ const SAVED_MESSAGES: Record<string, string> = {
   decision: "Decision provider guardado.",
   schedule: "Horario del curador guardado. Aplica en el próximo tick (≤30 s).",
   ingest: "Ingesta y retención guardadas.",
+  curate: "Corrida lanzada: corre en segundo plano. El estado aparece en «Última corrida».",
   embedding:
     "Embeddings guardados. Cambiar dónde se calculan no requiere reindexar; para cambiar de modelo usá `amh reindex` con el hub parado.",
   search:
@@ -945,6 +960,22 @@ export function createUiApp(
       return draftApiKey(b.draft, opts?.bindUrl ? (b.url ?? "") : undefined);
     };
 
+    /** Settings con un aviso simple (para "ya hay una corrida", no es un 400). */
+    const settingsErrorPage = async (
+      c: Context,
+      message: string,
+    ): Promise<Response> => {
+      const snapshot = await settings.snapshot();
+      return c.html(
+        settingsView(snapshot, {
+          flash: { errors: [message] },
+          tab: "horario",
+          csrf: csrfToken,
+        }),
+        409,
+      );
+    };
+
     const renderWithError = async (
       c: Context,
       err: unknown,
@@ -1104,6 +1135,7 @@ export function createUiApp(
         return settingsView(snapshot, {
           flash: ok ? { ok } : undefined,
           values: draftEmb,
+          puedeCurar: opts.curator !== undefined,
                   tab:
             tab ??
             (emb === "http" || emb === "local" ? "embeddings" : undefined),
@@ -1539,6 +1571,48 @@ export function createUiApp(
           { tab: "ingesta" },
         );
       }
+    });
+
+    // Lanzar una corrida del curador desde la UI. Responde ya: la corrida
+    // sigue en background (el request no puede esperar minutos).
+    app.post("/ui/config/curate", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      if (opts.curator === undefined) {
+        return settingsErrorPage(
+          c,
+          "El lanzador no está disponible: el hub no corre con curador en este proceso (arrancalo con `amh start`).",
+        );
+      }
+      // Si ya hay una en vuelo, no se encola otra: se avisa (mismo criterio
+      // que `run_curator`, que responde `curator_busy`).
+      if (curatorEnCurso() !== null) {
+        return settingsErrorPage(
+          c,
+          `Ya hay una corrida en curso (desde ${curatorEnCurso()?.toISOString()}).`,
+        );
+      }
+      // Preparar primero: si falta config (curador sin URL, índice sin sellar)
+      // el usuario se entera ahora, no en un log de background.
+      let done: Promise<unknown>;
+      try {
+        ({ done } = await opts.curator.start());
+      } catch (err) {
+        return settingsErrorPage(
+          c,
+          `No se pudo lanzar la corrida: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      void done.catch((err) => {
+        // El pipeline ya marca el job como failed; acá solo se loguea.
+        console.warn(`[amh] corrida lanzada desde la UI: ${String(err)}`);
+      });
+      return c.redirect("/ui/config?saved=curate&tab=horario", 303);
     });
 
     app.post("/ui/config/schedule", auth, async (c) => {
