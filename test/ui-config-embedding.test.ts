@@ -552,3 +552,54 @@ describe("/ui/config · el modelo remoto viene del servidor", () => {
     expect(cfg.provider).not.toBe("http");
   });
 });
+
+describe("/ui/config · qué modelo queda seleccionado", () => {
+  it("si el modelo guardado no está en la lista del servidor, se elige el primero (con su dim)", async () => {
+    const { createServer } = await import("node:http");
+    // El servidor sólo ofrece un modelo que NO es el activo local.
+    const srv = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c2) => (raw += c2));
+      req.on("end", () => {
+        if (req.url?.endsWith("/models")) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ data: [{ id: "solo-remoto" }] }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: [{ index: 0, embedding: Array.from({ length: 32 }, () => 0.1) }],
+          }),
+        );
+      });
+    });
+    await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", ok));
+    const { port } = srv.address() as { port: number };
+    try {
+      const a = app();
+      const res = await a.request("/ui/config/embedding", {
+        method: "POST",
+        headers: {
+          Host: "127.0.0.1:8787",
+          "Content-Type": "application/x-www-form-urlencoded",
+          Origin: "http://127.0.0.1:8787",
+        },
+        body: new URLSearchParams({
+          csrf: await csrf(a),
+          accion: "detectar",
+          provider: "http",
+          url: `http://127.0.0.1:${port}/v1`,
+        }).toString(),
+      });
+      const html = await res.text();
+      const select = /<select name="model_id">(.*?)<\/select>/s.exec(html)?.[1] ?? "";
+      // Está seleccionado el único modelo del servidor, no el activo local.
+      expect(select).toMatch(/<option value="solo-remoto" selected>/);
+      // Y el hidden lleva SU dimensión (sin eso, guardar fallaba).
+      expect(html).toMatch(/name="model_dim" value="32"/);
+    } finally {
+      await new Promise<void>((ok) => srv.close(() => ok()));
+    }
+  });
+});

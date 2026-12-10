@@ -313,3 +313,21 @@ guardando:
 Es navegación por **links** (`/ui/config?tab=…`), no JS: el CSP del hub es
 `default-src 'none'` y bloquea scripts. El redirect después de guardar y los
 re-render de error conservan la pestaña, así no se pierde el contexto.
+
+### Qué modelo muestra el selector de embeddings
+
+No lo adivina: hay tres fuentes, en este orden.
+
+| modo | lista del dropdown | opción seleccionada |
+|---|---|---|
+| **local** | catálogo del paquete (`EMBED_MODEL_DIMS`): modelos que sabemos cargar in-process, con su dimensión | lo pendiente (`embedding_next`) > lo activo (`config.embedding.model_id`) |
+| **servidor, sin detectar** | sólo lo que ya conocemos de ese endpoint: el activo y el pendiente | igual que arriba |
+| **servidor, tras «Detectar»** | `GET /models` del endpoint, filtrado por los que **responden** `POST /embeddings` (los de chat se descartan), con la dimensión **medida** | lo elegido > lo pendiente > lo activo; si no está en la lista, el primero |
+
+El catálogo local **nunca** aparece en modo servidor: un modelo local no tiene
+por qué existir en el endpoint remoto. Y un modelo remoto puede tener un nombre
+que no está en el catálogo (`nomic-embed`, `e5-small-server`): su dimensión se
+descubre con la detección y viaja en el formulario (`model_dim`).
+
+«Probar el modelo elegido» cierra el círculo: hace un embed real y reporta
+dimensión y latencia **antes** de dejar el cambio pendiente.

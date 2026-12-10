@@ -1304,8 +1304,6 @@ function embeddingRemoteFields(opts: {
     hidden: opts.hidden,
     csrf: opts.csrf,
   });
-  const elegido =
-    v.embedding?.model_id || s.embedding.next?.model_id || s.embedding.model_id;
   // Sin detección, la lista mínima es lo que ya conocemos del servidor: el
   // modelo activo y el pendiente. Nunca el catálogo local (no aplica a un
   // endpoint remoto).
@@ -1319,6 +1317,16 @@ function embeddingRemoteFields(opts: {
   sumar(s.embedding.model_id, s.embedding.dim);
   sumar(s.embedding.next?.model_id, s.embedding.next?.dim);
   const modelos = opts.descubiertos ?? conocidos;
+  // Quién queda seleccionado: lo que el usuario eligió > lo pendiente > lo
+  // activo. Si ese id NO está en la lista del servidor (p. ej. el activo es un
+  // modelo local y el endpoint sirve otros), se elige el primero en vez de
+  // dejar el `<select>` sin selección: eso mandaba el primer valor pero un
+  // `model_dim` vacío, y guardar fallaba con "modelo desconocido".
+  const preferido =
+    v.embedding?.model_id || s.embedding.next?.model_id || s.embedding.model_id;
+  const elegido = modelos.some((m) => m.model_id === preferido)
+    ? preferido
+    : (modelos[0]?.model_id ?? "");
   const selector = `${selectField({
           label: "Modelo del servidor",
           name: "model_id",
