@@ -298,9 +298,16 @@ export async function reindexEmbeddings(
        SET model_id = EXCLUDED.model_id, dim = EXCLUDED.dim`,
     [provider.modelId, provider.dim],
   );
+  // Merge, no reemplazo: el sello sólo cambia modelo y dimensión y limpia el
+  // cambio aplazado; el resto de la config (provider, url, api_key,
+  // fallback_local, vectorize_*) debe sobrevivir — si no, un reindex desde la
+  // UI dejaría al hub sin `provider: "http"` y cargaría el modelo in-process.
   await pg.query(
-    `UPDATE config SET value = $1::jsonb WHERE key = 'embedding'`,
-    [JSON.stringify({ model_id: provider.modelId, dim: provider.dim })],
+    `UPDATE config
+     SET value = (COALESCE(value::jsonb, '{}'::jsonb) - 'embedding_next')
+                 || jsonb_build_object('model_id', $1::text, 'dim', $2::int)
+     WHERE key = 'embedding'`,
+    [provider.modelId, provider.dim],
   );
   log(`· índice sellado: ${provider.modelId} (${provider.dim}d)`);
   return report;

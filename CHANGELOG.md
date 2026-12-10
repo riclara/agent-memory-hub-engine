@@ -1,5 +1,23 @@
 # Changelog
 
+## Sin publicar — el reindex usa el provider configurado (servidor HTTP), no siempre local
+
+Activar un modelo de embeddings nuevo exige `amh reindex`, pero el reindex
+ignoraba la config del servidor HTTP en dos de sus pasos:
+
+- **Armado del provider (cli.ts)**: el comando `reindex` lo creaba sólo con
+  `{model_id, dim}`, así `createEmbeddingProvider` caía al modelo **local**
+  (transformers.js en CPU) aunque el hub tuviera `provider: "http"`. Ahora
+  hereda la config completa (provider/url/api_key/…), como los demás comandos.
+  Con un servidor de embeddings propio, re-vectorizar pasa de ~horas (local)
+  a minutos (servidor).
+- **Sellado (reindex.ts)**: el paso final reemplazaba toda `config.embedding`
+  por `{model_id, dim}`, dejando al hub sin `provider`/`url`/`api_key` (al
+  arrancar de nuevo, cargaría el modelo in-process). Ahora **mergea**:
+  actualiza modelo+dimensión, limpia `embedding_next` y conserva el resto.
+- Test: `test/reindex.test.ts` — el sello mergea (conserva provider/url/etc y
+  limpia `embedding_next`). 7/7 verdes.
+
 ## Sin publicar — detener una corrida del curador (cancelación cooperativa)
 
 Antes la única forma de cortar una corrida era matar el proceso del hub (el job

@@ -112,6 +112,39 @@ describe("reindex: migración de dimensión", () => {
     });
   });
 
+  it("el sello hace merge: conserva provider/url/etc y limpia embedding_next", async () => {
+    await sembrar();
+    await setConfig(store.pg, "embedding", {
+      model_id: "fake-model",
+      dim: 384,
+      provider: "http",
+      url: "http://gpu-host:4000/v1",
+      api_key: "sk-test",
+      timeout_ms: 5000,
+      max_chars: 8000,
+      fallback_local: true,
+      vectorize_batch: 5,
+      vectorize_interval_ms: 300000,
+      embedding_next: { model_id: "fake-1024", dim: 1024 },
+    });
+    await reindexEmbeddings(store.pg, new Provider1024("fake-1024", 1024));
+    expect(await getConfig(store.pg, "embedding")).toEqual({
+      // modelo y dimensión actualizados al destino…
+      model_id: "fake-1024",
+      dim: 1024,
+      // …el resto de la config sobrevive (si no, el hub arrancaría local).
+      provider: "http",
+      url: "http://gpu-host:4000/v1",
+      api_key: "sk-test",
+      timeout_ms: 5000,
+      max_chars: 8000,
+      fallback_local: true,
+      vectorize_batch: 5,
+      vectorize_interval_ms: 300000,
+      // …y el cambio aplazado ya no está pendiente.
+    });
+  });
+
   it("es reanudable: un corte deja NULLs y la segunda corrida continúa", async () => {
     await sembrar();
     // "Corte": hacemos el DDL y re-embebemos sólo un record.

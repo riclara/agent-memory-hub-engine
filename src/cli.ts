@@ -1075,8 +1075,12 @@ program
         );
         process.exit(1);
       }
+      // Heredar la config del hub (provider/url/api_key): sin eso el provider
+      // cae al modelo LOCAL aunque esté configurado el servidor HTTP. El
+      // reindex era el único comando que armaba un objeto nuevo sólo con
+      // model_id/dim; los demás pasan el `embedding` completo.
       const provider = createEmbeddingProvider(
-        { model_id: modelId, dim },
+        { ...(actual ?? {}), model_id: modelId, dim },
         opts.dataDir,
       );
       console.log(
