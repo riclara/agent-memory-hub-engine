@@ -13,6 +13,7 @@
 
 | Ruta | Vista |
 |---|---|
+| `GET /health` | Chequeo barato (sin auth): `SELECT 1` + versión + uptime + stats MCP; 200/503. Lo usa el `ExecStartPost` de `amh install-service --health-port` y monitores externos |
 | `GET /ui` | Inicio (below) |
 | `GET /ui/records` | Lista de records, filtrable |
 | `GET /ui/records/:id` | Record completo + provenance |

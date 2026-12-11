@@ -55,10 +55,10 @@ Verificado en el código (`src/cli.ts`, `src/systemd.ts`):
 | `amh init` | ✅ crea data dir, migra, siembra config, cachea el modelo (~130 MB) y valida |
 | `amh start` | ✅ valida, precalienta embeddings, recupera jobs `running` huérfanos, arranca scheduler + HTTP |
 | `amh doctor` | ⚠️ **no es read-only**: aplica migraciones pendientes |
-| `amh install-service` | ⚠️ solo genera unit **de usuario** (`WantedBy=default.target`), sin `User=`, sin límites de memoria, `Restart=on-failure` |
+| `amh install-service` | ✅ unit **de usuario** (`WantedBy=default.target`) o **de sistema** con `--system` (`User=`/`Group=`, `WantedBy=multi-user`); ambas con `Restart=always`. Opcionales: `--memory-max` (solo system), `--health-port` (ExecStartPost con curl a `/health`), `--out <archivo>` (sin root) |
 | Parada ordenada | ✅ `SIGTERM`/`SIGINT` → cierra HTTP + scheduler + store (libera `hub.lock`) y sale con código 0 |
 | Lock | ✅ un solo dueño; si el pid del lock está muerto, se reclama solo (reiniciar tras un crash es seguro) |
-| `/health` | ❌ **no existe** endpoint barato de salud |
+| `/health` | ✅ `GET /health`: `SELECT 1` + versión + uptime + stats MCP, sin token (chequeo barato para `ExecStartPost` y monitores) |
 
 ### Decisión que hay que tomar primero
 
