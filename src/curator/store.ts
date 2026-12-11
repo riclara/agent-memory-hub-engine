@@ -379,10 +379,16 @@ export class CuratorStore {
     );
   }
 
+  /**
+   * Marca el job terminado FUSIONANDO el resumen en el payload existente
+   * (no lo pisa): el payload puede llevar metadata previa (p.ej. `tareas`,
+   * puesta por `markJobRunning`) y se conserva junto al resumen.
+   */
   async markJobDone(id: string, summary: unknown): Promise<void> {
     await this.exec.query(
       `UPDATE jobs SET status = 'done', finished_at = now(),
-              payload = $2::jsonb, error = NULL
+              payload = COALESCE(payload, '{}'::jsonb) || $2::jsonb,
+              error = NULL
        WHERE id = $1`,
       [id, JSON.stringify(summary)],
     );

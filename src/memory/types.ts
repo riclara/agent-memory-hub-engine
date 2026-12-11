@@ -255,6 +255,8 @@ export interface FeedbackSummary {
 /** Contadores de la pirámide (dashboard `/ui/estado` y onboarding). */
 export interface MemoryStats {
   raws: number;
+  /** Raws posteriores al watermark del curador (sin destilar aún). */
+  pendingRaws: number;
   records: number;
   tracks: number;
   reviewPending: number;

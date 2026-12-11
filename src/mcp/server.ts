@@ -12,14 +12,22 @@
 // `Mcp-Session-Id` rotea las requests siguientes. Las sesiones inactivas se
 // podan periódicamente.
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { timingSafeEqual } from "node:crypto";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { registerTools, type McpToolDeps } from "./tools.js";
 import { agentRulesBlock } from "./agent-rules.js";
 import { VERSION } from "../version.js";
 
 export interface McpDeps extends McpToolDeps {
-  /** Token bearer estático (`config.server.token`). null = sin auth. */
+  /** Token bearer maestro (`config.server.token`). null = sin auth. */
   token: string | null;
+  /**
+   * Tokens MCP adicionales (`config.server.mcp_tokens`): cada agente puede
+   * llevar uno propio para revocarlo sin mover el maestro. Se resuelve en
+   * cada request (thunk) para que un token alta/baja desde /ui/config aplique
+   * sin reiniciar el hub. Vacío/ausente = solo el token maestro.
+   */
+  tokens?: () => string[] | Promise<string[]>;
   /**
    * Allowlists de Host/Origin para la protección contra DNS rebinding
    * (P1 review H8). Si se Proveen, se activa
@@ -30,6 +38,14 @@ export interface McpDeps extends McpToolDeps {
   allowedOrigins?: string[];
   /** Máximo de sesiones MCP vivas (P2 review H8). Default 100. */
   maxSessions?: number;
+  /**
+   * Exigir credencial aunque NO haya token configurado. El CLI lo pone en
+   * true cuando el bind es no-loopback (LAN/Tailscale): la clave del
+   * operador protege la UI pero los clientes MCP no pueden usarla, así que
+   * un bind expuesto sin token debe rechazar a todos (mejor 401 que abrir
+   * la memoria a la red). En loopback queda false (comportamiento D2).
+   */
+  requireAuth?: boolean;
   /** Test seam: idle timeout de sesiones en ms (default 30 min). */
   sessionIdleMs?: number;
   /** Test seam: intervalo de la poda en ms (default 60 s). */
@@ -76,14 +92,33 @@ function jsonError(status: number, code: number, message: string): Response {
 
 /**
  * Auth bearer (mismo esquema case-insensitive que la UI, P2 review H7).
- * Sin token configurado no se exige auth: el bind loopback (resolveUiBind)
- * es la protección. Los clientes MCP solo usan bearer (no cookie/query).
+ * Sin token configurado (ni adicionales) no se exige auth: el bind loopback
+ * (resolveUiBind) es la protección. Los clientes MCP solo usan bearer (no
+ * cookie/query). Acepta el token maestro O cualquiera de los tokens
+ * adicionales (`server.mcp_tokens`), comparados en tiempo constante.
  */
-function authorized(req: Request, token: string | null): boolean {
-  if (!token) return true;
+async function authorized(
+  req: Request,
+  token: string | null,
+  tokens?: () => string[] | Promise<string[]>,
+  requireAuth = false,
+): Promise<boolean> {
   const auth = req.headers.get("Authorization");
   const m = auth ? /^bearer\s+(.+)$/i.exec(auth) : null;
-  return m !== null && m[1] === token;
+  const presented = m?.[1];
+  const extra = tokens === undefined ? [] : await tokens();
+  if (token === null && extra.length === 0) {
+    // Sin credenciales configuradas: libre solo si el bind es local
+    // (resolveUiBind lo garante) o el operador no marco requireAuth.
+    return !requireAuth;
+  }
+  if (presented === undefined) return false;
+  const candidates = [...(token === null ? [] : [token]), ...extra];
+  const got = Buffer.from(presented);
+  return candidates.some((want) => {
+    const w = Buffer.from(want);
+    return got.length === w.length && timingSafeEqual(got, w);
+  });
 }
 
 export interface McpHttpHandler {
@@ -147,7 +182,9 @@ export function createMcpHandler(deps: McpDeps): McpHttpHandler {
   };
 
   const handle = async (req: Request): Promise<Response> => {
-    if (!authorized(req, token)) {
+    if (
+      !(await authorized(req, token, deps.tokens, deps.requireAuth === true))
+    ) {
       // 401 con WWW-Authenticate (estándar HTTP; P2 review H8).
       return new Response(
         JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "Unauthorized" }, id: null }),

@@ -14,13 +14,20 @@ import { Hono, type Context, type Next } from "hono";
 import { ToolError } from "../memory/errors.js";
 import type { MemoryService } from "../memory/service.js";
 import type { SettingsService } from "../settings/service.js";
+import type { UiAuth } from "../auth/index.js";
 import type { IngestPlan } from "../ingest/index.js";
+import {
+  failIngestProgress,
+  getIngestProgress,
+} from "../ingest/progress.js";
+import { getVectorProgress } from "../memory/vector-progress.js";
 import type { McpStats } from "../mcp/server.js";
 import { archiveDir as resolveArchiveDir } from "../memory/archive.js";
 // Estado del mutex de corrida: la UI no encola una segunda corrida.
 import { curatorEnCurso, cancelCuratorRun } from "../curator/pipeline.js";
+import { NARRATIVE_TASKS, type CuratorTask } from "../curator/types.js";
 import { REVIEW_STATUSES, type ReviewActionType } from "../memory/types.js";
-import { errorPage, loginPage, parseCookie } from "./render.js";
+import { errorPage, loginPage, setupPage, withLogout, parseCookie, SESSION_SLOT } from "./render.js";
 import {
   estadoView,
   homeView,
@@ -32,6 +39,7 @@ import {
   searchView,
   settingsView,
   ultimaCorridaBlock,
+  ingestaProgresoBlock,
   CONFIG_TABS,
   type ConfigTab,
   trackDetailView,
@@ -44,6 +52,14 @@ import {
 export interface UiAppOptions {
   /** `server.token`: si está presente, /ui lo exige (bearer/cookie/?token=). */
   token: string | null;
+  /**
+   * Clave del operador + sesiones (alta en /ui/setup, login en /ui/login,
+   * logout, TTL deslizante). Si se provee, reemplaza la auth por token:
+   * - Sin clave asignada todavía, todo /ui redirige a /ui/setup.
+   * - Con clave, cada request exige sesión viva (cookie) o credencial legacy.
+   * Sin él, la auth queda como en D2 (token estático o libre en loopback).
+   */
+  auth?: UiAuth;
   /**
    * Allowlists de Host/Origin contra DNS rebinding (P1 review H8). Opt-in:
    * solo se chequean si se Proveen. El CLI las deriva del bind resuelto
@@ -71,9 +87,12 @@ export interface UiAppOptions {
    * `start()` prepara la corrida (lee config, arma deps) y devuelve la promesa
    * que la ejecuta. Separar preparación de ejecución permite responder un
    * error REAL (p. ej. curador sin URL) en vez de decir "lanzada" y fallar en
-   * silencio en background.
+   * silencio en background. `tareas` opcional: permite lanzar solo la
+   * corrida narrativa (estados/tracks/profile) sin tocar el backlog.
    */
-  curator?: { start: () => Promise<{ done: Promise<unknown> }> };
+  curator?: {
+    start: (tareas?: CuratorTask[]) => Promise<{ done: Promise<unknown> }>;
+  };
   /**
    * `GET /health`: chequeo barato para `ExecStartPost` y monitores externos
    * (docs/produccion.md §4). Sin esto la ruta no existe.
@@ -109,6 +128,11 @@ export interface EstadoDeps {
   plan: () => Promise<IngestPlan>;
   /** Estado real de la ingesta (raws ingeridos, última pasada). */
   ingestStats?: () => Promise<{ turns: number; lastAt: Date | null }>;
+  /**
+   * Estado del goteo de vectores para el banner: pendientes vivos y el
+   * intervalo configurado. Debe ser barato: lo llama el polling de 5 s.
+   */
+  vectorState?: () => Promise<{ pending: number; intervalMs: number }>;
   /** Ejecuta la ingesta (escribe). Sin esto, el paso 5 queda informativo. */
   ingest?: (opts: { dryRun: boolean }) => Promise<{
     files: number;
@@ -122,6 +146,7 @@ export interface EstadoDeps {
 }
 
 const TOKEN_COOKIE = "amh_token";
+const SESSION_COOKIE = "amh_session";
 const RECORD_TYPES = ["fact", "event", "instruction", "preference", "decision", "link"];
 const RECORD_STATES = ["learning", "backed", "verified", "disputed", "debunked"];
 
@@ -148,6 +173,13 @@ function statusForCode(code: string): 400 | 404 | 409 | 500 {
   // Otra corrida en vuelo: conflicto, no error del servidor.
   if (code === "curator_busy") return 409;
   return 500;
+}
+
+/** Comparación en tiempo constante tolerante a largos distintos. */
+function safeEqual(a: string, b: string): boolean {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
 }
 
 /** ¿El Origin apunta a loopback? (cualquier puerto; http o https) */
@@ -209,7 +241,7 @@ function makeAuth(token: string | null) {
       );
       return next();
     }
-    return c.html(loginPage(), 401);
+    return c.html(loginPage({ mode: "token" }), 401);
   };
 }
 
@@ -275,7 +307,14 @@ const SAVED_MESSAGES: Record<string, string> = {
   curator: "Modelos del curador guardados.",
   decision: "Decision provider guardado.",
   schedule: "Horario del curador guardado. Aplica en el próximo tick (≤30 s).",
+  schedule_narrative:
+    "Horario narrativo (tracks/profile) guardado. Aplica en el próximo tick (≤30 s).",
   ingest: "Ingesta y retención guardadas.",
+  password: "Clave guardada. Las sesiones abiertas se cerraron.",
+  session: "Duración de sesión guardada. Aplica en la próxima request.",
+  access:
+    "Bind guardado. Reiniciá el hub (`amh start`) para que el nuevo bind aplique.",
+  token_deleted: "Token MCP revocado: los clientes que lo usaran quedan fuera.",
   curate: "Corrida lanzada: corre en segundo plano. El estado aparece en «Última corrida».",
   curate_cancelled:
     "Corrida detenida: el job queda «cancelled». Los lotes ya commiteados conservan su watermark (reintentable).",
@@ -298,7 +337,8 @@ export function createUiApp(
   // Defensa en profundidad (residual #1): la API pública normaliza el
   // token igual que resolveUiBind (""/espacios → null = sin auth), no solo
   // el CLI. El bind loopback sin token lo garante resolveUiBind (D2).
-  const auth = makeAuth(opts.token?.trim() || null);
+  const token = opts.token?.trim() || null;
+  const uiAuth = opts.auth ?? null;
   // Token CSRF de esta instancia (H9-fix): se embebe como hidden en los
   // formularios de /ui/config y se compara en los POST. Es la única
   // protección de escritura cuando el navegador manda `Origin: null`
@@ -306,16 +346,176 @@ export function createUiApp(
   const csrfToken = randomBytes(32).toString("base64url");
   const validCsrf = (value: string | undefined): boolean => {
     if (!value) return false;
-    const got = Buffer.from(value);
-    const want = Buffer.from(csrfToken);
-    return got.length === want.length && timingSafeEqual(got, want);
+    return safeEqual(value, csrfToken);
   };
+
+  /** Cookie de sesión: sin Max-Age → muere al cerrar el navegador. */
+  const sessionCookie = (id: string, clear = false): string =>
+    `${SESSION_COOKIE}=${id}; HttpOnly; Path=/; SameSite=Strict${
+      clear ? "; Max-Age=0" : ""
+    }`;
+
+  /**
+   * Auth gate (ui-spec.md §Auth + seguridad de la UI):
+   * - Sin servicio `auth`: comportamiento D2 (token estático o libre en
+   *   loopback; bearer/cookie/query).
+   * - Con servicio `auth`: la PRIMERA visita exige el alta de clave
+   *   (/ui/setup); después, sesión viva (cookie con TTL deslizante) o
+   *   credencial legacy (`server.token`) para no romper clientes existentes.
+   *   Sin sesión válida → página de login que pide la clave (401).
+   */
+  const auth: (c: Context, next: Next) => Promise<Response | void> =
+    uiAuth === null
+      ? makeAuth(token)
+      : async (c, next) => {
+          if (!(await uiAuth.isConfigured())) {
+            return c.redirect("/ui/setup", 303);
+          }
+          const cookie = parseCookie(c.req.header("Cookie"));
+          const sid = cookie[SESSION_COOKIE];
+          if (sid !== undefined && (await uiAuth.validateSession(sid))) {
+            return next();
+          }
+          if (token !== null) {
+            const authHeader = c.req.header("Authorization");
+            const m = authHeader ? /^bearer\s+(.+)$/i.exec(authHeader) : null;
+            if (m !== null && safeEqual(m[1], token)) return next();
+            if (cookie[TOKEN_COOKIE] === token) return next();
+            const qtoken = c.req.query("token");
+            if (qtoken === token) {
+              c.header(
+                "Set-Cookie",
+                `${TOKEN_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Strict`,
+              );
+              return next();
+            }
+          }
+          return c.html(loginPage({ csrf: csrfToken }), 401);
+        };
 
   // Encabezados de seguridad en todas las respuestas (incl. errores).
   app.use("*", async (c, next) => {
     await next();
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) c.header(k, v);
   });
+
+  // Botón «Cerrar sesión» en la topbar de las páginas autenticadas: se
+  // inyecta acá (reemplazando el marcador que el topbar de render.ts deja)
+  // para no atravesar el CSRF por cada vista. Solo con servicio de auth;
+  // los fragmentos htmx y las páginas de login no llevan el marcador →
+  // quedan intactas.
+  if (uiAuth !== null) {
+    app.use("*", async (c, next) => {
+      await next();
+      const ct = c.res.headers.get("content-type") ?? "";
+      if (!ct.startsWith("text/html")) return;
+      const body = await c.res.text();
+      // Si no hay marcador (fragmentos htmx, páginas de login) se
+      // re-encapsula igual: el body ya fue consumido al leerlo.
+      const headers = new Headers(c.res.headers);
+      c.res = new Response(
+        body.includes(SESSION_SLOT) ? withLogout(body, csrfToken) : body,
+        {
+          status: c.res.status,
+          statusText: c.res.statusText,
+          headers,
+        },
+      );
+    });
+  }
+
+  // Rutas de alta de clave / login / logout. NO pasan por el gate `auth`:
+  // son ellas las que otorgan la sesión. (/ui/setup y /ui/login también se
+  // sirven sin sesión; el resto de /ui las redirige hasta que haya clave.)
+  if (uiAuth !== null) {
+    const ua = uiAuth;
+
+    // Primera vez: asignar la clave. Si ya hay una, no se vuelve a mostrar.
+    app.get("/ui/setup", async (c) => {
+      if (await ua.isConfigured()) return c.redirect("/ui", 303);
+      return c.html(setupPage({ csrf: csrfToken }));
+    });
+    app.post("/ui/setup", async (c) => {
+      if (await ua.isConfigured()) return c.redirect("/ui", 303);
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text("Forbidden: token CSRF inválido o ausente.", 403);
+      }
+      try {
+        await ua.setPassword(b.password ?? "", b.confirm ?? "");
+        const sid = await ua.createSession();
+        c.header("Set-Cookie", sessionCookie(sid));
+        return c.redirect("/ui", 303);
+      } catch (err) {
+        const msg = err instanceof ToolError ? err.message : String(err);
+        return c.html(setupPage({ error: msg, csrf: csrfToken }), 400);
+      }
+    });
+
+    // Login: la sesión venció o se cerró → se pide la clave de nuevo.
+    app.get("/ui/login", async (c) => {
+      if (!(await ua.isConfigured())) return c.redirect("/ui/setup", 303);
+      const cookie = parseCookie(c.req.header("Cookie"));
+      const sid = cookie[SESSION_COOKIE];
+      if (sid !== undefined && (await ua.validateSession(sid))) {
+        return c.redirect("/ui", 303);
+      }
+      return c.html(loginPage({ csrf: csrfToken }));
+    });
+    app.post("/ui/login", async (c) => {
+      if (!(await ua.isConfigured())) return c.redirect("/ui/setup", 303);
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text("Forbidden: token CSRF inválido o ausente.", 403);
+      }
+      if (!(await ua.checkPassword(b.password ?? ""))) {
+        return c.html(loginPage({ error: "Clave incorrecta.", csrf: csrfToken }), 401);
+      }
+      const sid = await ua.createSession();
+      c.header("Set-Cookie", sessionCookie(sid));
+      return c.redirect("/ui", 303);
+    });
+
+    // Cerrar sesión: destruye la sesión del servidor y limpia la cookie.
+    app.post("/ui/logout", async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text("Forbidden: token CSRF inválido o ausente.", 403);
+      }
+      const cookie = parseCookie(c.req.header("Cookie"));
+      const sid = cookie[SESSION_COOKIE];
+      if (sid !== undefined) await ua.destroySession(sid);
+      c.header("Set-Cookie", sessionCookie("", true));
+      return c.redirect("/ui/login", 303);
+    });
+
+    // Cambio/asignación de clave desde /ui/config (pestaña Acceso). Exige
+    // estar autenticado (pasa por el gate); la ALTA inicial es /ui/setup.
+    app.post("/ui/config/password", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text("Forbidden: token CSRF inválido o ausente.", 403);
+      }
+      try {
+        await ua.setPassword(b.password ?? "", b.confirm ?? "", b.current);
+        return c.redirect("/ui/config?saved=password&tab=acceso", 303);
+      } catch (err) {
+        const msg = err instanceof ToolError ? err.message : String(err);
+        if (opts.settings) {
+          const snapshot = await opts.settings.snapshot();
+          return c.html(
+            settingsView(snapshot, {
+              flash: { errors: [msg] },
+              tab: "acceso",
+              csrf: csrfToken,
+            }),
+            400,
+          );
+        }
+        return c.text(msg, 400);
+      }
+    });
+  }
 
   // htmx vendorizado (D15 fase 2): mismo origen, sin CDN (offline-safe).
   // Whitelist fija: solo se sirven los archivos que el layout referencia.
@@ -1044,6 +1244,15 @@ export function createUiApp(
           estado.ingestStats === undefined
             ? null
             : await estado.ingestStats().catch(() => null);
+        // Estado del goteo para el banner (tanda en curso + pendientes).
+        const vecState =
+          estado.vectorState === undefined
+            ? null
+            : await estado.vectorState().catch(() => null);
+        const vectorProgress =
+          vecState === null
+            ? null
+            : { ...getVectorProgress(), ...vecState };
         return {
           status,
           html: estadoView({
@@ -1056,6 +1265,9 @@ export function createUiApp(
             lastJob,
             bind: estado.bind,
             mcp: estado.mcpStats(),
+            // Progreso vivo de la ingesta (banner + polling en la vista).
+            ingestProgress: getIngestProgress(),
+            vectorProgress,
             plan,
             ingestWritable: plan?.writable ?? false,
             ingestAvailable: estado.ingest !== undefined,
@@ -1076,6 +1288,23 @@ export function createUiApp(
         }),
       );
 
+      // Fragmento del banner de ingesta para el polling htmx del dashboard
+      // (mismo patrón que /ui/config/last-job): mientras hay pasada activa
+      // el bloque trae hx-trigger y se refresca solo; al terminar, viene sin
+      // el atributo y el polling se corta.
+      app.get("/ui/estado/ingesta", auth, async (c) => {
+        const vecState =
+          estado.vectorState === undefined
+            ? null
+            : await estado.vectorState().catch(() => null);
+        return c.html(
+          ingestaProgresoBlock(
+            getIngestProgress(),
+            vecState === null ? null : { ...getVectorProgress(), ...vecState },
+          ),
+        );
+      });
+
       // Ingesta desde el dashboard: escribe, así que exige CSRF (misma
       // política que /ui/config). Es síncrona a propósito: el usuario ve el
       // resultado y el plan re-medido en la misma respuesta.
@@ -1087,14 +1316,42 @@ export function createUiApp(
           return c.text("La ingesta no está habilitada en este hub", 400);
         }
         const dryRun = body.dry_run === "1";
+        // Una sola ingesta a la vez: el progreso es de proceso y solapar
+        // pasadas confunde el indicador (y duplica trabajo).
+        if (!dryRun && getIngestProgress().active) {
+          const out = await renderEstado(
+            null,
+            {
+              errors: [
+                "Ya hay una ingesta en curso. El progreso se ve arriba de /ui/estado y la página se actualiza sola.",
+              ],
+            },
+            400,
+          );
+          return c.html(out.html, out.status);
+        }
         try {
-          const r = await estado.ingest({ dryRun });
-          const plan = await estado.plan();
-          const out = await renderEstado(plan, {
-            ok:
-              `${dryRun ? "Conteo" : "Ingesta"}: ${r.ingested} raws ` +
-              `(${r.duplicates} ya estaban, ${r.redacted} secretos redactados)` +
-              (r.errors > 0 ? ` · ${r.errors} archivos con error` : ""),
+          if (dryRun) {
+            // El conteo es rápido y no escribe: síncrono, como siempre.
+            const r = await estado.ingest({ dryRun: true });
+            const plan = await estado.plan();
+            const out = await renderEstado(plan, {
+              ok: `Conteo: ${r.ingested} raws (${r.duplicates} ya estaban, ${r.redacted} secretos redactados)`,
+            });
+            return c.html(out.html, out.status);
+          }
+          // La ingesta real puede tardar horas: se lanza en SEGUNDO PLANO y
+          // la respuesta inmediata manda al dashboard, donde el banner de
+          // progreso se refresca solo (htmx, cada 5 s). runBackfill publica
+          // el progreso en progress.ts; si falla antes de entrar al loop,
+          // el catch lo deja como error del banner.
+          void estado
+            .ingest({ dryRun: false })
+            .catch((err) => {
+              failIngestProgress(`No se pudo ingestar: ${String(err)}`);
+            });
+          const out = await renderEstado(null, {
+            ok: "Ingesta lanzada: corre en segundo plano. El progreso se ve arriba de esta página y se actualiza solo.",
           });
           return c.html(out.html, out.status);
         } catch (err) {
@@ -1227,6 +1484,10 @@ export function createUiApp(
       c: Context,
       probe: () => Promise<{ ok: boolean; detail: string }>,
       values: SettingsFormValues,
+      // Pestaña a la que volver: sin esto el resultado del probe te
+      // devolvía a la primera pestaña ("Curador") y perdías el contexto
+      // de qué estabas probando.
+      tab?: ConfigTab,
       draft?: string,
     ): Promise<Response> => {
       try {
@@ -1239,6 +1500,7 @@ export function createUiApp(
               : { errors: [result.detail] },
             values,
             draft,
+            tab,
             csrf: csrfToken,
           }),
         );
@@ -1250,6 +1512,7 @@ export function createUiApp(
             flash: { errors: err.message.split("; ") },
             values,
             draft,
+            tab,
             csrf: csrfToken,
           }),
           400,
@@ -1293,6 +1556,7 @@ export function createUiApp(
             clearApiKey: b.clear_api_key,
           }),
         curatorValues(b),
+        "curador",
         draftForForm(b),
       );
     });
@@ -1346,6 +1610,7 @@ export function createUiApp(
             },
             models: lookup.result.models,
             draft,
+            tab: "curador",
             csrf: csrfToken,
           }),
         );
@@ -1357,6 +1622,7 @@ export function createUiApp(
             flash: { errors: err.message.split("; ") },
             values: curatorValues(b),
             draft: draftForForm(b),
+            tab: "curador",
             csrf: csrfToken,
           }),
           400,
@@ -1383,6 +1649,7 @@ export function createUiApp(
             clearApiKey: b.clear_api_key,
           }),
         decisionValues(b),
+        "decisiones",
         draftForForm(b),
       );
     });
@@ -1601,11 +1868,26 @@ export function createUiApp(
           `Ya hay una corrida en curso (desde ${curatorEnCurso()?.toISOString()}).`,
         );
       }
+      // Preset de tareas del form: "todas" (default, sin filtrar), "destilado"
+      // (drena el backlog) o "narrativas" (estados/tracks/profile, baratas).
+      const preset = String(b.preset ?? "todas");
+      const PRESETS: Record<string, CuratorTask[] | undefined> = {
+        todas: undefined,
+        destilado: ["destilar", "reconciliar"],
+        narrativas: [...NARRATIVE_TASKS],
+      };
+      if (!(preset in PRESETS)) {
+        return settingsErrorPage(
+          c,
+          `Preset de corrida inválido: ${preset}. Válidos: ${Object.keys(PRESETS).join(", ")}.`,
+        );
+      }
+      const tareas = PRESETS[preset];
       // Preparar primero: si falta config (curador sin URL, índice sin sellar)
       // el usuario se entera ahora, no en un log de background.
       let done: Promise<unknown>;
       try {
-        ({ done } = await opts.curator.start());
+        ({ done } = await opts.curator.start(tareas));
       } catch (err) {
         return settingsErrorPage(
           c,
@@ -1670,6 +1952,168 @@ export function createUiApp(
           { tab: "horario" },
         );
       }
+    });
+
+    // Horario NARRATIVO (cron aparte para estados/tracks/profile). Form
+    // propio en la misma pestaña: conserva el cron principal al guardar.
+    app.post("/ui/config/schedule/narrative", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      try {
+        await settings.updateNarrativeSchedule({
+          cron: b.cron,
+          enabled: b.enabled,
+        });
+        return c.redirect(
+          "/ui/config?saved=schedule_narrative&tab=horario",
+          303,
+        );
+      } catch (err) {
+        return renderWithError(
+          c,
+          err,
+          {
+            scheduleNarrative: {
+              cron: b.cron ?? "",
+              enabled: b.enabled === "1",
+            },
+          },
+          { tab: "horario" },
+        );
+      }
+    });
+
+    // --- Pestaña Acceso: sesión, tokens MCP y bind -----------------------
+
+    // Duración de sesión (el form pide MINUTOS; la config guarda ms).
+    app.post("/ui/config/session", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      const snap = await settings.snapshot();
+      try {
+        const minutes = Number(b.session_ttl_ms);
+        if (
+          !Number.isFinite(minutes) ||
+          !Number.isInteger(minutes) ||
+          minutes < 5 ||
+          minutes > 43200
+        ) {
+          throw new ToolError(
+            "validation",
+            "La duración de sesión debe ser un entero entre 5 minutos y 30 días",
+          );
+        }
+        await settings.updateSessionTtl(minutes * 60_000);
+        return c.redirect("/ui/config?saved=session&tab=acceso", 303);
+      } catch (err) {
+        return renderWithError(
+          c,
+          err,
+          {
+            access: {
+              host: snap.access.host,
+              port: String(snap.access.port),
+              session_ttl_ms: b.session_ttl_ms ?? "",
+            },
+          },
+          { tab: "acceso" },
+        );
+      }
+    });
+
+    // Host/puerto del bind. No aplica en caliente: el bind se resuelve al
+    // arrancar (resolveUiBind), así que el flash avisa que hay que reiniciar.
+    app.post("/ui/config/access", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      const snap = await settings.snapshot();
+      try {
+        await settings.updateAccess({ host: b.host, port: b.port });
+        return c.redirect("/ui/config?saved=access&tab=acceso", 303);
+      } catch (err) {
+        return renderWithError(
+          c,
+          err,
+          {
+            access: {
+              host: b.host ?? "",
+              port: b.port ?? "",
+              session_ttl_ms: String(
+                Math.round(snap.auth.session_ttl_ms / 60000),
+              ),
+            },
+          },
+          { tab: "acceso" },
+        );
+      }
+    });
+
+    // Generar un token MCP. Se responde la página directo con el token en el
+    // flash (no viaja por querystring: las URL quedan en logs de proxies).
+    app.post("/ui/config/mcp-tokens/add", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      try {
+        const entry = await settings.addMcpToken(b.name);
+        const snapshot = await settings.snapshot();
+        return c.html(
+          settingsView(snapshot, {
+            flash: {
+              ok:
+                `Token MCP creado: ${entry.token} — usalo como ` +
+                `Authorization: Bearer. Queda en la lista de abajo.`,
+            },
+            tab: "acceso",
+            csrf: csrfToken,
+          }),
+        );
+      } catch (err) {
+        return renderWithError(
+          c,
+          err,
+          {},
+          { tab: "acceso" },
+        );
+      }
+    });
+
+    // Revocar un token MCP por id.
+    app.post("/ui/config/mcp-tokens/delete", auth, async (c) => {
+      const b = await readForm(c);
+      if (!validCsrf(b.csrf)) {
+        return c.text(
+          "Forbidden: token CSRF inválido o ausente. Recargá /ui/config.",
+          403,
+        );
+      }
+      const id = typeof b.id === "string" ? b.id : "";
+      const removed = id ? await settings.removeMcpToken(id) : false;
+      return c.redirect(
+        removed
+          ? "/ui/config?saved=token_deleted&tab=acceso"
+          : "/ui/config?tab=acceso",
+        303,
+      );
     });
   }
 

@@ -137,8 +137,14 @@ Dónde corre:
   curador, vía los ganchos `beforeRun`/`afterRun` de las deps del curador
   (`buildCuratorDeps(..., { dataDir })`). El mismo camino cubre cron, CLI y
   MCP. Si un gancho falla, se loguea y **la curación sigue**.
+  **Excepción de primera puesta en marcha**: con el hub vacío (sin records,
+  raws ni tracks) la ingesta automática al arrancar queda **en pausa**, para
+  elegir el modelo de embeddings antes de indexar (cambiarlo después exige
+  `amh reindex`); `/ui/estado` avisa cómo reanudarla.
 - **Dashboard** (`POST /ui/estado/ingest`, con CSRF): dentro del proceso del
-  hub, que ya es dueño del data dir.
+  hub, que ya es dueño del data dir. Corre **en segundo plano** y la respuesta
+  manda al dashboard con el banner «Ingesta en curso» (progreso + auto-refresco
+  vía `/ui/estado/ingesta`); una segunda pasada en paralelo se rechaza.
 - **CLI** (`amh ingest --backfill`): necesita el hub **parado** (PGlite admite
   un solo dueño). Si está corriendo, el comando lo dice y sugiere el botón.
 
@@ -241,17 +247,13 @@ Ya está (v0.2.2): política persistida en `config.ingest` (editable en
 `/ui/config`), automatización al arrancar **y en las tres vías del curador**
 (cron, `amh curate`, `run_curator` por MCP), y `amh doctor` reportando ingesta
 (fuentes, raws ingeridos, última pasada) y retención (archivados, archivos, MB).
+También está la **medición incremental** (`ScanCache` en `src/ingest/scan.ts`):
+la medición relee solo los archivos que cambiaron (cache derivado y
+reconstruible por `(ruta, tamaño, mtime)`).
 
 Pendiente, en orden de valor:
 
-1. **Medición incremental** — la ingesta YA es incremental (arranca del
-   `offset_bytes` guardado), pero la **medición** (`?scan=1`, la que arma el
-   plan) relee los archivos completos en cada corrida: ~5 s para 747 MB, y
-   crece lineal con la historia. Los `.jsonl` son append-only, así que un
-   caché por `(ruta, tamaño, mtime)` —con la ventana en la clave— dejaría la
-   segunda medición en ~50 ms. No está en el camino automático: solo corre si
-   el usuario lo pide.
-2. **Watch en vivo** (`fs.watch`) — opcional y por ahora innecesario: el
+1. **Watch en vivo** (`fs.watch`) — opcional y por ahora innecesario: el
    `.jsonl` **es** el spool (si el hub está parado no se pierde nada), el
    consumidor de los raws es el curador (que corre por horario) y `run_curator`
    por MCP ya ingiere antes de destilar.

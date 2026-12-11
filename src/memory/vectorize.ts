@@ -17,6 +17,11 @@
 import type { PGlite } from "@electric-sql/pglite";
 import type { EmbeddingProvider } from "../embeddings/provider.js";
 import { PgMemoryRepository } from "./repository.js";
+import {
+  beginVectorizeTick,
+  endVectorizeTick,
+  updateVectorizeTick,
+} from "./vector-progress.js";
 
 /** Orden de prioridad: lo que hace usable el hub primero. */
 export const VECTORIZE_ORDER = ["records", "topic_tracks", "raw_entries"] as const;
@@ -87,13 +92,42 @@ export interface VectorizeResult {
 export async function vectorizePending(
   pg: PGlite,
   embeddings: EmbeddingProvider,
-  opts: { limit?: number; batch?: number; log?: (m: string) => void } = {},
+  opts: {
+    limit?: number;
+    batch?: number;
+    log?: (m: string) => void;
+    /**
+     * Pendientes al empezar (lo sabe el goteo: corre vectorStats antes).
+     * Se publica en el progreso vivo para que la UI muestre "X de Y".
+     */
+    pendingBefore?: number;
+  } = {},
+): Promise<VectorizeResult> {
+  // Progreso vivo (lo lee la UI en /ui/estado): una tanda de bge-m3 puede
+  // tardar minutos y no puede ser muda. El wrapper publica begin/end para
+  // que un fallo de embed no deje el indicador colgado en "activo".
+  beginVectorizeTick(opts.pendingBefore ?? null);
+  try {
+    const r = await vectorizeTick(pg, embeddings, opts);
+    endVectorizeTick();
+    return r;
+  } catch (err) {
+    endVectorizeTick(err instanceof Error ? err.message : String(err));
+    throw err;
+  }
+}
+
+async function vectorizeTick(
+  pg: PGlite,
+  embeddings: EmbeddingProvider,
+  opts: { limit?: number; batch?: number; log?: (m: string) => void },
 ): Promise<VectorizeResult> {
   const limit = opts.limit ?? 50;
   const batch = opts.batch ?? 8;
   const log = opts.log ?? (() => {});
   const hechos: Record<Corta, number> = { records: 0, tracks: 0, raws: 0 };
   let restantes = limit;
+  const totalHechos = (): number => hechos.records + hechos.tracks + hechos.raws;
 
   for (const table of VECTORIZE_ORDER) {
     if (restantes <= 0) break;
@@ -118,6 +152,7 @@ export async function vectorizePending(
       });
       hechos[LABEL[table]] += rows.rows.length;
       restantes -= rows.rows.length;
+      updateVectorizeTick(totalHechos());
       log(`· ${table}: +${rows.rows.length}`);
     }
   }

@@ -15,6 +15,17 @@ import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
 import { createUiApp, type UiAppOptions } from "../src/ui/index.js";
 import { SettingsService } from "../src/settings/index.js";
 import type { IngestPlan } from "../src/ingest/index.js";
+import {
+  beginIngestProgress,
+  endIngestProgress,
+  getIngestProgress,
+  resetIngestProgress,
+} from "../src/ingest/progress.js";
+import {
+  beginVectorizeTick,
+  endVectorizeTick,
+  resetVectorProgress,
+} from "../src/memory/vector-progress.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
 
 let dataDir: string;
@@ -22,6 +33,10 @@ let store: Store;
 let service: MemoryService;
 
 beforeEach(async () => {
+  // El progreso de ingesta/vectorización son singletons de proceso: cada
+  // test arranca limpio (los fake de `estado.*` los manejan como los reales).
+  resetIngestProgress();
+  resetVectorProgress();
   dataDir = await mkdtemp(path.join(tmpdir(), "amh-estado-"));
   store = await openTestStore(dataDir);
   await ensureDefaults(store.pg);
@@ -142,8 +157,10 @@ describe("estado: hub recién instalado", () => {
     expect(html).toContain("pi mcp add amh --url http://127.0.0.1:8787/mcp");
     expect(html).toContain("--bearer-token-env-var AMH_TOKEN");
     expect(html).toContain("claude mcp add --transport http amh");
-    // El valor del token nunca se renderiza.
+    // El valor del token nunca se renderiza, y el aviso explica de dónde
+    // sacarlo: token maestro o tokens por agente de /ui/config?tab=acceso.
     expect(html).toContain("config.server.token");
+    expect(html).toContain("/ui/config?tab=acceso");
     expect(html).not.toMatch(/Authorization: Bearer [A-Za-z0-9_-]{16,}/);
   });
 
@@ -248,14 +265,18 @@ describe("estado: auth", () => {
 });
 
 describe("estado: ingesta desde el dashboard", () => {
-  function makeWritable(ingest: (o: { dryRun: boolean }) => Promise<{
-    files: number; turns: number; ingested: number; duplicates: number;
-    redacted: number; errors: number; dryRun: boolean;
-  }>) {
+  function makeWritable(
+    ingest: (o: { dryRun: boolean }) => Promise<{
+      files: number; turns: number; ingested: number; duplicates: number;
+      redacted: number; errors: number; dryRun: boolean;
+    }>,
+    vectorState?: () => Promise<{ pending: number; intervalMs: number }>,
+  ) {
     return createUiApp(service, {
       token: null,
       settings: new SettingsService(store.pg),
       estado: {
+        ...(vectorState === undefined ? {} : { vectorState }),
         dataDir,
         version: "0.2.1",
         bind: { host: "127.0.0.1", port: 8787, hasToken: false },
@@ -324,8 +345,14 @@ describe("estado: ingesta desde el dashboard", () => {
     expect(html).toContain("1 secretos redactados");
   });
 
-  it("si la ingesta falla, muestra el error con status 500", async () => {
+  it("la ingesta real corre en segundo plano: lanza al instante y el banner reporta el fallo", async () => {
+    // Antes el POST era síncrono y una ingesta de horas colgaba el request
+    // sin señal. Ahora: respuesta inmediata + banner con el error.
     const app = makeWritable(async () => {
+      // Simula lo que hace runBackfill: publicar el progreso y cerrarlo
+      // con el error (el wrapper real hace begin/try/catch-end/rethrow).
+      beginIngestProgress(1);
+      endIngestProgress("index_meta no matchea");
       throw new Error("index_meta no matchea");
     });
     const csrf = await token(app);
@@ -335,8 +362,123 @@ describe("estado: ingesta desde el dashboard", () => {
         body: new URLSearchParams({ csrf }),
       }),
     );
-    expect(res.status).toBe(500);
-    expect(await res.text()).toContain("No se pudo ingestar");
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("Ingesta lanzada");
+    // El catch del servidor deja el error en el progreso (runBackfill real
+    // lo haría vía endIngestProgress(err); acá el fake lanza antes).
+    await vi.waitFor(() => {
+      expect(getIngestProgress().error).toContain("index_meta no matchea");
+    });
+    const html = await (
+      await app.fetch(new Request("http://localhost/ui/estado"))
+    ).text();
+    expect(html).toContain("La última ingesta falló");
+    expect(html).toContain("index_meta no matchea");
+  });
+
+  it("mientras hay ingesta activa: banner con polling y segundo POST rechazado", async () => {
+    let resuelve!: () => void;
+    const gate = new Promise<void>((ok) => {
+      resuelve = ok;
+    });
+    const app = makeWritable(async () => {
+      beginIngestProgress(1);
+      await gate;
+      endIngestProgress();
+      return { files: 1, turns: 4, ingested: 4, duplicates: 0, redacted: 0, errors: 0, dryRun: false };
+    });
+    const csrf = await token(app);
+    const post = () =>
+      app.fetch(
+        new Request("http://localhost/ui/estado/ingest", {
+          method: "POST",
+          body: new URLSearchParams({ csrf }),
+        }),
+      );
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("Ingesta lanzada");
+    // Banner activo en el dashboard, con polling (se refresca solo).
+    const html = await (
+      await app.fetch(new Request("http://localhost/ui/estado"))
+    ).text();
+    expect(html).toContain("Ingesta en curso");
+    expect(html).toContain('hx-get="/ui/estado/ingesta"');
+    expect(html).toContain('hx-trigger="every 5s"');
+    // Una segunda pasada en paralelo se rechaza (el progreso es de proceso).
+    const res2 = await post();
+    expect(res2.status).toBe(400);
+    expect(await res2.text()).toContain("Ya hay una ingesta en curso");
+    // Al terminar, el fragmento de polling viene SIN el atributo (se corta).
+    resuelve();
+    await vi.waitFor(() => {
+      expect(getIngestProgress().active).toBe(false);
+    });
+    const frag = await (
+      await app.fetch(new Request("http://localhost/ui/estado/ingesta"))
+    ).text();
+    expect(frag).not.toContain("every 5s");
+    expect(frag).not.toContain("Ingesta en curso");
+  });
+});
+
+describe("estado: banner del goteo de vectores", () => {
+  const base = {
+    dataDir,
+    version: "0.2.1",
+    bind: { host: "127.0.0.1", port: 8787, hasToken: false },
+    model: { id: "fake-model", cached: true },
+    migrationsApplied: 8,
+    mcpStats: () => ({ everConnected: false, activeSessions: 0, lastActivity: null }),
+    plan: async () => PLAN_WRITABLE,
+  };
+
+  it("pendientes y sin tanda activa: «Indexación pendiente» con polling", async () => {
+    const app = createUiApp(service, {
+      token: null,
+      settings: new SettingsService(store.pg),
+      estado: { ...base, vectorState: async () => ({ pending: 1234, intervalMs: 300_000 }) },
+    });
+    const html = await (await app.fetch(new Request("http://localhost/ui/estado"))).text();
+    expect(html).toContain("Indexación pendiente");
+    expect(html).toContain("1234");
+    // El contador se mantiene vivo (polling) para atrapar la próxima tanda.
+    expect(html).toContain('hx-trigger="every 5s"');
+  });
+
+  it("tanda en curso: «Vectorizando (goteo)» con X de Y", async () => {
+    beginVectorizeTick(50);
+    const app = createUiApp(service, {
+      token: null,
+      settings: new SettingsService(store.pg),
+      estado: { ...base, vectorState: async () => ({ pending: 30, intervalMs: 300_000 }) },
+    });
+    const html = await (await app.fetch(new Request("http://localhost/ui/estado"))).text();
+    expect(html).toContain("Vectorizando (goteo)");
+    expect(html).toContain("de 50");
+    endVectorizeTick();
+  });
+
+  it("goteo desactivado con pendientes: avisa que nada se vectoriza solo", async () => {
+    const app = createUiApp(service, {
+      token: null,
+      settings: new SettingsService(store.pg),
+      estado: { ...base, vectorState: async () => ({ pending: 7, intervalMs: 0 }) },
+    });
+    const html = await (await app.fetch(new Request("http://localhost/ui/estado"))).text();
+    expect(html).toContain("DESACTIVADO");
+  });
+
+  it("nada pendiente y sin tanda: el bloque queda vacío y sin polling", async () => {
+    const app = createUiApp(service, {
+      token: null,
+      settings: new SettingsService(store.pg),
+      estado: { ...base, vectorState: async () => ({ pending: 0, intervalMs: 300_000 }) },
+    });
+    const html = await (await app.fetch(new Request("http://localhost/ui/estado"))).text();
+    expect(html).toContain('<div id="amh-ingesta"></div>');
+    expect(html).not.toContain("Indexación pendiente");
+    expect(html).not.toContain("Vectorizando");
   });
 });
 

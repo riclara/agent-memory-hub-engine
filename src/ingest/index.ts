@@ -52,9 +52,19 @@ export {
 } from "./backfill.js";
 export { codexAdapter } from "./adapters/codex.js";
 export {
+  esHubVacio,
   readIngestPolicy,
   runAutoIngest,
   type AutoIngestDeps,
   type AutoIngestResult,
   type IngestPolicy,
 } from "./auto.js";
+export {
+  beginIngestProgress,
+  endIngestProgress,
+  failIngestProgress,
+  getIngestProgress,
+  resetIngestProgress,
+  updateIngestProgress,
+  type IngestProgressState,
+} from "./progress.js";

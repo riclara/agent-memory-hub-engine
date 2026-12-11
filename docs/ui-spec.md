@@ -28,15 +28,41 @@
 | `POST /ui/review/:id/action` | Aplica una acción elegida por el humano (p.ej. `update`) y cierra el item |
 | `GET /ui/estado` | **Puesta en marcha** (onboarding): checklist, snippets MCP, contadores |
 | `GET /ui/estado?scan=1` | Igual + medición de transcripts (lee disco, no escribe) |
-| `POST /ui/estado/ingest` | **Ingesta** de los turnos nuevos (CSRF; escribe en `raw_entries`) |
+| `GET /ui/estado/ingesta` | Fragmento del banner de trabajo en background (ingesta + goteo de vectores), para el polling htmx |
+| `POST /ui/estado/ingest` | **Ingesta** de los turnos nuevos (CSRF; escribe en `raw_entries`, en segundo plano) |
 | `GET /ui/config` | Configuración: modelos del curador + horario (H9) |
 | `POST /ui/config/curator` | Guarda LLM del curador (url/model/api_key/timeout) |
 | `POST /ui/config/decision` | Guarda decision provider + umbrales |
 | `POST /ui/config/schedule` | Guarda cron + enabled |
+| `POST /ui/config/schedule/narrative` | Guarda el cron narrativo (estados/tracks/profile); conserva el principal |
 | `POST /ui/config/ingest` | Guarda la política de ingesta/retención (`config.ingest`) |
+| `POST /ui/setup`, `POST /ui/login`, `POST /ui/logout` | Auth de la UI: alta de la clave del operador, sesión (cookie HttpOnly, TTL deslizante) y cierre |
+| `POST /ui/config/password` | Setear/cambiar la clave del operador (verifica la actual; cambia la invalida todas las sesiones) |
+| `POST /ui/config/session` | Guarda la duración del TTL de sesión (`config.auth.session_ttl_ms`) |
+| `POST /ui/config/access` | Guarda el bind (`config.server.host/port`; aplica al reiniciar) |
+| `POST /ui/config/mcp-tokens/add`, `POST /ui/config/mcp-tokens/delete` | Tokens MCP por agente (`config.server.mcp_tokens`): se muestran una vez al crearse; aplican sin reiniciar |
+| `POST /ui/config/curate/cancel` | Detener la corrida del curador en curso (cancelación cooperativa) |
+| `GET /ui/config/last-job` | Fragmento «Última corrida» con polling htmx (mismo patrón que `/ui/estado/ingesta`) |
 
 Filtros siempre por querystring (links, sin JS):
 `/ui/records?tipo=decision&estado=learning&q=...&limite=50`.
+
+### Auth de la UI (clave del operador)
+
+- **Primera visita** (sin clave asignada): todo `/ui` redirige a `/ui/setup`
+  para asignar una clave (mín. 8 chars; hash **scrypt** en `config.auth`,
+  nunca en claro; sin recuperación si se olvida).
+- Después cada acceso abre una **sesión**: cookie HttpOnly `amh_session`
+  (id opaco, `SameSite=Strict`) con TTL **deslizante** configurable
+  (`config.auth.session_ttl_ms`, default 24 h). Al vencer —o al cerrar el
+  navegador o pulsar «Cerrar sesión» (`POST /ui/logout`)— la próxima
+  request vuelve a `/ui/login`. Cambiar la clave invalida todas las
+  sesiones. Las sesiones viven en memoria: reiniciar el hub las cierra.
+- El token maestro (`config.server.token`) sigue funcionando como
+  credencial legacy (bearer/cookie/`?token=`); los **tokens MCP**
+  (`config.server.mcp_tokens`) son solo para `/mcp`, no abren la UI.
+- Bind: sin auth (ni clave ni token) el bind se fuerza a `127.0.0.1`;
+  con auth se respeta el host configurado (pestaña Acceso).
 
 ## Vistas
 
@@ -76,10 +102,12 @@ Cosas que solo el dashboard puede mostrar:
   política que las API keys en `/ui/config`). Un bind wildcard (`0.0.0.0`)
   se propone como `127.0.0.1`, que es lo que el cliente necesita.
 - **El botón «Ingestar»** aparece cuando la escritura está habilitada: hace
-  `POST /ui/estado/ingest` con `--dry-run` opcional («solo contar»), y en la
-  misma respuesta muestra el resumen (`N raws · M ya estaban · K secretos
-  redactados`) con el plan re-medido. La ingesta es idempotente y reanudable
-  (ver `ingesta.md` §6).
+  `POST /ui/estado/ingest` con `--dry-run` opcional («solo contar»). La
+  ingesta real corre en **segundo plano** y la respuesta manda al dashboard
+  con el banner «Ingesta en curso» (el «solo contar» sigue síncrono: no
+  escribe ni embebe). Una segunda pasada en paralelo se rechaza: el
+  progreso es de proceso. La ingesta es idempotente y reanudable (ver
+  `ingesta.md` §6).
 - **El paso 5 refleja la disponibilidad real**, no el hecho de haber
   escaneado: si el hub tiene la ingesta cableada, el chip es `pendiente`
   (o `listo` si ya ingirió raws) y muestra `raws ingeridos` + `última pasada`
@@ -89,8 +117,20 @@ Cosas que solo el dashboard puede mostrar:
   MB): muestra por harness archivos/turnos/KB, excluidos, secretos detectados,
   costo estimado del curador y advertencias (drift de formato, cwd
   inexistente, claves privadas). Es **opcional**: la captura ya corre sola.
-- **Contadores**: raws, records, tracks, versión de profile, pendientes de
-  revisión, en una sola query (`MemoryService.stats()`).
+- **Banners de trabajo en background** (arriba de todo, con auto-refresco
+  htmx cada 5 s mientras hay actividad, mismo patrón que «Última corrida»
+  en `/ui/config`): **«Ingesta en curso»** (turnos leídos, raws nuevos,
+  duplicados y errores; un fallo de la última pasada se muestra como nota
+  roja) y **«Vectorizando» / «Indexación pendiente»** (X de Y vectores,
+  cuántos quedan y el intervalo del goteo; si el goteo está apagado lo
+  dice explícitamente). Al terminar el trabajo el polling se corta solo.
+  Fuentes: `src/ingest/progress.ts` y `src/memory/vector-progress.ts`
+  (singletons de proceso; los caminos CLI `amh ingest`/`vectorize`/`reindex`
+  corren fuera del hub y su indicador es la consola).
+- **Contadores**: raws, **raws pendientes** (posteriores al watermark del
+  curador, mismo criterio de orden que `listRawAfter`), records, tracks,
+  versión de profile, pendientes de revisión, en una sola query
+  (`MemoryService.stats()`).
 
 La portada (`/ui`) muestra un banner hacia esta vista cuando el hub está
 vacío (`raws + records === 0`), para que la primera pantalla no sea una cola
@@ -294,7 +334,9 @@ Los DTO de `review_queue` son aditivos: suman `accion_sugerida` y
 - Borrado de records o de raws (el archivado es tiering, no borrado).
 - Grafos de relaciones visuales (typeahead de backlinks).
 - Export a vault MD.
-- Cambiar el modelo de embeddings desde la UI (requiere reindexar, D4).
+- Cambiar el modelo de embeddings desde la UI con datos existentes
+  (queda *pendiente* hasta `amh reindex`, D4); con el hub vacío sí se
+  aplica directo al guardar.
 ## Pestañas de `/ui/config`
 
 La configuración se separa en **una sección por pestaña**, para que cada
@@ -305,10 +347,11 @@ guardando:
 |---|---|---|
 | Curador | `curador` | `/ui/config/curator` (+ probar / ver modelos) |
 | Decisiones | `decisiones` | `/ui/config/decision` (+ probar) |
-| Horario | `horario` | `/ui/config/schedule` + **«Lanzar una corrida ahora»** (`/ui/config/curate`) |
+| Horario | `horario` | `/ui/config/schedule` + `/ui/config/schedule/narrative` + **«Lanzar una corrida ahora»** (`/ui/config/curate`, con preset de tareas) |
 | Embeddings | `embeddings` | `/ui/config/embedding` (+ detectar modelos del servidor) |
 | Búsqueda | `busqueda` | `/ui/config/search` |
 | Ingesta | `ingesta` | `/ui/config/ingest` |
+| Acceso | `acceso` | `/ui/config/password` + `/ui/config/session` + `/ui/config/access` + `/ui/config/mcp-tokens/add|delete` (clave del operador, TTL de sesión, bind y tokens MCP) |
 
 Es navegación por **links** (`/ui/config?tab=…`), no JS: el CSP del hub es
 `default-src 'none'` y bloquea scripts. El redirect después de guardar y los

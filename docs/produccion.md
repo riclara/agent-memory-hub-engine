@@ -116,10 +116,16 @@ modelo presente.
 
 Reglas de bind que impone `resolveUiBind` (`src/config.ts`):
 
-- **sin token ⇒ el bind se fuerza a `127.0.0.1`** aunque pongas `0.0.0.0`;
-- con token podés exponer a la LAN (`host: "0.0.0.0"`), y entonces
-  conviene agregar las allowlists Host/Origin:
-  `amh config set server '{"host":"0.0.0.0","token":"…","allowed_hosts":["hub.local"]}'`;
+- **sin auth (ni token ni clave del operador) ⇒ el bind se fuerza a
+  `127.0.0.1`** aunque pongas `0.0.0.0`;
+- con auth (token `server.token` **o** clave asignada en `/ui/setup`)
+  podés exponer a la LAN / Tailscale (`host: "0.0.0.0"`, editable en
+  `/ui/config?tab=acceso`), y entonces conviene agregar las allowlists
+  Host/Origin si entrás por un hostname propio:
+  `amh config set server '{"host":"0.0.0.0","token":"…","allowed_hosts":["hub.local"]}'`.
+  Con bind expuesto, `/mcp` exige token MCP aunque no haya ninguno
+  (generalos en `/ui/config?tab=acceso`); la clave del operador solo
+  protege la UI.
 - para un proxy/TLS propio, `AMH_ALLOWED_HOSTS` / `AMH_ALLOWED_ORIGINS`
   (coma-separadas) se leen del entorno al arrancar.
 

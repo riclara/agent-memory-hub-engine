@@ -21,6 +21,11 @@ import type { SqlExecutor } from "../memory/repository.js";
 import { vecToSql } from "../memory/types.js";
 import { inWindow, type ParseOptions } from "./format.js";
 import { redactText } from "./redact.js";
+import {
+  beginIngestProgress,
+  endIngestProgress,
+  updateIngestProgress,
+} from "./progress.js";
 import { listJsonl } from "./scan.js";
 import type { SourceSpec } from "./registry.js";
 
@@ -177,6 +182,12 @@ export interface BackfillOptions {
   signal?: AbortSignal;
   /** Se llama por cada turno procesado (progreso / tests). */
   onTurn?: (info: { origin: string; ingested: boolean }) => void;
+  /**
+   * Log de progreso DURANTE la corrida. Ingestar un historial grande tarda
+   * horas: sin señal intermedia parece que el proceso está colgado o que
+   * "pasa algo silencioso". El throttling es interno (máx. 1 cada 10 s).
+   */
+  log?: (msg: string) => void;
 }
 
 export interface BackfillSummary {
@@ -204,8 +215,26 @@ export interface BackfillDeps {
 /**
  * Ingiere los turnos nuevos de cada archivo fuente. Reanudable e
  * idempotente: se puede cortar y volver a correr.
+ *
+ * Además publica el progreso en el singleton de `progress.ts` (lo lee la UI
+ * en /ui/estado): una pasada de horas no puede ser muda.
  */
 export async function runBackfill(
+  deps: BackfillDeps,
+  opts: BackfillOptions,
+): Promise<BackfillSummary> {
+  beginIngestProgress(opts.sources.length);
+  try {
+    const r = await backfillImpl(deps, opts);
+    endIngestProgress();
+    return r;
+  } catch (err) {
+    endIngestProgress(err instanceof Error ? err.message : String(err));
+    throw err;
+  }
+}
+
+async function backfillImpl(
   deps: BackfillDeps,
   opts: BackfillOptions,
 ): Promise<BackfillSummary> {
@@ -237,6 +266,22 @@ export async function runBackfill(
   const store = new IngestStore(deps.pg as unknown as SqlExecutor);
   /** Chequeo del abort en función aparte: evita el narrowing de TS. */
   const aborted = (): boolean => opts.signal?.aborted === true;
+  // Progreso visible (si el llamador pide log): throttling por TIEMPO, no por
+  // cantidad de turnos — con un modelo lento, 100 turnos pueden tardar
+  // minutos y el usuario quedaría sin señal.
+  const log = opts.log;
+  let lastLogAt = 0;
+  const progreso = (force = false): void => {
+    if (log === undefined) return;
+    const now = Date.now();
+    if (!force && now - lastLogAt < 10_000) return;
+    lastLogAt = now;
+    log(
+      `· ingesta en curso: ${summary.turns} turnos leídos · ${summary.ingested} raws nuevos` +
+        (summary.duplicates > 0 ? ` · ${summary.duplicates} ya estaban` : "") +
+        (summary.errors > 0 ? ` · ${summary.errors} archivos con error` : ""),
+    );
+  };
   // Filtros declarativos (compilados una vez). Ver docs/ingesta.md §11.
   const skip = (opts.skipPatterns ?? [])
     .filter((p) => p.trim() !== "")
@@ -254,8 +299,13 @@ export async function runBackfill(
   });
 
   for (const src of opts.sources) {
-    for (const file of await listJsonl(src.dir)) {
+    const files = await listJsonl(src.dir);
+    if (files.length > 0) {
+      log?.(`· ingesta: fuente ${src.adapter.id}: ${files.length} archivo(s)`);
+    }
+    for (const file of files) {
       summary.files += 1;
+      updateIngestProgress({ files: summary.files });
       const sourceId = `${src.adapter.id}:${file}`;
       const prev = (await store.getState(sourceId)) ?? {
         offset: 0,
@@ -287,6 +337,13 @@ export async function runBackfill(
         for await (const turn of src.adapter.turns(file, parseOpts(offset))) {
           if (aborted()) return summary;
           summary.turns += 1;
+          updateIngestProgress({
+            turns: summary.turns,
+            ingested: summary.ingested,
+            duplicates: summary.duplicates,
+            errors: summary.errors,
+          });
+          progreso();
           if (!inWindow(turn.ts, { capChars: opts.capChars, since: opts.since })) {
             summary.outOfWindow += 1;
             continue; // no avanza el offset: ampliar la ventana sigue vivo
@@ -350,6 +407,16 @@ export async function runBackfill(
             }
             opts.onTurn?.({ origin: turn.cwd, ingested: inserted });
           }
+
+          // Refresco post-inserción: el update de arriba corre ANTES del
+          // embed/insert del turno, así que `ingested` quedaría un turno
+          // atrás (y al final de la pasada, desactualizado).
+          updateIngestProgress({
+            turns: summary.turns,
+            ingested: summary.ingested,
+            duplicates: summary.duplicates,
+            errors: summary.errors,
+          });
 
           if (limit > 0 && summary.ingested >= limit) {
             if (fileTurns > 0) summary.filesWithTurns += 1;

@@ -5,9 +5,11 @@
 > - `DecisionProvider` (Jev): decisiones tipadas + confianza calibrada.
 > - `CuratorLLMProvider` (LLM local, OpenAI-compatible): solo generativo.
 >
-> Se dispara por schedule (`config.schedule`) o manualmente vía
+> Se dispara por schedule (`config.schedule`, con un cron APARTE para las
+> tareas narrativas en `config.schedule.narrative`) o manualmente vía
 > `run_curator` (D10). Cada corrida es un job en la tabla `jobs`
-> (idempotente por watermark, reintentos seguros).
+> (idempotente por watermark, reintentos seguros); el job registra en su
+> payload qué `tareas` pidió.
 >
 > **H9**: los providers y el horario se configuran desde `/ui/config`.
 > `config.curator.api_key` / `config.decision.api_key` (opcionales) se
@@ -251,6 +253,14 @@ de insertarse (misma ronda o la siguiente).
   un cambio desde `/ui/config` se aplica en el próximo tick (≤30 s). Un
   cron inválido guardado por fuera de la UI desactiva el schedule y se
   loguea (nunca se corre con una expresión que no parsea).
+- **Horario narrativo (`config.schedule.narrative`):** un SEGUNDO cron
+  (fuente dinámica, mismo patrón) corre solo las tareas baratas
+  (`NARRATIVE_TASKS`: estados/tracks/profile). Sirve para que el profile se
+  refresque aunque el backlog de destilado tarde varias corridas en
+  drenar: esas tareas están gateadas por novedad
+  (`last_tracks_at`/`last_profile_at` + `countRecordsSince`), así que una
+  corrida narrativa sin records nuevos no gasta LLM. El lanzador manual de
+  la UI y `run_curator` aceptan elegir el conjunto de tareas.
 - **Lote por tamaño, no por cantidad (medido en E2E):** la latencia del LLM
   crece superlineal con el prompt (2 raws/1 KB → 12 s; 5/3 KB → 20 s;
   10/6 KB → 30 s; **20/19 KB → 120 s**). El lote de destilado se corta por

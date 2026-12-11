@@ -1,5 +1,155 @@
 # Changelog
 
+## Sin publicar — Raws pendientes visibles
+
+El curador procesa los raws por watermark (`curator_state.key = 'watermark'`, par
+`(created_at, id)`), pero no había forma de saber cuántos raws faltan por
+procesar. Ahora:
+
+- **`PgMemoryRepository.countPendingRaws()`** (y `MemoryStats.pendingRaws` en
+  `getStats`): cuenta los raws posteriores al watermark con el mismo criterio
+  de orden/desempate que `listRawAfter`. Sin watermark, todos están pendientes.
+- **`/ui/estado`**: tarjeta «raws pendientes» junto a «raws».
+- **`amh doctor`**: línea con la cantidad de raws pendientes.
+
+## Sin publicar — Horario narrativo del curador (cron aparte para tracks/profile)
+
+Con backlog grande, el bucle de destilado consume la corrida entera y las
+tareas narrativas (estados/tracks/profile) solo corren al final de cada
+corrida: si el backlog tarda varias corridas en drenar, el profile queda
+viejo más de lo útil. Las narrativas son baratas y ya están gateadas por
+novedad (`last_tracks_at`/`last_profile_at` + `countRecordsSince`), así que
+se pueden programar aparte.
+
+- **`config.schedule.narrative`**: sub-objeto `{ cron, enabled }` (default
+  `0 4 * * *`, desactivado) con su propio validador; las configs legacy sin
+  la clave siguen siendo válidas. `updateSchedule` y el nuevo
+  `updateNarrativeSchedule` se conservan entre sí (son dos forms
+  independientes).
+- **Segundo scheduler** en `amh start`: misma fuente dinámica (se re-lee
+cada 30 s, sin reiniciar), corre `runCurator` con
+  `tareas: [estados, tracks, profile]` (`NARRATIVE_TASKS` en
+  `curator/types.ts`). `amh status` informa ambos horarios.
+- **UI `/ui/config` → Horario**: form «Horario narrativo» con preview de
+  próximas corridas y flash propio. El lanzador manual suma un selector de
+  preset (todas / solo destilado / solo narrativas) que se propaga a
+  `runCurator` vía `opts.curator.start(tareas)`.
+- **Trazabilidad por job**: `runCurator` registra las tareas pedidas en
+  `jobs.payload.tareas` (`markJobRunning`) y `markJobDone` ahora FUSIONA el
+  resumen en el payload en vez de pisarlo; «Última corrida» muestra las
+  tareas de la corrida (corridas anteriores no lo traen: se muestra vacío).
+- **Tests**: `test/schedule-narrative.test.ts` (validación, conservación
+  entre forms, preset del lanzador, render de tareas en la UI, fusión del
+  payload) + ajuste del assert de shape en `h9-config-ui`.
+
+## Sin publicar — Indicadores de trabajo en background en la UI (ingesta + goteo) con auto-refresco
+
+La ingesta de un historial grande tarda horas y la vectorización de la
+evidencia también (con bge-m3, miles de raws son horas de goteo); ambas
+corren en background, pero la UI era muda: el progreso solo se logueaba en
+la consola del servicio.
+
+- **Banner «Ingesta en curso»** en `/ui/estado` (arriba de todo): turnos
+  leídos, raws nuevos, duplicados y errores, con cuánto lleva la pasada.
+  Mientras hay una pasada activa, el bloque se refresca solo cada 5 s
+  (htmx vendorizado, mismo patrón que «Última corrida» en `/ui/config`):
+  al terminar, el polling se corta solo. Un fallo de la última pasada se
+  muestra como nota roja.
+- **El botón «Ingestar» ya no colga el request**: la ingesta real se lanza
+  en SEGUNDO PLANO y la respuesta manda al dashboard con el banner.
+  (El «solo contar» sigue siendo síncrono: no escribe ni embebe.) Una
+  segunda pasada en paralelo se rechaza: el progreso es de proceso.
+- **Banner del goteo de vectores** (mismo bloque): mientras hay una tanda
+  en curso, «Vectorizando: X de Y vectores · quedan N pendientes».
+  Entre tandas, si quedan filas sin vectorizar, «Indexación pendiente:
+  quedan N» con el intervalo del goteo — y si el goteo está desactivado
+  (`vectorize_interval_ms = 0`), lo dice explícitamente en vez de dejar un
+  contador muerto. El polling se mantiene con pendientes > 0 para que el
+  contador se mantenga vivo y atrape el arranque de la próxima tanda.
+- Fuentes: `src/ingest/progress.ts` (lo publica `runBackfill`) y
+  `src/memory/vector-progress.ts` (lo publica `vectorizePending`):
+  singletons de proceso con begin/end por profundidad (pasadas/tandas
+  solapadas no se pisan; un fallo queda como error visible y no deja el
+  indicador colgado en «activo»). Cubren los caminos DENTRO del proceso del
+  hub: arranque, dashboard y corridas del curador. `amh ingest`,
+  `amh vectorize` y `amh reindex` desde CLI corren en proceso aparte (el
+  hub está parado): su indicador es la consola, que ya loguea el progreso.
+
+## Sin publicar — Primera puesta en marcha: el modelo se elige ANTES de indexar, y los cambios de embeddings se aplican sin reiniciar
+
+Tres arreglos del flujo de arranque en un hub nuevo:
+
+- **Gate de primera vez**: `amh start` con el hub vacío (sin records, raws ni
+  tracks) deja la ingesta automática **en pausa** y avisa cómo elegir el
+  modelo y arrancar la ingesta (`/ui/estado`). Antes, el hub empezaba a
+  ingerir y vectorizar con el modelo default en silencio, y cambiar de modelo
+  después obligaba a un `amh reindex` que tiraba todo ese trabajo.
+- **Modelo directo en hub pristine**: guardar un modelo distinto en
+  `/ui/config` → Embeddings con el hub vacío lo aplica **al instante** (config
+  + sello `index_meta` + DDL de dimensión si hace falta; sin filas el DDL es
+  barato y seguro). Con datos, el cambio sigue quedando *pendiente* hasta
+  `amh reindex` (D4: no mezclar vectores de dos modelos).
+- **Provider dinámico** (`DynamicEmbeddingProvider`): el hub ya no captura
+  una instancia única del provider al arrancar. Lo resuelve de
+  `config.embedding` en cada uso (cacheado por snapshot), así que cambiar el
+  proveedor local↔http, la URL o el modelo **no exige reiniciar** — antes el
+  proceso seguía indexando con el provider viejo hasta el próximo reinicio.
+  Los asserts D4 (`MemoryService`, `assertEmbeddingSealed`) sincronizan con
+  `refresh()` antes de comparar.
+- **Progreso visible de la ingesta**: `runBackfill` loguea por fuente y
+  progreso intermedio (throttled ~10 s) en los cuatro caminos (arranque,
+  botón de `/ui/estado`, `amh ingest`, corridas del curador). Una ingesta
+  grande ya no parece colgada.
+
+## Sin publicar — `npm run dev` con `.env` local (data dir aislado de producción)
+
+El script `dev` ahora es `tsx --env-file-if-exists=.env src/cli.ts`: si existe
+un `.env` local (gitignoreado), sus variables (p. ej.
+`AMH_DATA_DIR=.data`) se cargan solas. Así el desarrollo puede apuntar a un
+data dir propio sin pisar la instancia de producción (default
+`~/.local/share/agent-memory-hub`), y quien no tiene `.env` obtiene el
+comportamiento de siempre. El template versionado es **`.env.example`**
+(`cp .env.example .env`). Requiere Node ≥ 22.9 (`--env-file-if-exists`);
+`engines` actualizado en consecuencia.
+
+## Sin publicar — Seguridad: clave del operador con sesiones, tokens MCP múltiples y bind LAN/Tailscale
+
+Tres piezas de seguridad que aplican a **cualquier instalación** (no dependen
+de un stack particular):
+
+- **Clave del operador + sesiones** (`src/auth/index.ts`, `config.auth`):
+  la primera vez que se abre la UI (sin clave asignada) todo `/ui` redirige a
+  una pantalla de alta (`/ui/setup`) para asignar una clave (mín. 8 chars,
+  hash **scrypt** con salt; nunca se guarda en claro). Después cada acceso
+  crea una **sesión** (cookie HttpOnly `amh_session`, id opaco, TTL
+  **deslizante** configurable 5 min..30 días, default 24 h). Al vencer —o al
+  cerrar el navegador (cookie sin Max-Age) o al pulsar «Cerrar sesión»— la
+  próxima request pide la clave de nuevo (`/ui/login`). Cambiar la clave
+  invalida todas las sesiones. Las sesiones viven en memoria: reiniciar el
+  hub las cierra a todas. El token `server.token` sigue funcionando como
+  credencial legacy (bearer/cookie/`?token=`).
+- **Tokens de autenticación MCP** (`config.server.mcp_tokens`): nueva
+  pestaña **Acceso** en `/ui/config` para generar tokens por agente
+  (prefijo `amh_`, se muestran una vez al crearse) y revocarlos
+  individualmente. `/mcp` acepta el token maestro **o** cualquiera de la
+  lista; la lista se re-lee por request, así que alta/baja aplican sin
+  reiniciar.
+- **Bind LAN / Tailscale**: `resolveUiBind` acepta binds no-loopback cuando
+  hay auth (token **o** clave asignada) — antes solo el token. El bind se
+  edita desde `/ui/config?tab=acceso` (host/puerto; requiere reiniciar) y
+  `amh start` imprime las URLs alcanzables de cada interfaz. Un bind
+  expuesto exige credencial en `/mcp` aunque no haya tokens
+  (`requireAuth`): la clave protege la UI, pero los clientes MCP no pueden
+  usarla, así que un `/mcp` abierto en la red sin token sería un agujero.
+  Con auth activa y bind no-loopback no hay chequeo implícito de
+  `Host`/`Origin` (mismo criterio que el wildcard: enumerar los hosts LAN
+  de los clientes es frágil; la auth protege).
+
+Tests: `test/security-auth.test.ts` (24 casos: hash scrypt, TTL deslizante
+con reloj inyectado, flujo HTTP completo alta→sesión→vencimiento→login→
+logout con CSRF, tokens MCP en el handler, `requireAuth`, resolveUiBind y
+bindAllowlists). Suite hermética **659/659**.
+
 ## Sin publicar — reglas de uso de la memoria auto-generadas (MCP `instructions` + `amh memory-file` + guía en la UI)
 
 La convención de uso que el agente necesita (buscar antes de afirmar, qué

@@ -102,9 +102,31 @@ async function postJson(
     }
     throw new ToolError(
       "curator_unavailable",
-      `${what}: ${err instanceof Error ? err.message : String(err)}`,
+      `${what}: ${describeError(err)}`,
     );
   }
+}
+
+/**
+ * Descripción de un error de red con su cadena de causas. El fetch de
+ * undici falla con `fetch failed` pelado y el motivo real (ENOTFOUND,
+ * ECONNREFUSED, certificado, proxy) vive en `err.cause`: sin desplegarlo,
+ * el operador no puede diagnosticar nada (p. ej. "¿el hub tiene salida a
+ * internet? ¿hace falta proxy?").
+ */
+function describeError(err: unknown): string {
+  const parts: string[] = [];
+  let cur: unknown = err;
+  // Cadena acotada: message + code de cada nivel (máx. 3 errores encadenados).
+  while (cur instanceof Error && parts.length < 6) {
+    const msg = cur.message || String(cur);
+    if (msg && !parts.includes(msg)) parts.push(msg);
+    const code = (cur as NodeJS.ErrnoException).code;
+    if (typeof code === "string" && !parts.includes(code)) parts.push(code);
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  if (parts.length === 0) return String(err);
+  return parts.join(": ");
 }
 
 function chatContent(response: unknown): string {

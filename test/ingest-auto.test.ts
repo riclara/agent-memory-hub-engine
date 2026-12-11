@@ -8,6 +8,7 @@ import { type Store } from "../src/db/store.js";
 import { openTestStore } from "./helpers/store-template.js";
 import { ensureDefaults, getConfig, setConfig, validateConfig } from "../src/config.js";
 import {
+  esHubVacio,
   readIngestPolicy,
   runAutoIngest,
 } from "../src/ingest/index.js";
@@ -95,6 +96,34 @@ describe("config.ingest: política persistida", () => {
     const v = await validateConfig(store.pg);
     expect(v.ok).toBe(false);
     expect(v.errors.join(" ")).toContain("window_days");
+  });
+});
+
+describe("esHubVacio: gate de la primera puesta en marcha", () => {
+  it("un hub recién creado está vacío", async () => {
+    expect(await esHubVacio(store.pg)).toBe(true);
+  });
+
+  it("ingerir raws lo saca del estado 'primera vez'", async () => {
+    await seedPiSession("/proj/a", "s1", "2026-12-01T10:00:00Z");
+    const r = await runAutoIngest({
+      pg: store.pg,
+      embeddings,
+      dataDir: path.join(home, "data"),
+      home,
+    });
+    expect(r.ingest?.ingested ?? 0).toBeGreaterThan(0);
+    expect(await esHubVacio(store.pg)).toBe(false);
+  });
+
+  it("un record creado a mano también cuenta como hub con memoria", async () => {
+    const [vec] = await embeddings.embed(["algo"]);
+    await store.pg.query(
+      `INSERT INTO records (id, type, state, text, keywords, embedding, created_by)
+       VALUES ($1, 'fact', 'learning', 'algo', '{}', $2::vector, 'test')`,
+      [crypto.randomUUID(), `[${Array.from(vec).join(",")}]`],
+    );
+    expect(await esHubVacio(store.pg)).toBe(false);
   });
 });
 

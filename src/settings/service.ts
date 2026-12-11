@@ -6,12 +6,18 @@
 // (`validate*Value`) y se persiste en la tabla `config`; no toca
 // embeddings (cambiarlos exige reindexación, D4) ni el bind del server.
 import type { PGlite } from "@electric-sql/pglite";
+import { randomUUID } from "node:crypto";
 import {
   getConfig,
   setConfig,
   validateCuratorValue,
   validateDecisionValue,
   validateScheduleValue,
+  validateServerValue,
+  validateAuthValue,
+  generateMcpToken,
+  listMcpTokens,
+  type McpTokenEntry,
 } from "../config.js";
 import { CURATOR_MAX_TIMEOUT_MS } from "../curator/types.js";
 import {
@@ -20,6 +26,7 @@ import {
 } from "../curator/providers.js";
 import { ToolError } from "../memory/errors.js";
 import { vectorStats } from "../memory/vectorize.js";
+import { currentDim, migrateDimension } from "../db/reindex.js";
 import { EMBED_MODEL_DIMS } from "../embeddings/rerank-models.js";
 import {
   DEFAULT_INGEST,
@@ -27,6 +34,11 @@ import {
   validateIngestValue,
   validateSearchValue,
 } from "../config.js";
+import {
+  DEFAULT_SESSION_TTL_MS,
+  MIN_SESSION_TTL_MS,
+  MAX_SESSION_TTL_MS,
+} from "../auth/index.js";
 import {
   listModels,
   probeCurator as runCuratorProbe,
@@ -70,6 +82,28 @@ export interface DecisionSettings {
 export interface ScheduleSettings {
   cron: string;
   enabled: boolean;
+  /** Cron aparte para las tareas narrativas (estados/tracks/profile). */
+  narrative: { cron: string; enabled: boolean };
+}
+
+/** Tokens MCP visibles en la UI (`config.server.mcp_tokens`). */
+export type McpTokenView = McpTokenEntry;
+
+/** Estado de la clave/sesiones (`config.auth`). La clave nunca se expone. */
+export interface AuthSettings {
+  passwordConfigured: boolean;
+  session_ttl_ms: number;
+}
+
+/**
+ * Exposición de red + tokens (`config.server`). `hasToken`: hay token maestro
+ * configurado (el valor nunca se serializa hacia el cliente).
+ */
+export interface AccessSettings {
+  host: string;
+  port: number;
+  hasToken: boolean;
+  mcpTokens: McpTokenView[];
 }
 
 /** Política de captura de transcripts + retención (`config.ingest`). */
@@ -100,6 +134,8 @@ export interface LastCuratorJob {
   started_at: Date | null;
   finished_at: Date | null;
   error: string | null;
+  /** Tareas que pidió la corrida (payload.tareas); null si es anterior. */
+  tareas: string[] | null;
 }
 
 export interface SettingsSnapshot {
@@ -117,6 +153,8 @@ export interface SettingsSnapshot {
   decision: DecisionSettings;
   schedule: ScheduleSettings;
   ingest: IngestSettings;
+  auth: AuthSettings;
+  access: AccessSettings;
   search: {
     min_similarity: number;
     rerank: { enabled: boolean; model_id: string; candidates: number };
@@ -334,14 +372,30 @@ export class SettingsService {
     const ingest = (await getConfig(this.pg, "ingest")) as
       | Partial<IngestSettings>
       | null;
+    const auth = (await getConfig(this.pg, "auth")) as {
+      password_hash?: string | null;
+      session_ttl_ms?: number;
+    } | null;
+    const server = (await getConfig(this.pg, "server")) as {
+      host?: string;
+      port?: number;
+      token?: string | null;
+    } | null;
 
     const job = await this.pg.query<LastCuratorJob>(
-      `SELECT id::text AS id, status, scheduled_at, started_at, finished_at, error
+      `SELECT id::text AS id, status, scheduled_at, started_at, finished_at, error,
+              payload->'tareas' AS tareas
        FROM jobs
        WHERE kind = 'curate'
        ORDER BY coalesce(finished_at, started_at, scheduled_at) DESC
        LIMIT 1`,
     );
+    const lastJob: LastCuratorJob | null = job.rows[0] ?? null;
+    if (lastJob !== null) {
+      lastJob.tareas = Array.isArray(lastJob.tareas)
+        ? (lastJob.tareas as unknown[]).map(String)
+        : null;
+    }
 
     return {
       embedding: {
@@ -379,6 +433,30 @@ export class SettingsService {
       schedule: {
         cron: schedule?.cron ?? "0 3 * * *",
         enabled: schedule?.enabled ?? false,
+        narrative: {
+          cron:
+            (schedule as { narrative?: { cron?: string } } | null)?.narrative
+              ?.cron ?? "0 4 * * *",
+          enabled:
+            (schedule as { narrative?: { enabled?: unknown } } | null)
+              ?.narrative?.enabled === true,
+        },
+      },
+      auth: {
+        passwordConfigured:
+          typeof auth?.password_hash === "string" &&
+          auth.password_hash.length > 0,
+        session_ttl_ms:
+          typeof auth?.session_ttl_ms === "number"
+            ? auth.session_ttl_ms
+            : DEFAULT_SESSION_TTL_MS,
+      },
+      access: {
+        host: server?.host ?? "127.0.0.1",
+        port: server?.port ?? 8787,
+        hasToken:
+          typeof server?.token === "string" && server.token.trim().length > 0,
+        mcpTokens: listMcpTokens(server),
       },
       ingest: {
         enabled: ingest?.enabled ?? DEFAULT_INGEST.enabled,
@@ -799,7 +877,7 @@ export class SettingsService {
     };
   }
 
-  /** Guarda el horario del curador (cron + enabled). */
+  /** Guarda el horario del curador (cron + enabled). Conserva `narrative`. */
   async updateSchedule(input: ScheduleUpdateInput): Promise<void> {
     const current =
       ((await getConfig(this.pg, "schedule")) as ScheduleConfig | null) ?? {};
@@ -807,6 +885,29 @@ export class SettingsService {
       ...current,
       cron: text(input.cron),
       enabled: truthy(input.enabled),
+    };
+    const errors = validateScheduleValue(next);
+    if (errors.length > 0) throw validationError(errors);
+    await setConfig(this.pg, "schedule", next);
+  }
+
+  /**
+   * Guarda el horario NARRATIVO (cron aparte para estados/tracks/profile).
+   * Conserva el cron principal: son dos forms distintos en /ui/config.
+   */
+  async updateNarrativeSchedule(input: ScheduleUpdateInput): Promise<void> {
+    const current =
+      ((await getConfig(this.pg, "schedule")) as
+        | (ScheduleConfig & {
+            narrative?: { cron?: string; enabled?: boolean };
+          })
+        | null) ?? {};
+    const next = {
+      ...current,
+      narrative: {
+        cron: text(input.cron),
+        enabled: truthy(input.enabled),
+      },
     };
     const errors = validateScheduleValue(next);
     if (errors.length > 0) throw validationError(errors);
@@ -906,10 +1007,17 @@ export class SettingsService {
       delete next.url;
       delete next.timeout_ms;
     }
-    // Cambio de modelo: NO se aplica en vivo (el sello rechazaría escrituras
-    // hasta re-vectorizar todo). Se registra como `embedding_next` y
+    // Cambio de modelo: en un hub con datos NO se aplica en vivo (el sello
+    // rechazaría escrituras hasta re-vectorizar todo; mezclar vectores de dos
+    // modelos da resultados basura, D4). Se registra como `embedding_next` y
     // `amh reindex` lo aplica con el hub parado.
+    //
+    // EXCEPCION — primera puesta en marcha: si el hub no tiene ninguna fila
+    // (records/raws/tracks), no hay vectores que invalidar y aplazar el
+    // cambio sólo obliga al usuario a parar el hub para un `amh reindex` de
+    // una base vacía. Ahí se aplica DIRECTO (y se actualiza el sello).
     const activo = String(current.model_id ?? "");
+    let aplicadoDirecto: { model_id: string; dim: number } | null = null;
     if (input.modelId !== undefined && input.modelId !== "") {
       if (input.modelId === activo) {
         // Elegir el modelo que ya está activo descarta un cambio pendiente.
@@ -925,12 +1033,61 @@ export class SettingsService {
             `modelo desconocido: ${input.modelId}. Si es un modelo remoto, elegilo desde «Detectar modelos del servidor».`,
           ]);
         }
-        next.embedding_next = { model_id: input.modelId, dim };
+        if (await this.esPristino()) {
+          // Hub pristine: si la dimensión del modelo nuevo difiere de la
+          // columna (vector(384)/vector(1024)), hay que migrar el esquema.
+          // Sin filas el DDL es barato y seguro (es lo que hace `amh
+          // reindex`, pero sin datos que re-embeber).
+          const dimActual = await currentDim(this.pg);
+          if (dimActual !== null && dimActual !== dim) {
+            await migrateDimension(this.pg, dim);
+            // Sin filas, restituir NOT NULL es seguro (reindex lo hace tras
+            // re-embeber; acá no hay nada que embeber).
+            await this.pg.query(
+              "ALTER TABLE raw_entries ALTER COLUMN embedding SET NOT NULL",
+            );
+            await this.pg.query(
+              "ALTER TABLE records ALTER COLUMN embedding SET NOT NULL",
+            );
+          }
+          next.model_id = input.modelId;
+          next.dim = dim;
+          delete next.embedding_next;
+          aplicadoDirecto = { model_id: input.modelId, dim };
+        } else {
+          next.embedding_next = { model_id: input.modelId, dim };
+        }
       }
     }
     const errors = validateEmbeddingValue(next);
     if (errors.length > 0) throw validationError(errors);
     await setConfig(this.pg, "embedding", next);
+    if (aplicadoDirecto !== null) {
+      // El sello tiene que matchear al provider que va a escribir a
+      // continuación (assertEmbeddingSealed compara index_meta contra la
+      // config). Sin filas no hay nada que re-vectorizar: el sello nuevo es
+      // verdadero por vacío.
+      await this.pg.query(
+        `INSERT INTO index_meta (id, model_id, dim) VALUES (1, $1, $2)
+         ON CONFLICT (id) DO UPDATE
+           SET model_id = EXCLUDED.model_id, dim = EXCLUDED.dim`,
+        [aplicadoDirecto.model_id, aplicadoDirecto.dim],
+      );
+    }
+  }
+
+  /**
+   * Hub sin datos en NINGUNA capa: conditionante para aplicar un cambio de
+   * modelo directamente (ver updateEmbedding). Basta una fila en cualquier
+   * capa para que el cambio quede aplazado.
+   */
+  private async esPristino(): Promise<boolean> {
+    const r = await this.pg.query<{ n: number }>(
+      `SELECT (SELECT count(*) FROM records)::int
+            + (SELECT count(*) FROM raw_entries)::int
+            + (SELECT count(*) FROM topic_tracks)::int AS n`,
+    );
+    return Number(r.rows[0]?.n ?? 0) === 0;
   }
 
   async updateIngest(input: IngestUpdateInput): Promise<void> {
@@ -962,5 +1119,95 @@ export class SettingsService {
     const errors = validateIngestValue(next);
     if (errors.length > 0) throw validationError(errors);
     await setConfig(this.pg, "ingest", next);
+  }
+
+  // --- Acceso y seguridad (config.auth + config.server) -----------------
+
+  /**
+   * TTL de las sesiones de la UI (ms, deslizante). Se valida contra los
+   * mismos límites que `validateAuthValue` y `src/auth`.
+   */
+  async updateSessionTtl(ttlMs: unknown): Promise<void> {
+    const current =
+      ((await getConfig(this.pg, "auth")) as Record<string, unknown> | null) ??
+      {};
+    const n =
+      typeof ttlMs === "number" ? ttlMs : Number(String(ttlMs ?? "").trim());
+    if (
+      !Number.isFinite(n) ||
+      !Number.isInteger(n) ||
+      n < MIN_SESSION_TTL_MS ||
+      n > MAX_SESSION_TTL_MS
+    ) {
+      throw validationError([
+        `La duración de sesión debe ser un entero entre ${MIN_SESSION_TTL_MS} y ${MAX_SESSION_TTL_MS} ms (5 min .. 30 días)`,
+      ]);
+    }
+    const next = { ...current, session_ttl_ms: n };
+    const errors = validateAuthValue(next);
+    if (errors.length > 0) throw validationError(errors);
+    await setConfig(this.pg, "auth", next);
+  }
+
+  /** Crea un token MCP nuevo y lo persiste. Devuelve la entrada creada. */
+  async addMcpToken(name?: string): Promise<McpTokenView> {
+    const current =
+      ((await getConfig(this.pg, "server")) as Record<string, unknown> | null) ??
+      {};
+    const entry: McpTokenView = {
+      id: randomUUID(),
+      name: text(name).slice(0, 80),
+      token: generateMcpToken(),
+      created_at: Date.now(),
+    };
+    const tokens = listMcpTokens(current);
+    if (tokens.length >= 50) {
+      throw validationError(["máximo 50 tokens MCP; revocá uno antes de crear otro"]);
+    }
+    const next = { ...current, mcp_tokens: [...tokens, entry] };
+    const errors = validateServerValue(next);
+    if (errors.length > 0) throw validationError(errors);
+    await setConfig(this.pg, "server", next);
+    return entry;
+  }
+
+  /** Revoca un token MCP por id. */
+  async removeMcpToken(id: string): Promise<boolean> {
+    const current =
+      ((await getConfig(this.pg, "server")) as Record<string, unknown> | null) ??
+      {};
+    const tokens = listMcpTokens(current);
+    const kept = tokens.filter((t) => t.id !== id);
+    if (kept.length === tokens.length) return false;
+    const next = { ...current, mcp_tokens: kept };
+    const errors = validateServerValue(next);
+    if (errors.length > 0) throw validationError(errors);
+    await setConfig(this.pg, "server", next);
+    return true;
+  }
+
+  /**
+   * Host/puerto del bind (`config.server`). NO aplica en caliente: el bind se
+   * resuelve al arrancar, así que el cambio exige reiniciar el hub. Se valida
+   * contra `validateServerValue` sobre la config mergeada (host/port son
+   * obligatorios ahí).
+   */
+  async updateAccess(input: { host?: unknown; port?: unknown }): Promise<void> {
+    const current =
+      ((await getConfig(this.pg, "server")) as Record<string, unknown> | null) ??
+      {};
+    const host = text(input.host);
+    const portRaw = text(input.port);
+    const port = Number(portRaw);
+    const errors: string[] = [];
+    if (!host) errors.push("El host es obligatorio (127.0.0.1, 0.0.0.0 o una IP)");
+    if (!/^\d+$/.test(portRaw) || !Number.isInteger(port) || port < 1 || port > 65535) {
+      errors.push("El puerto debe ser un entero entre 1 y 65535");
+    }
+    if (errors.length > 0) throw validationError(errors);
+    const next = { ...current, host, port };
+    const serverErrors = validateServerValue(next);
+    if (serverErrors.length > 0) throw validationError(serverErrors);
+    await setConfig(this.pg, "server", next);
   }
 }

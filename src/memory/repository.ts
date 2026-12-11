@@ -100,6 +100,12 @@ export interface MemoryRepository {
   listReviewItems(status: ReviewStatus, limit: number): Promise<ReviewItemRow[]>;
   countReviewItems(status: ReviewStatus): Promise<number>;
   /**
+   * Raws que el curador todavía no destiló: los posteriores al watermark
+   * `(created_at, id)` de `curator_state`. Sin watermark, todos los raws
+   * están pendientes (la primera pasada los toma desde el inicio).
+   */
+  countPendingRaws(): Promise<number>;
+  /**
    * Foto de los contadores de la pirámide, en UNA query. La usa el
    * dashboard (`/ui/estado`) para el onboarding: sin esto habría que
    * listar tablas enteras solo para mostrar "todavía no hay nada".
@@ -1219,9 +1225,22 @@ export class PgMemoryRepository implements MemoryRepository {
     return Number(res.rows[0].n);
   }
 
+  async countPendingRaws(): Promise<number> {
+    const res = await this.exec.query<{ n: number }>(`SELECT count(*)::int AS n
+       FROM raw_entries r
+       WHERE NOT EXISTS (
+         SELECT 1 FROM curator_state cs
+         WHERE cs.key = 'watermark'
+           AND (r.created_at, r.id) <=
+             ((cs.value->>'at')::timestamptz, (cs.value->>'id')::uuid)
+       )`);
+    return Number(res.rows[0].n);
+  }
+
   async getStats(): Promise<MemoryStats> {
     const res = await this.exec.query<{
       raws: number;
+      raws_pending: number;
       records: number;
       tracks: number;
       review_pending: number;
@@ -1231,6 +1250,13 @@ export class PgMemoryRepository implements MemoryRepository {
     }>(
       `SELECT
          (SELECT count(*) FROM raw_entries)::int AS raws,
+         (SELECT count(*) FROM raw_entries r
+          WHERE NOT EXISTS (
+            SELECT 1 FROM curator_state cs
+            WHERE cs.key = 'watermark'
+              AND (r.created_at, r.id) <=
+                ((cs.value->>'at')::timestamptz, (cs.value->>'id')::uuid)
+          ))::int AS raws_pending,
          (SELECT count(*) FROM records)::int AS records,
          (SELECT count(*) FROM topic_tracks)::int AS tracks,
          (SELECT count(*) FROM review_items WHERE status = 'pending')::int AS review_pending,
@@ -1241,6 +1267,7 @@ export class PgMemoryRepository implements MemoryRepository {
     const r = res.rows[0];
     return {
       raws: Number(r.raws),
+      pendingRaws: Number(r.raws_pending),
       records: Number(r.records),
       tracks: Number(r.tracks),
       reviewPending: Number(r.review_pending),

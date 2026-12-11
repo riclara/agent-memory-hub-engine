@@ -345,7 +345,10 @@ async function runCuratorInner(
   // MCP, o dos agentes a la vez), se falla con un error accionable en vez de
   // duplicar la destilación. El candado real es el índice de la migración 013.
   const jobId = await root.createJob("curate");
-  await root.markJobRunning(jobId);
+  // Trazabilidad: qué tareas pidió ESTA corrida queda en el payload del job
+  // (lo conserva `markJobDone` al fusionar el resumen), así «Última corrida»
+  // distingue una corrida de destilado de una corrida narrativa.
+  await root.markJobRunning(jobId, { tareas: [...tareas] });
 
   const resumen: CuratorSummary = {
     raw_procesados: 0,

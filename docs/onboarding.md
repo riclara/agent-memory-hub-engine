@@ -5,10 +5,12 @@ conectado a tu agente, con una memoria creada y recuperable. Cada paso trae
 **la salida esperada**; si no coincide, pará ahí (hay tabla de diagnóstico al
 final).
 
-> **Estado real hoy (v0.2.1).** La herramienta existe y funciona, pero la
-> **captura automática no está implementada**: la memoria la crea el agente
-> llamando tools (`remember` / `capture`). Este documento deja funcionando
-> exactamente eso. Lo que falta para el "un comando y listo" está al final.
+> **Estado real hoy.** La herramienta existe y funciona de punta a punta:
+> el agente crea memoria con tools (`remember` / `capture`), la **captura
+> automática de transcripts** corre sola al arrancar (lee los `.jsonl` que
+> el agente ya escribe, sin hooks) y la convención de uso se genera con
+> `amh memory-file` (o llega sola vía MCP `instructions`). Lo que falta
+> para el "un comando y listo" está al final.
 
 ---
 
@@ -20,7 +22,7 @@ final).
 | ✅ 12 tools MCP disponibles para el agente | `remember`, `capture`, `search`, `get`, `read`, `feedback`, `set_state`, `update_record`, `list_tracks`, `review_queue`, `resolve_review`, `run_curator` |
 | ✅ Búsqueda híbrida (vector + texto) y UI de revisión | `/ui/records`, `/ui/search`, `/ui/review` |
 | ✅ Curador (destilado, tracks, profile) — opcional, necesita un LLM | `/ui/config` |
-| ❌ Captura automática de transcripts | pendiente (`amh ingest`) |
+| ✅ Captura automática de transcripts (sin hooks, `.jsonl` existentes) | corre al arrancar; `amh ingest --backfill` a demanda |
 | ❌ Comando para escribir memoria desde la terminal | pendiente (`amh remember "..."`) |
 | ❌ Paquete publicado en npm | el nombre está ocupado por otro proyecto |
 
@@ -65,10 +67,16 @@ goteo (en minutos), vectores por tanda, y dónde se calculan.
 Hay una distinción que el formulario respeta:
 
 - **Cambiar dónde se calculan** (local ↔ servidor propio) con el **mismo
-  modelo**: no requiere reindexar, los vectores son compatibles.
-- **Cambiar de modelo**: queda *pendiente* y se aplica con
-  `amh reindex` (hub parado). Hasta entonces el hub sigue con el modelo activo
-  y la UI muestra el aviso.
+  modelo**: no requiere reindexar, los vectores son compatibles. El cambio
+  se aplica **sin reiniciar** (el hub resuelve el provider de la config en
+  cada uso).
+- **Cambiar de modelo** con el hub **ya con datos**: queda *pendiente* y se
+  aplica con `amh reindex` (hub parado). Hasta entonces el hub sigue con el
+  modelo activo y la UI muestra el aviso.
+- **Cambiar de modelo en la primera puesta en marcha** (hub vacío: sin
+  records, raws ni tracks): se aplica **directo al guardar**, sin reindexar
+  (no hay vectores que invalidar) y sin reiniciar. Es el camino pensado para
+  elegir el modelo antes de la primera ingesta.
 
 El progreso se ve en **`/ui/config` → Embeddings** (por capa, con lo que falta)
 y el ritmo se ajusta con `config.embedding.vectorize_batch` (0 = apagado) y
@@ -144,18 +152,26 @@ amh start
 ```
 Hub listo en /home/<vos>/.local/share/agent-memory-hub (UI /ui + MCP /mcp)
 Schedule del curador desactivado (activalo en /ui/config)
-Hub HTTP en http://127.0.0.1:8787 — UI /ui, MCP /mcp (sin token: bind loopback)
+Hub HTTP en http://127.0.0.1:8787 — UI /ui, MCP /mcp (sin auth: bind loopback)
+· Primer acceso: abrí la UI para asignar la clave del operador (/ui/setup)
 Ctrl-C para salir.
 ```
+
+Abrí `http://127.0.0.1:8787/ui`: la primera vez te va a pedir **asignar una
+clave** (pantalla de alta). Después, cada sesión vence (default 24 h) o se
+cierra y vuelve a pedirla.
 
 En otra terminal:
 
 ```sh
-curl -fsS http://127.0.0.1:8787/ui -o /dev/null && echo UI-OK
+curl -fsS http://127.0.0.1:8787/ui/setup -o /dev/null && echo UI-OK
 ```
 
-> Sin token el hub **fuerza** `127.0.0.1`. Para exponerlo a la LAN hace falta
-> `amh config set server '{"host":"0.0.0.0","token":"..."}'`.
+> Sin clave ni token el hub **fuerza** `127.0.0.1`. Para exponerlo a la LAN
+> o Tailscale, asigná la clave en la UI y poné `host: "0.0.0.0"` en
+> `/ui/config?tab=acceso` (o `amh config set server '{"host":"0.0.0.0"}'`)
+> y reiniciá. Los agentes se conectan al MCP con sus propios tokens
+> (`/ui/config?tab=acceso` → «Tokens de autenticación»).
 > Si ya tenés otro hub corriendo sobre el mismo data dir, el arranque falla con
 > `StoreLockedError` (un solo dueño por directorio).
 
@@ -290,15 +306,22 @@ amh curate --tareas destilar,reconciliar --timeout-ms 600000
 | Encontró algo que lo contradice | `feedback` con `contradicts` + `contradice_id` |
 | Vos, 30 segundos al día | `/ui` → badge "Pendiente de revisión" → `/ui/review` |
 
-### La convención de uso que le das al agente (se pega **a mano**)
+### La convención de uso que le das al agente (generada, no a mano)
 
-**Hoy nada genera esto.** El hub no escribe ni lee archivos de reglas
-(`grep AGENTS.md src/` → 0 resultados); la sección de memoria
-generada (`<!-- amh:memory -->`) todavía no existe. Hasta que exista,
-pegá este bloque en el `AGENTS.md` del proyecto (pi, Codex) o en
-`CLAUDE.md` (Claude Code). Va en inglés porque así se escriben las reglas
-de agente; los nombres de argumentos se mantienen tal cual los expone el
-schema de cada tool.
+La genera un único punto (`src/mcp/agent-rules.ts`) desde las tools y los
+enums **reales** del contrato, y tres superficies lo consumen:
+
+1. **MCP `instructions`**: el `initialize` del servidor lleva el bloque —
+   Claude Code y Codex lo inyectan al modelo solos. **pi no** lo inyecta,
+   por eso existe 2.
+2. **`amh memory-file`**: escribe el bloque en `AGENTS.md` (`--harness ag`)
+   o `CLAUDE.md` (`--harness claude`), idempotente por marcadores
+   `<!-- amh:memory:start/end -->` (no pisa el resto del archivo).
+   `--check` sale 1 si quedó desactualizado (para CI). No necesita el hub
+   prendido.
+3. **La UI**: `/ui/estado` paso 3 muestra la guía + el comando.
+
+El bloque (inglés, porque así se escriben las reglas de agente) es este:
 
 ```markdown
 ## Project memory (MCP: `amh`)
@@ -340,9 +363,8 @@ instead of inventing it.
 Los nombres `search`, `get`, `remember`, `capture`, `feedback`, `list_tracks` y
 `read`, los `tipo` (`fact`/`event`/`instruction`/`preference`/`decision`/`link`)
 y los estados `learning`/`backed`/`verified`/`disputed`/`debunked` son los
-reales del contrato (`src/mcp/tools.ts` y `src/memory/types.ts`). Si alguno
-cambia, este bloque queda desactualizado: es una de las razones por las que
-conviene convertirlo en un archivo generado (`amh memory-file`, pendiente).
+reales del contrato (`src/mcp/tools.ts` y `src/memory/types.ts`): el bloque
+se **genera** de ahí, así que no se desactualiza cuando cambia el contrato.
 
 ---
 
@@ -355,7 +377,7 @@ conviene convertirlo en un archivo generado (`amh memory-file`, pendiente).
 | `curl /mcp` → 406 | falta `Accept: application/json, text/event-stream` | agregar el header |
 | `StoreLockedError` | otro proceso con el mismo data dir | pararlo (es un solo dueño) o usar otro `--data-dir` |
 | `Validación fallida, el hub no arranca` | `index_meta` no matchea el modelo de `config.embedding` | `amh doctor`; no mezclar modelos en un índice |
-| El agente "no se acuerda" | nunca llamó `search`/`remember` | ver §6 (¿está conectado?) y §9 (convención de uso, se pega a mano) |
+| El agente "no se acuerda" | nunca llamó `search`/`remember` | ver §6 (¿está conectado?) y §9 (convención de uso: `amh memory-file`) |
 | El curador no corre | `schedule.enabled=false` o falta `curator.url` | `/ui/config` |
 | Record creado pero no aparece en tracks/profile | el curador no corrió todavía | `amh curate --tareas tracks,profile` |
 | `search` trae lo correcto pero abajo en la lista | el ranking híbrido no desempata por relevancia | prender el rerank en `/ui/config` → Búsqueda (medido: R@5 50,1% → 64,3%, `docs/bench.md`) |
@@ -365,12 +387,5 @@ conviene convertirlo en un archivo generado (`amh memory-file`, pendiente).
 ## 11. Lo que falta para que el onboarding sea de 3 comandos
 
 1. **`amh remember "texto"`** — probar la memoria sin ningún agente.
-2. **`amh ingest`** — captura automática de `~/.pi/agent/sessions` y
-   `~/.claude/projects`. **Hoy hace detección + medición + plan, de solo
-   lectura** (no escribe); el diseño completo y la política para harness
-   nuevos está en [`ingesta.md`](ingesta.md).
-3. **`amh up`** — `init` + `start` + servicio en un paso.
-4. **Paquete publicado** (o `npx` desde el repo) para que el paso 2 sea una línea.
-5. **`amh memory-file`** — que escriba el bloque de §9 + la sección de memoria
-   del proyecto, idempotente entre marcadores, con un test que valide que los
-   nombres de tools y estados citados existen de verdad.
+2. **`amh up`** — `init` + `start` + servicio en un paso.
+3. **Paquete publicado** (o `npx` desde el repo) para que el paso 2 sea una línea.

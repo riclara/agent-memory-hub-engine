@@ -26,6 +26,10 @@ export async function assertEmbeddingSealed(
   pg: Pg,
   provider: EmbeddingProvider,
 ): Promise<EmbeddingConfig> {
+  // Provider dinámico (hub en marcha): sincronizar con la config vigente
+  // antes de comparar, si no un cambio reciente en /ui/config parece un
+  // mismatch.
+  await provider.refresh?.();
   const cfgRes = await pg.query<{ value: EmbeddingConfig }>(
     "SELECT value FROM config WHERE key = 'embedding'",
   );

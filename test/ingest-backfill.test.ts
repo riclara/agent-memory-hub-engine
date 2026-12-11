@@ -14,6 +14,7 @@ import {
   redactText,
   runBackfill,
   scanTranscripts,
+  getIngestProgress,
   type SourceSpec,
 } from "../src/ingest/index.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
@@ -220,6 +221,33 @@ describe("backfill: escribe, es idempotente y se reanuda", () => {
     expect(row.rows[0].source).toBe("session");
     expect(row.rows[0].session_id).toBe("s1");
     expect(row.rows[0].origin_event_id).toBe("u1");
+  });
+
+  it("loggea progreso mientras corre (una ingesta grande no parece colgada)", async () => {
+    await writePi("pi", "s1.jsonl", [
+      { type: "session", cwd: "/proj/a" },
+      piMsg("user", "u1", [textBlock("primera pregunta")]),
+      piMsg("assistant", "a1", [textBlock("primera respuesta")]),
+    ]);
+    const msgs: string[] = [];
+    const r = await runBackfill(
+      { pg: store.pg, embeddings },
+      {
+        sources: [spec(piAdapter, "pi")],
+        capChars: 6000,
+        log: (m) => msgs.push(m),
+      },
+    );
+    expect(r.ingested).toBe(1);
+    // Aviso por fuente + progreso intermedio durante la pasada.
+    expect(msgs.some((m) => m.includes("fuente pi"))).toBe(true);
+    expect(msgs.some((m) => m.includes("ingesta en curso"))).toBe(true);
+    // El singleton de progreso (lo lee la UI) también quedó actualizado y
+    // cerrado: la pasada terminó.
+    const p = getIngestProgress();
+    expect(p.active).toBe(false);
+    expect(p.ingested).toBe(1);
+    expect(p.turns).toBeGreaterThan(0);
   });
 
   it("redacta ANTES de guardar (el secreto no llega a la base)", async () => {

@@ -26,9 +26,20 @@ Docs completos en [`docs/`](docs/).
 - **Curador en background** (schedule o manual): destila, reconcilia y
   actualiza tracks/profile usando un LLM externo OpenAI-compatible
   (Qwen/DeepSeek) + decisiones tipadas (Jev) con umbrales de confianza.
+  Cron **aparte** para las tareas narrativas (baratas, gateadas por
+  novedad), cancelación cooperativa y trabajo en background visible en
+  la UI (banner «Última corrida» + indicadores de ingesta/vectorización).
 - **Interfaz web** para navegar las memorias como MD y **configurar los
   modelos y el horario del curador** desde `/ui/config` (URL, modelo,
   API key opcional, umbrales y cron), sin reiniciar el hub.
+- **Cambios de embeddings sin reiniciar**: el provider se resuelve de la
+  config en cada uso (local↔HTTP, URL o modelo). Con el hub vacío (primera
+  puesta en marcha) elegir el modelo se aplica al instante y la ingesta
+  automática queda en pausa hasta que elijas; con datos, el cambio queda
+  pendiente hasta `amh reindex` (nunca se mezclan vectores de dos modelos).
+- **Seguridad**: clave del operador con sesiones (hash scrypt, TTL
+  deslizante), tokens MCP múltiples por agente (revocables sin reiniciar),
+  bind LAN/Tailscale y protección anti-DNS-rebinding.
 
 ## Instalación
 
@@ -55,10 +66,13 @@ amh curate --tareas destilar,reconciliar --timeout-ms 60000
 amh doctor    # diagnostica todo
 ```
 
-Requiere Node >= 22 (probado en la LTS vigente).
+Requiere Node >= 22.9 (`npm run dev` usa `--env-file-if-exists`; probado en
+la LTS vigente). Para desarrollo con data dir aislado de producción: 
+`cp .env.example .env` (ahí va, p. ej., `AMH_DATA_DIR=.data`).
 
 La captura automática de transcripts (sin hooks, leyendo los `.jsonl` que
-el agente ya escribe) está diseñada en [`docs/ingesta.md`](docs/ingesta.md).
+el agente ya escribe) **corre sola al arrancar**; el diseño y la política
+de retención están en [`docs/ingesta.md`](docs/ingesta.md).
 
 Para dejarlo **como servicio** (instalación de producción, systemd,
 upgrade/rollback, backup): ver [`docs/produccion.md`](docs/produccion.md).
@@ -70,21 +84,39 @@ Un solo proceso (`amh start`) sirve dos superficies bajo `config.server`
   del contrato (`capture`, `remember`, `search`, `get`, `feedback`, …).
   `tools/list` publica el `inputSchema` completo (tipos, enums y
   `required`), y cualquier error de input vuelve como
-  `{ error: { code: "validation", message } }`. Auth bearer estático
-  (`config.server.token`); los clientes MCP envían
+  `{ error: { code: "validation", message } }`. Auth bearer: el token
+  maestro (`config.server.token`) **o cualquiera de los tokens MCP**
+  creados en `/ui/config?tab=acceso` (`config.server.mcp_tokens`, uno por
+  agente, revocables sin reiniciar). Los clientes MCP envían
   `Authorization: Bearer <token>`. `config.server.maxSessions` (opcional,
   default 100) limita las sesiones concurrentes.
 - **`/ui`** — **interfaz web**: navegar records, raws, topic tracks,
   profile, búsqueda híbrida y cola de revisión. `/ui/config` es la única
   superficie de escritura: modelos del curador (LLM OpenAI-compatible +
-  decision provider, con `api_key` opcional y botón "Probar conexión") y
-  horario (cron + enabled).
-  Los cambios de schedule se re-leen cada 30 s, sin reiniciar. Si hay
-  `token`, la exige (header `Authorization: Bearer`, cookie o `?token=`).
+  decision provider, con `api_key` opcional y botón "Probar conexión"),
+  horario (cron + enabled) y **Acceso** (clave del operador, duración de
+  sesión, tokens MCP y bind).
+  Los cambios de schedule se re-leen cada 30 s, sin reiniciar.
 
-**Sin token, el bind se fuerza a `127.0.0.1`** (loopback): ni `/ui` ni
-`/mcp` quedan expuestos en la red sin autenticación. Con token, se respeta
-el host configurado (la auth protege la exposición).
+**Seguridad de la UI (clave del operador)**: la primera vez que se abre la
+UI se muestra una pantalla de alta (`/ui/setup`) para asignar una clave
+(mín. 8 caracteres, guardada como hash scrypt en la base; no hay
+recuperación si se olvida). Después, cada acceso abre una **sesión**
+(cookie HttpOnly con TTL deslizante, default 24 h, configurable); cuando
+vence —o al cerrar el navegador o pulsar «Cerrar sesión»— la próxima
+request vuelve a pedir la clave (`/ui/login`). Cambiar la clave cierra
+todas las sesiones. El token maestro (`server.token`) sigue funcionando
+como credencial legacy (bearer/cookie/`?token=`).
+
+**Exposición en LAN / Tailscale**: el bind se configura en
+`/ui/config?tab=acceso` (o `config.server.host/port`, requiere reiniciar).
+`0.0.0.0` escucha en todas las interfaces (intranet, Tailscale); al
+arrancar, el hub imprime las URLs alcanzables de cada interfaz.
+**Sin auth (ni clave ni token), el bind se fuerza a `127.0.0.1`**
+(loopback): ni `/ui` ni `/mcp` quedan expuestos en la red sin
+autenticación. Con auth se respeta el host configurado, y un bind
+expuesto exige credencial en `/mcp` aunque no haya tokens (la clave
+protege la UI; los agentes necesitan su token MCP).
 
 **Protección anti-DNS-rebinding**: `/mcp` y `/ui` validan `Host`/`Origin`
 contra allowlists derivadas del bind resuelto (host configurado +
@@ -96,13 +128,14 @@ que exigen un token CSRF embebido en el formulario. Para proxies/túneles se ace
 un `Origin` same-origin (mismo authority que el `Host`) o loopback en
 cualquier puerto; si entrás por un hostname/TLS propio, agregá el origen
 a `server.allowed_origins` (o `AMH_ALLOWED_ORIGINS=...` al arrancar).
-Bind **wildcard** (`0.0.0.0`/`::`) con token: no hay chequeo implícito de
-`Host`/`Origin` (enumerar los hosts LAN de los clientes es frágil) — la
-protección es la auth bearer, que un rebinding no puede forjar. Sin token
-el bind se fuerza a loopback.
+Bind **wildcard** (`0.0.0.0`/`::`) con auth (token o clave): no hay
+chequeo implícito de `Host`/`Origin` (enumerar los hosts LAN/Tailscale de
+los clientes es frágil) — la protección es la auth bearer, que un rebinding
+no puede forjar. Sin auth el bind se fuerza a loopback.
 
-**Límites de la v1 (fase 2)**: sin TLS ni CORS (D2) — exponer en LAN
-exige token y, para cifrado, un proxy inverso delante. `npm install`
+**Límites de la v1 (fase 2)**: sin TLS ni CORS (D2) — exponer en LAN exige
+clave o token, y para cifrado conviene un proxy inverso delante (declará
+su `Origin` en `server.allowed_origins`). `npm install`
 ejecuta scripts de postinst de `onnxruntime-node` y `protobufjs`
 (necesarios para transformers.js); si tu entorno restringe
 `allowScripts`, habilita únicamente esos dos paquetes. El transporte

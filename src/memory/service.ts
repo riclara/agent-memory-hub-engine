@@ -873,6 +873,10 @@ export class MemoryService {
    * de vectorizar.
    */
   private async assertEmbedding(): Promise<void> {
+    // Provider dinámico: el snapshot puede estar viejo tras un cambio en
+    // /ui/config; sincronizar ANTES de comparar (si no, un cambio legítimo
+    // se reporta como mismatch).
+    await this.provider.refresh?.();
     const cfg = await this.repo.getConfigValue<{
       model_id: string;
       dim: number;

@@ -7,6 +7,8 @@
 import type { ReviewQueueItemDTO } from "../memory/reviews.js";
 import type { McpStats } from "../mcp/server.js";
 import type { IngestPlan } from "../ingest/index.js";
+import type { IngestProgressState } from "../ingest/progress.js";
+import type { VectorProgressState } from "../memory/vector-progress.js";
 import type { ReviewAction, ReviewActionType } from "../memory/types.js";
 import type {
   FeedbackNote,
@@ -1150,6 +1152,7 @@ export interface SettingsFormValues {
     low: string;
   };
   schedule?: { cron: string; enabled: boolean };
+  scheduleNarrative?: { cron: string; enabled: boolean };
   ingest?: {
     enabled: boolean;
     window_days: string;
@@ -1173,6 +1176,8 @@ export interface SettingsFormValues {
     rerank_candidates: string;
     rerank_model: string;
   };
+  /** Draft del bind (pestaña Acceso) para re-renderizar sin guardar. */
+  access?: { host: string; port: string; session_ttl_ms: string };
 }
 
 export interface SettingsFlash {
@@ -1213,6 +1218,7 @@ export const CONFIG_TABS = [
   { id: "embeddings", label: "Embeddings" },
   { id: "busqueda", label: "Búsqueda" },
   { id: "ingesta", label: "Ingesta" },
+  { id: "acceso", label: "Acceso" },
 ] as const;
 
 export type ConfigTab = (typeof CONFIG_TABS)[number]["id"];
@@ -1229,9 +1235,9 @@ function configTabs(active: ConfigTab): string {
     </nav>`;
 }
 
-function schedulePreview(s: SettingsSnapshot): string {
+function schedulePreview(cron: string): string {
   try {
-    const runs = nextRuns(parseCron(s.schedule.cron), new Date(), 3);
+    const runs = nextRuns(parseCron(cron), new Date(), 3);
     if (runs.length === 0) {
       return `<p class="hint">Con el cron guardado no hay corridas en el próximo año.</p>`;
     }
@@ -1262,10 +1268,16 @@ function lastJobBlock(job: LastCuratorJob | null): string {
         children: `Empezó ${whenStr}. El estado se actualiza solo; no hace falta recargar.`,
       })
     : "";
+  // Tareas que pidió la corrida (jobs anteriores a este campo no lo traen).
+  const tareas =
+    job.tareas !== null && job.tareas.length > 0
+      ? ` · tareas: ${esc(job.tareas.join(", "))}`
+      : "";
   return `${banner}
     <p>${chip(job.status, { mono: true })}
       <span class="hint">${whenStr}</span>
       <span class="hint">job <span class="mono">${esc(job.id.slice(0, 8))}…</span></span>
+      ${tareas ? `<span class="hint">${tareas}</span>` : ""}
     </p>
     ${job.error ? note({ kind: "danger", title: "error", children: esc(job.error) }) : ""}`;
 }
@@ -1427,6 +1439,10 @@ export function settingsView(
     cron: s.schedule.cron,
     enabled: s.schedule.enabled,
   };
+  const scheduleNarrative = v.scheduleNarrative ?? {
+    cron: s.schedule.narrative.cron,
+    enabled: s.schedule.narrative.enabled,
+  };
   const ingest = v.ingest ?? {
     enabled: s.ingest.enabled,
     window_days: String(s.ingest.window_days),
@@ -1449,6 +1465,11 @@ export function settingsView(
     rerank_enabled: s.search.rerank.enabled,
     rerank_candidates: String(s.search.rerank.candidates),
     rerank_model: s.search.rerank.model_id,
+  };
+  const access = v.access ?? {
+    host: s.access.host,
+    port: String(s.access.port),
+    session_ttl_ms: String(Math.round(s.auth.session_ttl_ms / 60000)),
   };
 
   const hidden: Record<string, string> = {};
@@ -1634,9 +1655,34 @@ export function settingsView(
       })}
       ${fold({
         summary: "Estado del schedule",
-        meta: `${schedule.enabled ? "activo" : "desactivado"} · ${s.schedule.cron}`,
+        meta: `${schedule.enabled ? "activo" : "desactivado"} · ${s.schedule.cron}${s.schedule.narrative.enabled ? ` + narrativo ${s.schedule.narrative.cron}` : ""}`,
         open: true,
-        children: `<p class="hint">zona local del proceso</p>${schedulePreview(s)}`,
+        children: `<p class="hint">zona local del proceso</p>${schedulePreview(s.schedule.cron)}`,
+      })}
+      ${form({
+        action: "/ui/config/schedule/narrative",
+        hidden,
+        children: `
+        <p class="section__lead">Horario narrativo (tracks + profile + estados)</p>
+        <p class="hint">Cron APARTE para las tareas baratas: se gatean por
+          novedad (solo corren si hubo records nuevos), así el profile se
+          refresca aunque el backlog de destilado tarde varias corridas en
+          drenar. Dejá el principal en diario y este cada pocas horas.</p>
+        ${check({
+          name: "enabled",
+          label: "activar el schedule narrativo",
+          checked: scheduleNarrative.enabled,
+        })}
+        ${field({
+          label: "Cron narrativo (minuto hora día mes día-semana)",
+          name: "cron",
+          value: scheduleNarrative.cron,
+          placeholder: "0 4 * * *",
+          required: true,
+          hint: "5 campos, hora local del proceso. Ejemplos: <code>0 */6 * * *</code> (cada 6 h), <code>*/30 * * * *</code> (cada 30 min).",
+        })}
+        <div class="form__actions">${btn({ variant: "primary", children: "Guardar horario narrativo" })}</div>
+        <p class="hint">zona local del proceso</p>${schedulePreview(scheduleNarrative.cron)}`,
       })}
       ${fold({
         summary: "Última corrida",
@@ -1663,6 +1709,16 @@ export function settingsView(
                   <p class="hint">Lanza una corrida en <strong>segundo plano</strong>:
                     el hub sigue respondiendo y el progreso aparece acá arriba.
                     Con un corpus grande puede tardar minutos.</p>
+                  ${selectField({
+                    label: "Tareas de la corrida",
+                    name: "preset",
+                    options: [
+                      { value: "todas", label: "Todas (completa, por defecto)" },
+                      { value: "destilado", label: "Solo destilado (drena el backlog de raws)" },
+                      { value: "narrativas", label: "Solo narrativas (estados, tracks, profile)" },
+                    ],
+                    hint: "Las narrativas están gateadas por novedad: si no hubo records nuevos, no gastan LLM.",
+                  })}
                   <div class="form__actions">
                     ${btn({ variant: "primary", children: "Lanzar una corrida ahora" })}
                   </div>`,
@@ -1890,6 +1946,155 @@ export function settingsView(
       })}`,
     })}
 
+    ${tab !== "acceso" ? "" : section({
+      id: "t-acceso",
+      title: "Acceso y seguridad",
+      children: `
+      <p class="section__lead">Quién entra a la UI, con qué tokens se conectan
+        los agentes al MCP y desde qué interfaces escucha el hub.</p>
+
+      <h3>Clave del operador (UI)</h3>
+      <p class="hint">La primera vez que se abre la UI se pide asignar una clave
+        (pantalla de alta). Después, cada sesión vence y vuelve a pedirla.
+        ${s.auth.passwordConfigured
+          ? "<strong>Hay una clave configurada.</strong>"
+          : "Todavía <strong>no hay clave</strong>: la primera visita a /ui muestra el alta."}</p>
+      ${form({
+        action: "/ui/config/password",
+        hidden,
+        children: `
+        ${
+          s.auth.passwordConfigured
+            ? field({
+                label: "Clave actual",
+                name: "current",
+                type: "password",
+                autocomplete: "current-password",
+                required: true,
+              })
+            : ""
+        }
+        ${field({
+          label: s.auth.passwordConfigured ? "Clave nueva" : "Clave",
+          name: "password",
+          type: "password",
+          autocomplete: "new-password",
+          required: true,
+        })}
+        ${field({
+          label: "Repetí la clave",
+          name: "confirm",
+          type: "password",
+          autocomplete: "new-password",
+          required: true,
+        })}
+        <div class="form__actions">
+          ${btn({ variant: "primary", children: s.auth.passwordConfigured ? "Cambiar clave" : "Asignar clave" })}
+        </div>
+        <p class="hint">Mínimo 8 caracteres. Se guarda como hash scrypt; no hay
+          recuperación si se olvida (se resetea borrando el data dir). Al
+          cambiarla, todas las sesiones abiertas se cierran.</p>`,
+      })}
+
+      <h3>Duración de sesión</h3>
+      ${form({
+        action: "/ui/config/session",
+        hidden,
+        children: `
+        ${field({
+          label: "Sesión válida (minutos)",
+          name: "session_ttl_ms",
+          value: access.session_ttl_ms,
+          type: "number",
+          min: 5,
+          max: 43200,
+          required: true,
+          hint: "Deslizante: mientras uses la UI, la sesión se renueva. Entre 5 minutos y 30 días (default 1440 = 24 h). Al reiniciar el hub, todas las sesiones se cierran.",
+        })}
+        <div class="form__actions">${btn({ variant: "primary", children: "Guardar duración" })}</div>`,
+      })}
+
+      <h3>Tokens de autenticación (MCP)</h3>
+      <p class="section__lead">Cada agente puede conectarse al endpoint <code>/mcp</code>
+        con su propio token (<code>Authorization: Bearer &lt;token&gt;</code>).
+        Se revocan individualmente sin tocar el token maestro
+        ${s.access.hasToken ? "(<code>config.server.token</code> está configurado)" : "(sin token maestro configurado)"}.
+        Los cambios aplican al instante, sin reiniciar.</p>
+      ${
+        s.access.mcpTokens.length === 0
+          ? `<p class="hint">No hay tokens MCP adicionales.</p>`
+          : `<table class="table">
+              <thead><tr><th>Nombre</th><th>Token</th><th>Alta</th><th></th></tr></thead>
+              <tbody>
+              ${s.access.mcpTokens
+                .map(
+                  (t) => `<tr>
+                    <td>${esc(t.name || "(sin nombre)")}</td>
+                    <td><code>${esc(t.token)}</code></td>
+                    <td>${esc(fmtDate(new Date(t.created_at)))}</td>
+                    <td>${form({
+                      action: "/ui/config/mcp-tokens/delete",
+                      hidden,
+                      children: `<input type="hidden" name="id" value="${esc(t.id)}">
+                        ${btn({ variant: "danger", children: "Revocar" })}`,
+                    })}</td>
+                  </tr>`,
+                )
+                .join("\n")}
+              </tbody>
+            </table>`
+      }
+      ${form({
+        action: "/ui/config/mcp-tokens/add",
+        hidden,
+        children: `
+        ${field({
+          label: "Nombre (opcional)",
+          name: "name",
+          placeholder: "p. ej. laptop, agente-ci",
+          hint: "Para reconocerlo en la lista. El token se genera automáticamente con prefijo <code>amh_</code> y se muestra acá mismo al crearse.",
+        })}
+        <div class="form__actions">${btn({ variant: "primary", children: "Generar token" })}</div>`,
+      })}
+
+      <h3>Exposición de red (bind)</h3>
+      <p class="section__lead">Desde dónde acepta conexiones el hub. <code>127.0.0.1</code>
+        = solo esta máquina. <code>0.0.0.0</code> = todas las interfaces: LAN,
+        Tailscale, etc. <strong>Requiere reiniciar el hub</strong> y está
+        protegido por la auth: sin clave ni token, el bind se fuerza a loopback.</p>
+      ${form({
+        action: "/ui/config/access",
+        hidden,
+        children: `
+        ${field({
+          label: "Host",
+          name: "host",
+          value: access.host,
+          placeholder: "0.0.0.0",
+          required: true,
+          hint: "<code>0.0.0.0</code> (todas las interfaces), una IP concreta (p. ej. la de Tailscale) o <code>127.0.0.1</code>.",
+        })}
+        ${field({
+          label: "Puerto",
+          name: "port",
+          value: access.port,
+          type: "number",
+          min: 1,
+          max: 65535,
+          required: true,
+        })}
+        <div class="form__actions">${btn({ variant: "primary", children: "Guardar bind" })}</div>
+        <p class="hint">Bind actual: <code>${esc(s.access.host)}:${s.access.port}</code>${
+          s.access.host === "127.0.0.1" || s.access.host === "localhost"
+            ? " · solo loopback"
+            : ""
+        } Para entrar desde la intranet/Tailscale con <code>0.0.0.0</code>, conectate por
+          la IP de esa interfaz (<code>ip addr</code> / <code>tailscale ip</code>).
+          Si entrás por un proxy inverso con TLS propio, declará sus Host/Origin en
+          <code>config.server.allowed_hosts</code> / <code>allowed_origins</code>.</p>`,
+      })}`,
+    })}
+
     </div></div>`,
     { title: "Configuración — Agent Memory Hub Engine", active: "/ui/config" },
   );
@@ -1929,6 +2134,18 @@ export interface EstadoData {
   ingestTurns?: number;
   /** Última pasada de ingesta (null = nunca corrió). */
   ingestLastAt?: Date | null;
+  /**
+   * Progreso vivo de la ingesta en este proceso (lo escribe runBackfill).
+   * Si está activa, /ui/estado muestra el banner con polling (se refresca
+   * solo cada 5 s vía htmx, igual que «Última corrida» en /ui/config).
+   */
+  ingestProgress?: IngestProgressState | null;
+  /**
+   * Estado del goteo de vectores: tanda en curso (lo escribe
+   * vectorizePending) + pendientes vivos del esquema. Sin esto el banner
+   * sólo cubre ingesta.
+   */
+  vectorProgress?: VectorProgressView | null;
   /** Token CSRF para el formulario de ingesta. */
   csrf?: string;
   /** Resultado/flash tras una ingesta. */
@@ -1966,13 +2183,10 @@ export function mcpSnippets(bind: {
     ? ` --bearer-token-env-var AMH_TOKEN`
     : "";
   const pi =
-    (bind.hasToken
-      ? `export AMH_TOKEN='<valor de config.server.token>'\n`
-      : "") + `pi mcp add amh --url ${url}${auth}`;
+    (bind.hasToken ? `export AMH_TOKEN='<el token del hub>'\n` : "") +
+    `pi mcp add amh --url ${url}${auth}`;
   const claude =
-    (bind.hasToken
-      ? `export AMH_TOKEN='<valor de config.server.token>'\n`
-      : "") +
+    (bind.hasToken ? `export AMH_TOKEN='<el token del hub>'\n` : "") +
     `claude mcp add --transport http amh ${url}` +
     (bind.hasToken
       ? ` --header "Authorization: Bearer $AMH_TOKEN"`
@@ -1982,6 +2196,105 @@ export function mcpSnippets(bind: {
     : "";
   const json = `{\n  "mcpServers": {\n    "amh": {\n      "type": "http",\n      "url": "${url}"${headers}\n    }\n  }\n}`;
   return { url, pi, claude, json };
+}
+
+/** Tanda de vectorización en curso + pendientes vivos del esquema. */
+export interface VectorProgressView extends VectorProgressState {
+  /** Filas con texto sin embedding (fuente de verdad: el esquema). */
+  pending: number;
+  /** Intervalo del goteo (ms; <= 0 = desactivado). */
+  intervalMs: number;
+}
+
+const INACTIVO_INGESTA: IngestProgressState = {
+  active: false,
+  startedAt: null,
+  finishedAt: null,
+  error: null,
+  sources: 0,
+  files: 0,
+  turns: 0,
+  ingested: 0,
+  duplicates: 0,
+  errors: 0,
+};
+
+/**
+ * Banner de trabajo en background (ingesta + goteo de vectores) con
+ * auto-refresco. Mismo patrón que `ultimaCorridaBlock`: mientras haya
+ * trabajo activo (o pendientes de vectorizar), el bloque se suscribe a un
+ * polling de 5 s que re-renderiza solo; cuando no queda nada, el server
+ * devuelve el bloque SIN el atributo de polling y el refresco se corta
+ * solo. Los fallos de la última pasada se muestran como nota roja.
+ */
+export function ingestaProgresoBlock(
+  p: IngestProgressState = INACTIVO_INGESTA,
+  v: VectorProgressView | null = null,
+): string {
+  const partes: string[] = [];
+  if (p.active) {
+    const haceMin =
+      p.startedAt === null
+        ? ""
+        : ` · desde hace ${Math.max(0, Math.round((Date.now() - p.startedAt) / 60_000))} min`;
+    partes.push(note({
+      kind: "warn",
+      title: "Ingesta en curso",
+      children: `<p>El hub está ingiriendo transcripts: <strong>${p.turns}</strong> turnos leídos · <strong>${p.ingested}</strong> raws nuevos` +
+        (p.duplicates > 0 ? ` · ${p.duplicates} ya estaban` : "") +
+        (p.errors > 0 ? ` · ${p.errors} archivos con error` : "") +
+        `</p>
+       <p class="hint">corre en segundo plano; esta página se actualiza sola cada 5 s${haceMin}. El detalle también se loguea en la consola del hub.</p>`,
+    }));
+  } else if (p.error !== null) {
+    partes.push(note({
+      kind: "danger",
+      title: "La última ingesta falló",
+      children: esc(p.error),
+    }));
+  }
+  if (v !== null) {
+    if (v.active) {
+      const de =
+        v.alEmpezar !== null && v.alEmpezar > 0
+          ? ` de ${v.alEmpezar}`
+          : "";
+      partes.push(note({
+        kind: "warn",
+        title: "Vectorizando (goteo)",
+        children: `<p>Creando embeddings: <strong>${v.hechos}</strong>${de} vectores en la tanda · quedan <strong>${v.pending}</strong> pendientes</p>
+       <p class="hint">esta página se actualiza sola cada 5 s. Orden: records primero (la búsqueda los usa), raws al final.</p>`,
+      }));
+    } else if (v.error !== null) {
+      partes.push(note({
+        kind: "danger",
+        title: "La vectorización falló",
+        children: esc(v.error),
+      }));
+    } else if (v.pending > 0) {
+      // Hub con filas sin vectorizar y ninguna tanda corriendo: el goteo
+      // las toma en la próxima pasada (o está desactivado: avisarlo, porque
+      // «quedan N» sin que nada las procese es un estado que hay que ver).
+      const cuando =
+        v.intervalMs > 0
+          ? `El goteo las procesa en tandas en segundo plano (~cada ${Math.max(1, Math.round(v.intervalMs / 60_000))} min).`
+          : "El goteo está DESACTIVADO (config.embedding.vectorize_interval_ms = 0): nada se vectoriza solo.";
+      partes.push(note({
+        kind: "info",
+        title: "Indexación pendiente",
+        children: `<p>Quedan <strong>${v.pending}</strong> filas por vectorizar.</p>
+       <p class="hint">${cuando} La búsqueda usa records primero; los raws (evidencia) son los últimos.</p>`,
+      }));
+    }
+  }
+  // Polling mientras haya trabajo activo O pendientes que el goteo tomará
+  // (así el contador «quedan N» se mantiene vivo y se atrapa el arranque
+  // de la próxima tanda sin recargar a mano).
+  const poll =
+    p.active || (v !== null && (v.active || v.pending > 0))
+      ? ` hx-get="/ui/estado/ingesta" hx-trigger="every 5s" hx-target="#amh-ingesta" hx-swap="outerHTML"`
+      : "";
+  return `<div id="amh-ingesta"${poll}>${partes.join("\n")}</div>`;
 }
 
 export function estadoView(d: EstadoData): string {
@@ -2021,11 +2334,21 @@ export function estadoView(d: EstadoData): string {
         : "")
     : "nunca — ningún cliente MCP hizo `initialize` todavía";
 
+  // Primera puesta en marcha: el hub arranca la ingesta en PAUSA para que
+  // el usuario pueda elegir el modelo de embeddings antes de indexar
+  // (cambiarlo después exige reindexar). La UI no puede decir "corre sola"
+  // mientras ese momento de decisión está abierto.
+  const enPausa = !hayMemoria && d.ingestAvailable === true;
+
   const ingest =
     d.plan === null
-      ? `<p class="hint">Todavía no se midió cuánto hay en disco (es opcional: la captura ya corre sola).</p>
-         <p>${btn({ href: "/ui/estado?scan=1", children: "Medir ahora" })}
-            <span class="hint">lee los transcripts locales; no escribe nada</span></p>`
+      ? enPausa
+        ? `<p class="hint">Primera puesta en marcha: la ingesta automática arranca <strong>en pausa</strong> para que puedas elegir el modelo de embeddings antes de que se indexe nada.</p>
+           <p>${btn({ href: "/ui/estado?scan=1", children: "Medir ahora" })}
+              <span class="hint">lee los transcripts locales; no escribe nada</span></p>`
+        : `<p class="hint">Todavía no se midió cuánto hay en disco (es opcional: la captura ya corre sola).</p>
+           <p>${btn({ href: "/ui/estado?scan=1", children: "Medir ahora" })}
+              <span class="hint">lee los transcripts locales; no escribe nada</span></p>`
       : renderIngest(d.plan, d.ingestWritable, d.csrf);
 
   return layout(
@@ -2033,6 +2356,7 @@ export function estadoView(d: EstadoData): string {
       title: "Estado y puesta en marcha",
       stats: stats([
         { label: "raws", value: s.raws },
+        { label: "raws pendientes", value: s.pendingRaws },
         { label: "records", value: s.records },
         { label: "tracks", value: s.tracks },
         { label: "profile", value: s.profileVersion === null ? "—" : `v${s.profileVersion}` },
@@ -2040,6 +2364,7 @@ export function estadoView(d: EstadoData): string {
       ]),
     })}
     ${flashNote(d.flash ?? {})}
+    ${ingestaProgresoBlock(d.ingestProgress ?? INACTIVO_INGESTA, d.vectorProgress ?? null)}
     ${nextBanner}
 
     <div class="layout layout--single"><div class="layout__main">
@@ -2093,7 +2418,7 @@ export function estadoView(d: EstadoData): string {
          ["conexiones", esc(mcpLine)],
          ["endpoint", `<code>${esc(snip.url)}</code>`],
        ])}
-       ${d.bind.hasToken ? `<p class="hint">Hay token configurado: no se muestra acá. Copialo de <code>config.server.token</code> (<a href="/ui/config">/ui/config</a>).</p>` : ""}
+       ${d.bind.hasToken ? `<p class="hint">El endpoint exige un bearer token y su valor no se muestra acá: usá el token maestro (<code>config.server.token</code>) o creá uno por agente en <a href="/ui/config?tab=acceso">/ui/config → Acceso</a> (los cambios aplican al instante, sin reiniciar).</p>` : ""}
        <h4>pi</h4>${codeBlock({ caption: "pi", code: snip.pi })}
        <h4>Claude Code</h4>${codeBlock({ caption: "Claude Code", code: snip.claude })}
        <h4>Cualquier otro cliente MCP</h4>${codeBlock({ caption: "mcpServers JSON", code: snip.json })}
@@ -2127,6 +2452,13 @@ export function estadoView(d: EstadoData): string {
         `<p>El hub lee los <code>.jsonl</code> que los agentes ya escriben en disco
         (sin hooks). Corre <strong>sola</strong>: al arrancar y en cada corrida del
         curador${d.ingestAvailable === true ? ' (activada en <a href="/ui/config">/ui/config</a>)' : ""}.</p>
+       ${enPausa
+         ? note({
+             kind: "info",
+             children:
+               "Primera puesta en marcha: la captura arranca <strong>en pausa</strong>. Elegí el modelo de embeddings en <a href=\"/ui/config\">/ui/config</a> —hub vacío: el cambio se aplica al instante, sin reindexar— y después medí e ingestá desde acá.",
+           })
+         : ""}
        ${d.ingestAvailable === true ? kvList([
          ["raws ingeridos", String(d.ingestTurns ?? 0)],
          ["última pasada", d.ingestLastAt ? fmtDateTime(d.ingestLastAt) : "nunca"],
@@ -2152,7 +2484,7 @@ export function estadoView(d: EstadoData): string {
     })}
 
     </div></div>`,
-    { title: "Estado — Agent Memory Hub Engine", active: "/ui/estado" },
+    { title: "Estado — Agent Memory Hub Engine", active: "/ui/estado", hx: true },
   );
 }
 

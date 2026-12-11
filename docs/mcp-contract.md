@@ -538,11 +538,20 @@ Errores: `curator_unavailable`, `validation`, `embedding_mismatch`
    en `/mcp`, en el mismo proceso que la UI (D2), con el transporte
    Web-Standard del SDK oficial (`WebStandardStreamableHTTPServerTransport`).
    Modo stateful: cada `initialize` abre una sesión (`Mcp-Session-Id`);
-   las sesiones inactivas se podan. Auth: token bearer estático en
-   `config.server.token` (esquema case-insensitive); **sin token el bind
-   se fuerza a 127.0.0.1** (`resolveUiBind`, compartido con la UI). El
-   `run_curator` bloquea hasta terminar; el timeout configurable queda
-   como deuda (requiere semántica de cancelación).
+   las sesiones inactivas se podan (`server.maxSessions`). Auth bearer:
+   el token maestro (`config.server.token`) **o** cualquiera de los
+   tokens MCP (`config.server.mcp_tokens`, re-leídos por request);
+   esquema case-insensitive. **Sin auth el bind se fuerza a
+   127.0.0.1** (`resolveUiBind`, compartido con la UI); con bind
+   expuesto, `/mcp` exige credencial aunque no haya tokens.
+   `run_curator` bloquea hasta terminar, con timeout configurable
+   (`config.curator.timeout_ms`) y cancelación cooperativa
+   (`/ui/config/curate/cancel`).
+5. **`instructions` del servidor**: el `initialize` expone las reglas de
+   uso de la memoria, **generadas desde el contrato** (`src/mcp/agent-rules.ts`:
+   tools y enums reales de `tools.ts`/`types.ts`). Claude Code y Codex las
+   inyectan al modelo; pi no, por eso existe el mismo generador como
+   `amh memory-file` (archivo) y como guía en `/ui/estado`.
 2. **Identidad**: el `actor` de cada conexión es el `clientInfo.name`
    que declara el cliente MCP (se lee tras el `initialize`); se usa para
    `creado_por`, `actor` en auditoría y `agent_id` en raw/feedback. Si el

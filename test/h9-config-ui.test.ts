@@ -269,7 +269,13 @@ describe("H9: guardar horario del curador", () => {
     });
     expect(res.status).toBe(303);
     const cfg = (await getConfig(store.pg, "schedule")) as Record<string, unknown>;
-    expect(cfg).toEqual({ cron: "*/15 * * * *", enabled: true });
+    // El horario principal se guarda; el narrativo (default de ensureDefaults)
+    // se conserva intacto: son dos forms independientes.
+    expect(cfg).toEqual({
+      cron: "*/15 * * * *",
+      enabled: true,
+      narrative: { cron: "0 4 * * *", enabled: false },
+    });
 
     // El flash vive en la pestaña del horario.
     const html = await (await req("/ui/config?saved=schedule&tab=horario")).text();

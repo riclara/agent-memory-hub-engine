@@ -24,7 +24,7 @@
     "rag"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.9"
   },
   "bin": {
     "amh": "./dist/cli.js"
@@ -38,7 +38,7 @@
   "scripts": {
     "build": "rm -rf dist && tsc && cp -r src/db/migrations dist/db/migrations && cp -r src/ui/static dist/ui/static",
     "prepublishOnly": "npm run build",
-    "dev": "tsx src/cli.ts",
+    "dev": "tsx --env-file-if-exists=.env src/cli.ts",
     "test": "vitest run",
     "test:hermetic": "vitest run --exclude 'test/h2.test.ts' --exclude 'test/h3.test.ts' --exclude 'test/h4-model.test.ts' --exclude 'test/pack-install.test.ts'",
     "test:watch": "vitest",

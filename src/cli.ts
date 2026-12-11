@@ -22,6 +22,7 @@ import {
   setConfig,
   resolveUiBind,
   bindAllowlists,
+  listMcpTokens,
   CONFIG_KEYS,
   validateEmbeddingValue,
   validateCuratorValue,
@@ -31,7 +32,7 @@ import {
   validateSearchValue,
   validateServerValue,
   validateIngestValue,
-  DEFAULT_CONFIG,
+  validateAuthValue,
   type ConfigKey,
 } from "./config.js";
 import {
@@ -39,6 +40,7 @@ import {
   createReranker,
   DEFAULT_RERANK,
   DEFAULT_RERANK_MODEL,
+  DynamicEmbeddingProvider,
   EMBED_MODEL_DIMS,
 } from "./embeddings/index.js";
 import {
@@ -47,12 +49,14 @@ import {
   startScheduler,
   CuratorStore,
   CURATOR_TASKS,
+  NARRATIVE_TASKS,
   CURATOR_MAX_TIMEOUT_MS,
   type CuratorTask,
   type ScheduleConfig,
 } from "./curator/index.js";
 import { SettingsService } from "./settings/index.js";
 import { createMcpHandler } from "./mcp/index.js";
+import { AuthService } from "./auth/index.js";
 import { buildServiceUnit } from "./systemd.js";
 import {
   DEFAULT_CAP_CHARS,
@@ -61,6 +65,7 @@ import {
   buildPlan,
   detectSources,
   dirExists,
+  esHubVacio,
   formatPlan,
   formatScan,
   readIngestPolicy,
@@ -239,11 +244,15 @@ program
       await store.close();
       process.exit(1);
     }
-    // Provider de embeddings ÚNICO, compartido entre el precalentamiento
-    // y todas las corridas del scheduler (P2: no recrear el provider en
-    // cada corrida — paga la carga en frío).
+    // Provider de embeddings compartido entre el precalentamiento y todos
+    // los caminos (ingesta, goteo, scheduler, UI, MCP). Es DINÁMICO: se
+    // resuelve de `config.embedding` en cada uso (cacheado por snapshot),
+    // así un cambio desde /ui/config —proveedor local↔http, url, o el
+    // modelo aplicado en un hub pristine— surte efecto sin reiniciar el
+    // hub. El provider real se cachea: no se paga la carga en frío por
+    // corrida (P2).
     const embedding = (await getConfig(store.pg, "embedding")) as EmbeddingConfig;
-    const provider = createEmbeddingProvider(embedding, opts.dataDir);
+    const provider = new DynamicEmbeddingProvider(store.pg, opts.dataDir);
     // Precalentar para que la primera query no pague la carga en frío
     // (M8). 3e: un model_id desconocido es un error de config → fail
     // loud; un fallo de descarga (red) es no bloqueante.
@@ -320,6 +329,41 @@ program
           ? `Schedule del curador activo: ${initial.cron}`
           : "Schedule del curador desactivado (activalo en /ui/config)",
       );
+      // Cron APARTE para las tareas narrativas (estados/tracks/profile):
+      // son baratas y están gateadas por novedad, así el profile se
+      // refresca aunque el backlog de destilado tarde en drenar. Mismo
+      // patrón que el principal: fuente dinámica, sin reiniciar el hub.
+      const narrativeScheduler = startScheduler({
+        getSchedule: async () => {
+          const s = (await getConfig(store.pg, "schedule")) as
+            | (ScheduleConfig & { narrative?: ScheduleConfig })
+            | null;
+          return s?.narrative ?? { cron: "", enabled: false };
+        },
+        run: async () => {
+          const deps = await buildCuratorDeps(store.pg, provider, {
+            tareas: [...NARRATIVE_TASKS],
+            dataDir: opts.dataDir,
+          });
+          const { resumen } = await runCurator(deps, {
+            tareas: [...NARRATIVE_TASKS],
+          });
+          console.log(
+            `[amh] corrida narrativa del curador: ${JSON.stringify(resumen)}`,
+          );
+        },
+        onError: (err) =>
+          console.error(`[amh] schedule narrativo del curador: ${String(err)}`),
+      });
+      process.on("SIGINT", () => narrativeScheduler.stop());
+      const initialNarrative = (await getConfig(store.pg, "schedule")) as
+        | (ScheduleConfig & { narrative?: ScheduleConfig })
+        | null;
+      console.log(
+        initialNarrative?.narrative?.enabled
+          ? `Schedule narrativo (tracks/profile) activo: ${initialNarrative.narrative.cron}`
+          : "Schedule narrativo (tracks/profile) desactivado (activalo en /ui/config)",
+      );
     } catch (err) {
       console.warn(`Aviso: schedule del curador no arrancó (${String(err)}).`);
     }
@@ -330,7 +374,20 @@ program
     // re-review de H7: el MCP reutiliza resolveUiBind, no lee el host crudo).
     try {
       const serverRaw = await getConfig(store.pg, "server");
-      const bind = resolveUiBind(serverRaw, { host: "127.0.0.1", port: 8787 });
+      // Clave del operador (config.auth): si está asignada, cuenta como auth
+      // para poder bindear fuera de loopback (LAN/Tailscale) sin token.
+      const authRaw = (await getConfig(store.pg, "auth")) as {
+        password_hash?: string | null;
+      } | null;
+      const hasPassword =
+        typeof authRaw?.password_hash === "string" &&
+        authRaw.password_hash.length > 0;
+      const authService = new AuthService(store.pg);
+      const bind = resolveUiBind(
+        serverRaw,
+        { host: "127.0.0.1", port: 8787 },
+        { hasAuth: hasPassword },
+      );
       const serverCfg = serverRaw as {
         allowed_hosts?: unknown;
         allowed_origins?: unknown;
@@ -346,20 +403,28 @@ program
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean);
-      const allow = bindAllowlists(bind.host, bind.port, {
-        allowedHosts: [
-          ...(Array.isArray(serverCfg?.allowed_hosts)
-            ? serverCfg.allowed_hosts
-            : []),
-          ...envList("AMH_ALLOWED_HOSTS"),
-        ],
-        allowedOrigins: [
-          ...(Array.isArray(serverCfg?.allowed_origins)
-            ? serverCfg.allowed_origins
-            : []),
-          ...envList("AMH_ALLOWED_ORIGINS"),
-        ],
-      });
+      const allow = bindAllowlists(
+        bind.host,
+        bind.port,
+        {
+          allowedHosts: [
+            ...(Array.isArray(serverCfg?.allowed_hosts)
+              ? serverCfg.allowed_hosts
+              : []),
+            ...envList("AMH_ALLOWED_HOSTS"),
+          ],
+          allowedOrigins: [
+            ...(Array.isArray(serverCfg?.allowed_origins)
+              ? serverCfg.allowed_origins
+              : []),
+            ...envList("AMH_ALLOWED_ORIGINS"),
+          ],
+        },
+        // Bind no-loopback CON auth (token o clave): sin chequeo implícito
+        // de Host/Origin (mismo criterio que el wildcard: enumerar los
+        // hosts de los clientes LAN/Tailscale es frágil; la auth protege).
+        { authEnabled: bind.token !== null || hasPassword },
+      );
       // Reranker opcional (`config.search.rerank`). Se construye perezoso:
       // el modelo se carga en la primera búsqueda, no al arrancar el hub.
       const searchCfgRaw = (await getConfig(store.pg, "search")) as {
@@ -394,21 +459,27 @@ program
       const startedAt = Date.now();
       const uiApp = createUiApp(uiService, {
         token: bind.token,
+        // Clave del operador + sesiones: primera visita → alta en /ui/setup;
+        // después, login con la clave cuando la sesión vence o se cierra.
+        auth: authService,
         // Botón «Lanzar una corrida» de /ui/config → Horario. Mismas deps que
         // el scheduler (incluye ingesta previa y retención posterior).
         curator: {
-          start: async () => {
+          start: async (tareas?: CuratorTask[]) => {
             // `buildCuratorDeps` falla acá si falta config: el usuario lo ve en
             // la UI. La corrida en sí sigue en background.
             const deps = await buildCuratorDeps(store.pg, provider, {
+              ...(tareas === undefined ? {} : { tareas }),
               dataDir: opts.dataDir,
             });
             return {
-              done: runCurator(deps).then(({ resumen }) => {
-                console.log(
-                  `[amh] corrida lanzada desde la UI: ${JSON.stringify(resumen)}`,
-                );
-              }),
+              done: runCurator(deps, tareas === undefined ? {} : { tareas }).then(
+                ({ resumen }) => {
+                  console.log(
+                    `[amh] corrida lanzada desde la UI: ${JSON.stringify(resumen)}`,
+                  );
+                },
+              ),
             };
           },
         },
@@ -439,7 +510,10 @@ program
           bind: {
             host: bind.host,
             port: bind.port,
-            hasToken: bind.token !== null,
+            // Cuenta también los tokens MCP por agente (server.mcp_tokens):
+            // si /mcp los acepta, los snippets de conexión deben avisar que
+            // se necesita un bearer token, aunque no haya token maestro.
+            hasToken: bind.token !== null || listMcpTokens(serverRaw).length > 0,
           },
           model: { id: embedding.model_id, cached: modelCached },
           migrationsApplied: Number(migRes.rows[0]?.n ?? 0),
@@ -471,6 +545,18 @@ program
             ).summary();
             return { turns: s.turns, lastAt: s.lastAt };
           },
+          // Estado del goteo para el banner: pendientes vivos + intervalo.
+          // Barato (3 counts + 1 lectura de config) para el polling de 5 s.
+          vectorState: async () => {
+            const cfg = (await getConfig(store.pg, "embedding")) as {
+              vectorize_interval_ms?: number;
+            } | null;
+            const stats = await vectorStats(store.pg);
+            return {
+              pending: stats.pending,
+              intervalMs: cfg?.vectorize_interval_ms ?? 300_000,
+            };
+          },
           // Ingesta desde el dashboard: corre DENTRO del proceso del hub, que
           // ya es dueño del data dir (no hay problema de lock).
           ingest: async ({ dryRun }) =>
@@ -481,6 +567,9 @@ program
                 capChars: DEFAULT_CAP_CHARS,
                 since: Date.now() - DEFAULT_WINDOW_DAYS * 86_400_000,
                 dryRun,
+                // El progreso se ve por consola del hub: una ingesta grande
+                // no puede parecer colgada.
+                log: (m) => console.log(m),
               },
             ),
         },
@@ -494,6 +583,18 @@ program
         reranker,
         dataDir: opts.dataDir,
         token: bind.token,
+        // Tokens MCP adicionales (config.server.mcp_tokens): se releen en
+        // cada request para que alta/baja desde /ui/config aplique sin
+        // reiniciar el hub.
+        tokens: async () =>
+          listMcpTokens(await getConfig(store.pg, "server")).map((t) => t.token),
+        // Bind expuesto (LAN/Tailscale): /mcp exige token MCP aunque no
+        // haya ninguno — la clave del operador protege la UI, no el MCP.
+        requireAuth: ![
+          "127.0.0.1",
+          "localhost",
+          "::1",
+        ].includes(bind.host),
         allowedHosts: allow.allowedHosts,
         allowedOrigins: allow.allowedOrigins,
         // Opcional en config (`server.maxSessions`); ausente = default 100.
@@ -513,8 +614,35 @@ program
       });
       console.log(
         `Hub HTTP en http://${bind.host}:${bind.port} — UI /ui, MCP /mcp` +
-          (bind.token ? " (requiere token)" : " (sin token: bind loopback)"),
+          (bind.token || hasPassword
+            ? " (requiere autenticación)"
+            : " (sin auth: bind loopback)"),
       );
+      if (!hasPassword) {
+        console.log(
+          "· Primer acceso: abrí la UI para asignar la clave del operador (/ui/setup)",
+        );
+      }
+      // URLs alcanzables desde la red (LAN/Tailscale): interfaces no
+      // loopback. Informativo: el bind real es el de arriba.
+      if (bind.host !== "127.0.0.1" && bind.host !== "localhost") {
+        const urls: string[] = [];
+        for (const addrs of Object.values(os.networkInterfaces())) {
+          for (const a of addrs ?? []) {
+            if (a.family === "IPv4" && !a.internal) {
+              urls.push(`http://${a.address}:${bind.port}`);
+            }
+          }
+        }
+        if (urls.length > 0) {
+          console.log(`· también reachable en: ${urls.join(", ")}`);
+        }
+        if (!hasPassword && !bind.token) {
+          console.warn(
+            "[amh] Ojo: bind expuesto sin clave ni token. Asigná una clave en la UI (primera visita) o configurá server.token.",
+          );
+        }
+      }
       const closeHttp = () => {
         nodeServer.close();
         void mcp.close();
@@ -524,15 +652,47 @@ program
     } catch (err) {
       console.warn(`Aviso: el servidor HTTP no arrancó (${String(err)}).`);
     }
-    // Pasada de ingesta al arrancar (config.ingest). En background: el hub
-    // ya está sirviendo y no queremos retrasar el primer request.
-    void runAutoIngest({
-      pg: store.pg,
-      embeddings: provider,
-      dataDir: opts.dataDir,
-      agentId: "ingest",
-      log: (m) => console.log(m),
-    }).catch((err) => console.warn(`[amh] ingesta automática: ${String(err)}`));
+    // Primera puesta en marcha (hub vacío): la ingesta automática queda EN
+    // PAUSA. Cambiar el modelo de embeddings después exige `amh reindex` con
+    // el hub parado: si indexáramos con el default antes de que el usuario
+    // elija modelo, ese reindex tiraría el trabajo a la basura. El gate solo
+    // aplica con el hub vacío; un hub con datos conserva el comportamiento.
+    if (await esHubVacio(store.pg)) {
+      console.log(
+        "· Hub vacío (primera puesta en marcha): la ingesta automática quedó EN PAUSA.",
+      );
+      console.log(
+        "  1) Elegí el modelo de embeddings en /ui/config → Embeddings (hub vacío: el cambio se aplica al instante, sin reindexar).",
+      );
+      console.log(
+        "  2) Cuando quieras, arrancá la ingesta: botón del paso 5 en /ui/estado, o `amh ingest`.",
+      );
+    } else {
+      // El mensaje tiene que decir la VERDAD: con `ingest.enabled = false`
+      // runAutoIngest saltea la captura (y el banner de /ui/estado tampoco
+      // muestra nada); anunciar "activa" era falso.
+      let capturaActivada = true;
+      try {
+        capturaActivada = (await readIngestPolicy(store.pg)).enabled;
+      } catch {
+        // Config inválida: validateConfig ya bloqueó el arranque antes de
+        // acá; el default conservador es anunciar como activa.
+      }
+      console.log(
+        capturaActivada
+          ? "· Ingesta automática activa (config.ingest): corre en background; el progreso se muestra abajo."
+          : "· Captura de transcripts desactivada (config.ingest.enabled = false): la ingesta no corre al arrancar.",
+      );
+      // Pasada de ingesta al arrancar (config.ingest). En background: el hub
+      // ya está sirviendo y no queremos retrasar el primer request.
+      void runAutoIngest({
+        pg: store.pg,
+        embeddings: provider,
+        dataDir: opts.dataDir,
+        agentId: "ingest",
+        log: (m) => console.log(m),
+      }).catch((err) => console.warn(`[amh] ingesta automática: ${String(err)}`));
+    }
 
     // Goteo de vectores (config.embedding.vectorize_*): records primero, raws
     // de a tandas. Corre DENTRO del hub porque PGlite admite un solo dueño y
@@ -550,7 +710,11 @@ program
         if (batch <= 0 || cfg === null) return;
         const stats = await vectorStats(store.pg);
         if (stats.pending === 0) return;
-        const r = await vectorizePending(store.pg, provider, { limit: batch });
+        const r = await vectorizePending(store.pg, provider, {
+          limit: batch,
+          // Para el indicador vivo: "X de Y" de la tanda en curso.
+          pendingBefore: stats.pending,
+        });
         if (r.hechos.records + r.hechos.tracks + r.hechos.raws > 0) {
           console.log(
             `[amh] goteo: +${r.hechos.records} records, +${r.hechos.tracks} tracks, +${r.hechos.raws} raws · quedan ${r.restantes}`,
@@ -564,11 +728,17 @@ program
     };
     const primerIntervalo = (async () => {
       const cfg = (await getConfig(store.pg, "embedding")) as
-        | (EmbeddingConfig & { vectorize_interval_ms?: number })
+        | (EmbeddingConfig & {
+            vectorize_interval_ms?: number;
+            vectorize_batch?: number;
+          })
         | null;
-      return cfg?.vectorize_interval_ms ?? 300_000;
+      return {
+        ms: cfg?.vectorize_interval_ms ?? 300_000,
+        batch: cfg?.vectorize_batch ?? 50,
+      };
     })();
-    void primerIntervalo.then((ms) => {
+    void primerIntervalo.then(({ ms, batch }) => {
       if (ms <= 0) {
         console.log(
           "· goteo de vectores desactivado (config.embedding.vectorize_interval_ms = 0)",
@@ -578,8 +748,14 @@ program
       // Arranca en el próximo tick (no al inicio: primero que el hub sirva).
       const timer = setInterval(() => void tickGoteo(), ms);
       timer.unref?.();
+      // Con unidad legible: <1 min en segundos, si no en minutos (antes se
+      // redondeaba a 0 y el mensaje mentía).
+      const cada =
+        ms < 60_000
+          ? `${Math.round(ms / 1000)} s`
+          : `${Math.round(ms / 60_000)} min`;
       console.log(
-        `· goteo de vectores activo: hasta ${(DEFAULT_CONFIG.embedding as { vectorize_batch: number }).vectorize_batch} cada ${Math.round(ms / 60000)} min`,
+        `· goteo de vectores activo: hasta ${batch} cada ${cada} (config.embedding.vectorize_*)`,
       );
     });
 
@@ -817,6 +993,14 @@ program
       console.log(`✓ Data dir: ${store.dataDir}`);
       console.log(`✓ Tablas: ${tables.rows.length} (schema aplicado)`);
 
+      const repo = PgMemoryRepository.fromStore(store.pg);
+      const pendingRaws = await repo.countPendingRaws();
+      console.log(
+        pendingRaws > 0
+          ? `· Raws pendientes de procesar por el curador: ${pendingRaws}`
+          : "✓ Raws pendientes de procesar por el curador: 0",
+      );
+
       const meta = await store.pg.query<{ model_id: string; dim: number }>(
         "SELECT model_id, dim FROM index_meta WHERE id = 1",
       );
@@ -918,6 +1102,7 @@ program
       const schedule = (await getConfig(store.pg, "schedule")) as {
         cron?: string;
         enabled?: boolean;
+        narrative?: { cron?: string; enabled?: boolean };
       } | null;
       console.log(
         curator?.url
@@ -933,6 +1118,11 @@ program
         schedule?.enabled
           ? `✓ Schedule del curador activo: ${schedule.cron}`
           : `· Schedule del curador desactivado (cron: ${schedule?.cron ?? "?"}) — activalo en /ui/config`,
+      );
+      console.log(
+        schedule?.narrative?.enabled
+          ? `✓ Schedule narrativo (tracks/profile) activo: ${schedule.narrative.cron}`
+          : `· Schedule narrativo desactivado (cron: ${schedule?.narrative?.cron ?? "?"}) — activalo en /ui/config`,
       );
       // --- ingesta de transcripts + retención (config.ingest) ---
       try {
@@ -1391,6 +1581,9 @@ program
               skipPatterns: policy.skipPatterns,
               excludeOrigins: policy.excludeOrigins,
               includeOrigins: policy.includeOrigins,
+              // Progreso visible durante la pasada (salvo --json: ahí la
+              // salida tiene que ser parseable).
+              ...(opts.json ? {} : { log: (m: string) => console.log(m) }),
             },
           );
           if (opts.json) {
@@ -1598,6 +1791,7 @@ configCmd
         search: validateSearchValue,
         server: validateServerValue,
         ingest: validateIngestValue,
+        auth: validateAuthValue,
       };
       const sectionErrors: string[] = VALIDATORS[configKey](merged);
       if (sectionErrors.length > 0) {

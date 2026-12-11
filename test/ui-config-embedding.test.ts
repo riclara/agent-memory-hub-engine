@@ -151,8 +151,24 @@ describe("/ui/config · Embeddings", () => {
   });
 });
 
+/**
+ * Siembra una fila para que el hub deje de ser pristine: con datos, un
+ * cambio de modelo se APLAZA (embedding_next) porque hay vectores que
+ * invalidar. La columna `embedding` es NOT NULL: se siembra con un vector
+ * cero de la dimensión del schema (384d en el store de test).
+ */
+async function seedData(): Promise<void> {
+  const cero = `[${Array.from({ length: 384 }, () => "0").join(",")}]`;
+  await store.pg.query(
+    `INSERT INTO records (id, type, state, text, keywords, embedding, created_by)
+     VALUES ($1, 'fact', 'learning', 'dato previo', '{}', $2::vector, 'test')`,
+    [crypto.randomUUID(), cero],
+  );
+}
+
 describe("/ui/config · modelo y goteo", () => {
   it("elegir el MISMO modelo no deja cambio pendiente", async () => {
+    await seedData();
     const a = app();
     await post(a, { csrf: await csrf(a), model_id: "fake-model", provider: "local" });
     // "fake-model" no está en el catálogo real → lo rechaza; se usa uno real.
@@ -173,6 +189,7 @@ describe("/ui/config · modelo y goteo", () => {
   });
 
   it("el cambio de modelo aparece como pendiente y se puede descartar", async () => {
+    await seedData();
     const a = app();
     await post(a, { csrf: await csrf(a), model_id: "bge-m3" });
     let html = await (
@@ -192,6 +209,32 @@ describe("/ui/config · modelo y goteo", () => {
       })
     ).text();
     expect(html).not.toMatch(/Cambio de modelo pendiente/);
+  });
+
+  it("hub pristine: el modelo se aplica DIRECTO (sin embedding_next) y sella el índice", async () => {
+    // Primera puesta en marcha: sin filas no hay vectores que invalidar,
+    // así que el cambio NO se aplaza (aplicarlo exigiría parar el hub para
+    // un reindex de una base vacía).
+    const a = app();
+    const res = await post(a, {
+      csrf: await csrf(a),
+      model_id: "bge-m3",
+      provider: "local",
+    });
+    expect(res.status).toBe(303);
+    const cfg = (await getConfig(store.pg, "embedding")) as {
+      model_id: string;
+      dim: number;
+      embedding_next?: unknown;
+    };
+    expect(cfg.model_id).toBe("bge-m3");
+    expect(cfg.dim).toBe(1024);
+    expect(cfg.embedding_next).toBeUndefined();
+    // El sello tiene que matchear al provider que va a escribir.
+    const meta = await store.pg.query<{ model_id: string; dim: number }>(
+      "SELECT model_id, dim FROM index_meta WHERE id = 1",
+    );
+    expect(meta.rows[0]).toMatchObject({ model_id: "bge-m3", dim: 1024 });
   });
 
   it("el intervalo se escribe en minutos y se guarda en ms", async () => {
@@ -391,6 +434,9 @@ describe("/ui/config · URL condicional y modelos del servidor", () => {
 
 describe("/ui/config · el modelo elegido no 'vuelve al primero'", () => {
   it("el dropdown muestra el modelo PENDIENTE, no el activo", async () => {
+    // Hub con datos: el cambio queda pendiente (en un hub pristine se
+    // aplicaría directo y no habría nada "pendiente" que mostrar).
+    await seedData();
     const a = app();
     await post(a, { csrf: await csrf(a), model_id: "bge-m3" });
     const html = await (
@@ -408,6 +454,7 @@ describe("/ui/config · el modelo elegido no 'vuelve al primero'", () => {
 
 describe("/ui/config · modelos fuera del catálogo", () => {
   it("un modelo remoto guardado aparece en el dropdown y queda seleccionado", async () => {
+    await seedData(); // hub con datos: el remoto queda pendiente
     const a = app();
     // Se guarda un modelo que NO está en el catálogo local, con su dim
     // descubierta del servidor (como hace "Detectar modelos").

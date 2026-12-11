@@ -15,6 +15,10 @@ import { type Store } from "../src/db/store.js";
 import { openTestStore } from "./helpers/store-template.js";
 import { ensureDefaults, setConfig } from "../src/config.js";
 import { vectorStats, vectorizePending } from "../src/memory/vectorize.js";
+import {
+  getVectorProgress,
+  resetVectorProgress,
+} from "../src/memory/vector-progress.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
 
 let dataDir: string;
@@ -22,6 +26,8 @@ let store: Store;
 let provider: FakeEmbeddingProvider;
 
 beforeEach(async () => {
+  // El progreso de vectorización es un singleton de proceso: limpio por test.
+  resetVectorProgress();
   dataDir = await mkdtemp(path.join(tmpdir(), "amh-vec-"));
   store = await openTestStore(dataDir);
   await ensureDefaults(store.pg);
@@ -103,6 +109,36 @@ describe("vectorizePending", () => {
     await vectorizePending(store.pg, provider, { limit: 1 });
     const despues = await validateConfig(store.pg);
     expect(despues.errors.filter((e) => e.includes("vectores de dim"))).toEqual([]);
+  });
+
+  it("publica el progreso vivo y cierra la tanda al terminar", async () => {
+    await sembrar({ records: 2, raws: 1, tracks: 0 });
+    const r = await vectorizePending(store.pg, provider, {
+      limit: 10,
+      pendingBefore: 3,
+    });
+    const p = getVectorProgress();
+    expect(p.active).toBe(false);
+    expect(p.hechos).toBe(r.hechos.records + r.hechos.tracks + r.hechos.raws);
+    expect(p.alEmpezar).toBe(3);
+    expect(p.error).toBeNull();
+  });
+
+  it("un fallo de embed queda como error y NO deja el indicador en activo", async () => {
+    await sembrar({ records: 1, raws: 0, tracks: 0 });
+    const roto = {
+      modelId: "fake-model",
+      dim: 384,
+      embed: async (): Promise<Float32Array[]> => {
+        throw new Error("servidor caído");
+      },
+    };
+    await expect(vectorizePending(store.pg, roto, {})).rejects.toThrow(
+      "servidor caído",
+    );
+    const p = getVectorProgress();
+    expect(p.active).toBe(false);
+    expect(p.error).toContain("servidor caído");
   });
 
   it("un raw archivado (texto vacío) no cuenta como pendiente", async () => {

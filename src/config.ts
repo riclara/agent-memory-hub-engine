@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { PGlite } from "@electric-sql/pglite";
 import { CURATOR_MAX_TIMEOUT_MS, DEFAULT_CURATOR_TIMEOUT_MS } from "./curator/types.js";
 import { parseCron } from "./curator/schedule.js";
@@ -18,6 +19,7 @@ export const CONFIG_KEYS = [
   "decision",
   "schedule",
   "server",
+  "auth",
   "dedupe",
   "search",
   "ingest",
@@ -136,10 +138,24 @@ export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
     api_key: "",
     thresholds: { high: 0.9, low: 0.5 },
   },
-  // D6: schedule del curador.
-  schedule: { cron: "0 3 * * *", enabled: false },
+  // D6: schedule del curador. `narrative` es un cron APARTE para las
+  // tareas baratas (estados/tracks/profile): así el profile se refresca
+  // aunque el backlog de destilado tarde varias corridas en drenar.
+  schedule: {
+    cron: "0 3 * * *",
+    enabled: false,
+    narrative: { cron: "0 4 * * *", enabled: false },
+  },
   // D2: transporte MCP HTTP + UI.
   server: { host: "127.0.0.1", port: 8787, token: null },
+  // Seguridad de la UI (clave del operador + sesiones) y tokens MCP.
+  // `password_hash`: null = todavía no se asignó clave (la primera vez que se
+  // abre la UI se muestra el alta en /ui/setup). Ver src/auth/index.ts.
+  auth: {
+    password_hash: null,
+    // TTL de sesión deslizante (ms). Ver MIN/MAX_SESSION_TTL_MS en src/auth.
+    session_ttl_ms: 86_400_000,
+  },
   // Contrato MCP (dedupe lite) + curador (candidatas).
   // Calibrado con paraphrase-multilingual-MiniLM-L12-v2 (medición real,
   // dic 2026; reproducible con `npm run calibrate -- --samples
@@ -157,6 +173,37 @@ export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
   search: { ...DEFAULT_SEARCH },
   ingest: { ...DEFAULT_INGEST },
 };
+
+/**
+ * Un token de autenticación MCP (`config.server.mcp_tokens`): cada agente
+ * puede llevar uno propio para poder revocarlo sin mover el token maestro.
+ */
+export interface McpTokenEntry {
+  id: string;
+  name: string;
+  token: string;
+  /** Epoch ms de alta. */
+  created_at: number;
+}
+
+/** Genera un token MCP con prefijo reconocible (`amh_…`). */
+export function generateMcpToken(): string {
+  return `amh_${randomBytes(24).toString("base64url")}`;
+}
+
+/** Lista válida de tokens MCP de una config `server` (defensiva). */
+export function listMcpTokens(serverCfg: unknown): McpTokenEntry[] {
+  const arr = (serverCfg as { mcp_tokens?: unknown } | null)?.mcp_tokens;
+  if (!Array.isArray(arr)) return [];
+  return arr.filter(
+    (t): t is McpTokenEntry =>
+      typeof t === "object" &&
+      t !== null &&
+      typeof (t as McpTokenEntry).token === "string" &&
+      (t as McpTokenEntry).token.trim().length > 0 &&
+      typeof (t as McpTokenEntry).id === "string",
+  );
+}
 
 export async function getConfig(pg: PGlite, key: ConfigKey): Promise<unknown> {
   const res = await pg.query<{ value: unknown }>(
@@ -461,7 +508,11 @@ export function validateDecisionValue(value: unknown): string[] {
 }
 
 export function validateScheduleValue(value: unknown): string[] {
-  const schedule = value as { cron?: unknown; enabled?: unknown } | null;
+  const schedule = value as {
+    cron?: unknown;
+    enabled?: unknown;
+    narrative?: unknown;
+  } | null;
   if (
     !schedule ||
     typeof schedule.cron !== "string" ||
@@ -470,14 +521,38 @@ export function validateScheduleValue(value: unknown): string[] {
   ) {
     return ["config.schedule inválido (cron string, enabled boolean)"];
   }
+  const errors: string[] = [];
   try {
     parseCron(schedule.cron);
   } catch (err) {
-    return [
+    errors.push(
       `config.schedule.cron inválido: ${err instanceof Error ? err.message : String(err)}`,
-    ];
+    );
   }
-  return [];
+  // `narrative` es opcional (configs legacy no lo tienen): si viene, se
+  // valida igual que el principal.
+  if (schedule.narrative !== undefined && schedule.narrative !== null) {
+    const n = schedule.narrative as { cron?: unknown; enabled?: unknown };
+    if (
+      typeof n !== "object" ||
+      typeof n.cron !== "string" ||
+      !n.cron ||
+      typeof n.enabled !== "boolean"
+    ) {
+      errors.push(
+        "config.schedule.narrative inválido (cron string, enabled boolean)",
+      );
+    } else {
+      try {
+        parseCron(n.cron);
+      } catch (err) {
+        errors.push(
+          `config.schedule.narrative.cron inválido: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  }
+  return errors;
 }
 
 /**
@@ -709,6 +784,7 @@ export function validateServerValue(value: unknown): string[] {
     allowed_hosts?: unknown;
     allowed_origins?: unknown;
     probe_allowed_hosts?: unknown;
+    mcp_tokens?: unknown;
   } | null;
   const errors: string[] = [];
   if (
@@ -778,6 +854,27 @@ export function validateServerValue(value: unknown): string[] {
       "config.server.probe_allowed_hosts inválido (array de strings no vacíos)",
     );
   }
+  // Tokens MCP adicionales (`server.mcp_tokens`): cada uno {id, name, token,
+  // created_at}. Se validan acá para que un typo no deje /mcp sin auth sin
+  // que nadie se entere.
+  if (
+    server &&
+    server.mcp_tokens !== undefined &&
+    !(Array.isArray(server.mcp_tokens) && server.mcp_tokens.every(
+      (t) =>
+        typeof t === "object" &&
+        t !== null &&
+        typeof (t as { id?: unknown }).id === "string" &&
+        typeof (t as { token?: unknown }).token === "string" &&
+        (t as { token: string }).token.trim().length > 0 &&
+        typeof (t as { name?: unknown }).name === "string" &&
+        typeof (t as { created_at?: unknown }).created_at === "number",
+    ))
+  ) {
+    errors.push(
+      "config.server.mcp_tokens inválido (array de {id, name, token, created_at})",
+    );
+  }
   // R7 (defensa en profundidad): los rangos SIEMPRE bloqueados
   // (metadata/link-local/CGNAT) no se pueden allowlistar. El guard de
   // probe también los rechaza, pero fallar acá da un error claro al
@@ -790,6 +887,41 @@ export function validateServerValue(value: unknown): string[] {
           `config.server.probe_allowed_hosts: "${h}" está en un rango bloqueado (metadata/link-local/CGNAT); no se permite`,
         );
       }
+    }
+  }
+  return errors;
+}
+
+/**
+ * `config.auth`: clave del operador (hash scrypt o null) + TTL de sesión.
+ * Lo validan `validateConfig` y el servicio de settings al guardar.
+ */
+export function validateAuthValue(value: unknown): string[] {
+  const errors: string[] = [];
+  const auth = value as { password_hash?: unknown; session_ttl_ms?: unknown } | null;
+  if (!auth || typeof auth !== "object" || Array.isArray(auth)) {
+    return ["config.auth inválido (objeto)"];
+  }
+  if (
+    auth.password_hash !== null &&
+    (typeof auth.password_hash !== "string" ||
+      !/^scrypt\$\d+,\d+,\d+\$[0-9a-f]+\$[0-9a-f]+$/.test(auth.password_hash))
+  ) {
+    errors.push("config.auth.password_hash inválido (null o hash scrypt)");
+  }
+  if (
+    !isFiniteNumber(auth.session_ttl_ms) ||
+    !Number.isInteger(auth.session_ttl_ms) ||
+    auth.session_ttl_ms < 300_000 ||
+    auth.session_ttl_ms > 2_592_000_000
+  ) {
+    errors.push(
+      "config.auth.session_ttl_ms inválido (entero entre 300000 y 2592000000: 5 min..30 días)",
+    );
+  }
+  for (const k of Object.keys(auth)) {
+    if (k !== "password_hash" && k !== "session_ttl_ms") {
+      errors.push(`config.auth: clave desconocida "${k}"`);
     }
   }
   return errors;
@@ -814,15 +946,18 @@ export interface UiBind {
 }
 
 /**
- * Resuelve el bind de la UI / servidor (P1 review H7, D2). Dos garantías:
+ * Resuelve el bind de la UI / servidor (P1 review H7, D2). Garantías:
  * 1. Normaliza el token: string vacío o solo espacios → `null` (sin auth).
- * 2. Sin token **fuerza** el bind a loopback: `/ui` nunca queda expuesto en
- *    la red sin autenticación, aunque `server.host` sea `0.0.0.0`. Con token,
- *    respeta el host configurado (la auth protege la exposición).
+ * 2. Sin auth **fuerza** el bind a loopback: `/ui` nunca queda expuesto en
+ *    la red sin autenticación, aunque `server.host` sea `0.0.0.0`. Con auth
+ *    (token O clave de operador configurada —`opts.hasAuth`—), respeta el
+ *    host configurado: así el hub puede atenderse desde la LAN o Tailscale
+ *    (la auth protege la exposición).
  */
 export function resolveUiBind(
   server: unknown,
   fallback: { host: string; port: number },
+  opts?: { hasAuth?: boolean },
 ): UiBind {
   const s = (server ?? {}) as {
     host?: unknown;
@@ -838,8 +973,9 @@ export function resolveUiBind(
   // node http espera IPv6 sin corchetes (la notación `[..]` es de URLs);
   // residual #2: `[::1]` se normaliza a `::1`.
   if (/^\[.*\]$/.test(hostRaw)) hostRaw = hostRaw.slice(1, -1);
+  const hasAuth = opts?.hasAuth === true || token !== null;
   const host =
-    token === null && !isLoopbackHost(hostRaw) ? "127.0.0.1" : hostRaw;
+    !hasAuth && !isLoopbackHost(hostRaw) ? "127.0.0.1" : hostRaw;
   const port =
     typeof s.port === "number" &&
     Number.isInteger(s.port) &&
@@ -916,6 +1052,7 @@ export function bindAllowlists(
   host: string,
   port: number,
   extra?: ExtraAllowlists,
+  opts?: { authEnabled?: boolean },
 ): { allowedHosts: string[]; allowedOrigins: string[] } {
   const extraHosts = stringList(extra?.allowedHosts)
     .map((h) => h.trim())
@@ -924,7 +1061,16 @@ export function bindAllowlists(
     .map(normalizeOrigin)
     .filter((o): o is string => o !== null);
   const h0 = bareHost(host.trim());
-  if (WILDCARD_HOSTS.has(h0)) {
+  // Bind no-loopback CON auth (token o clave): mismo criterio que el
+  // wildcard — enumerar los Hosts de los clientes LAN/Tailscale (IP real por
+  // interfaz, hostname, multi-homing, túneles) es frágil y terminaría con el
+  // operador desactivando la protección. La auth bearer/cookie protege la
+  // exposición; el rebinding no puede forjarla (cookies SameSite=Strict no
+  // viajan a un origen atacante).
+  const skipImplicit =
+    WILDCARD_HOSTS.has(h0) ||
+    (opts?.authEnabled === true && !isLoopbackHost(h0));
+  if (skipImplicit) {
     // Wildcard: sin chequeo implícito; si el operador declaró listas
     // extra, se respetan (útil para restringir un deploy LAN con token).
     return {
@@ -1039,6 +1185,10 @@ export async function validateConfig(pg: PGlite): Promise<ValidationResult> {
     maxSessions?: unknown;
   } | null;
   errors.push(...validateServerValue(server));
+
+  // --- auth (clave del operador + TTL de sesión) ---
+  const auth = await getConfig(pg, "auth");
+  errors.push(...validateAuthValue(auth));
 
   // --- schedule (M6 + cron parseado) ---
   const schedule = (await getConfig(pg, "schedule")) as {

@@ -21,6 +21,7 @@ export {
   TransformersEmbeddingProvider,
   createEmbeddingProvider,
 } from "./transformers.js";
+export { DynamicEmbeddingProvider } from "./dynamic.js";
 export {
   EMBED_PREFIXES,
   REPOS as EMBED_REPOS,

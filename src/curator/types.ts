@@ -228,6 +228,24 @@ export const CURATOR_TASKS = [
 export type CuratorTask = (typeof CURATOR_TASKS)[number];
 
 /**
+ * Tareas del bucle de lotes (generan records): lo que drena el backlog de
+ * raws. Es la corrida "completa" cuando no se filtran tareas.
+ */
+export const BATCH_TASKS: readonly CuratorTask[] = ["destilar", "reconciliar"];
+
+/**
+ * Tareas narrativas (tracks + profile + estados): baratas, gateadas por
+ * novedad (`last_tracks_at`/`last_profile_at`). El scheduler puede correrlas
+ * en una corrida aparte (cron propio) para que el profile se refresque
+ * aunque el backlog de destilado tarde varias corridas en drenar.
+ */
+export const NARRATIVE_TASKS: readonly CuratorTask[] = [
+  "estados",
+  "tracks",
+  "profile",
+];
+
+/**
  * Tope del `batch_size` de `run_curator` (review post-fix P2: evita
  * publicar `max` = MAX_SAFE_INTEGER en el schema). El pipeline solo
  * exige entero >= 1; el tope lo agrega el borde MCP.

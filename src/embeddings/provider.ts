@@ -9,4 +9,11 @@ export interface EmbeddingProvider {
   readonly dim: number;
   /** Vectoriza un lote de textos. Vectores normalizados (coseno = dot). */
   embed(texts: string[]): Promise<Float32Array[]>;
+  /**
+   * Opcional: re-sincroniza el provider con la config vigente (lo usa el
+   * provider dinámico del hub, que puede quedar desactualizado tras un
+   * cambio en /ui/config). Los asserts deben llamarlo ANTES de comparar
+   * `modelId`/`dim` contra la config.
+   */
+  refresh?(): Promise<void>;
 }

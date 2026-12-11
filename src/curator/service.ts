@@ -125,6 +125,10 @@ export async function buildCuratorDeps(
                 embeddings,
                 dataDir: opts.dataDir as string,
                 agentId: "ingest",
+                // La ingesta de la corrida tiene que MOSTRAR que corre
+                // (historiales grandes tardan horas); si no, la corrida
+                // parece colgada antes del primer logueo del curador.
+                log: (m) => console.log(m),
                 ...(opts.home === undefined ? {} : { home: opts.home }),
               },
               {
@@ -140,6 +144,7 @@ export async function buildCuratorDeps(
                 embeddings,
                 dataDir: opts.dataDir as string,
                 agentId: "ingest",
+                log: (m) => console.log(m),
                 ...(opts.home === undefined ? {} : { home: opts.home }),
               },
               { phases: "retention" },

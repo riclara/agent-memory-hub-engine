@@ -66,6 +66,22 @@ export async function readIngestPolicy(pg: PGlite): Promise<IngestPolicy> {
   };
 }
 
+/**
+ * El hub todavía no tiene memoria (records ni raws). Se usa para poner la
+ * ingesta automática EN PAUSA en la primera puesta en marcha: cambiar el
+ * modelo de embeddings después exige `amh reindex` con el hub parado, así
+ * que indexar antes de que el usuario elija modelo tira el trabajo a la
+ * basura. Un hub con datos nunca se gatea (solo se aplica la primera vez).
+ */
+export async function esHubVacio(pg: PGlite): Promise<boolean> {
+  const r = await pg.query<{ records: number; raws: number }>(
+    `SELECT (SELECT count(*) FROM records)::int AS records,
+            (SELECT count(*) FROM raw_entries)::int AS raws`,
+  );
+  const row = r.rows[0];
+  return (row?.records ?? 0) === 0 && (row?.raws ?? 0) === 0;
+}
+
 export interface AutoIngestDeps {
   pg: PGlite;
   embeddings: EmbeddingProvider;
@@ -139,6 +155,7 @@ export async function runAutoIngest(
         skipPatterns: policy.skipPatterns,
         excludeOrigins: policy.excludeOrigins,
         includeOrigins: policy.includeOrigins,
+        log,
         ...(opts.signal === undefined ? {} : { signal: opts.signal }),
       },
     );
