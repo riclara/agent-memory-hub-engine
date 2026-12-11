@@ -87,7 +87,7 @@ Una fila por dictamen con `a`/`b` (texto completo). Con curador periódico la ta
 
 - `005_curator_decisions.sql` sin newline final.
 - `confidence: decision.confidence ?? null` es redundante (`confidence` es `number`).
-- `origin` remoto ya existe (`github.com:<usuario>/...`); la rama no está pusheada (esperado).
+- `origin` remoto ya existe (`github.com:riclara/...`); la rama no está pusheada (esperado).
 
 ---
 

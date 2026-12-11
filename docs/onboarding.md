@@ -94,7 +94,7 @@ El paquete se llama **`agent-memory-hub-engine`** (el nombre
  así que hoy se instala desde el repo:
 
 ```sh
-git clone <url-del-repo> ~/amh-src
+git clone git@github.com:riclara/agent-memory-hub-engine.git ~/amh-src
 cd ~/amh-src
 npm ci && npm run build
 npm pack                                  # → agent-memory-hub-engine-0.3.0.tgz

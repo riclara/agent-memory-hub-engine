@@ -83,7 +83,7 @@ El resto del documento cubre **A** completo y **B** con sus diferencias.
 # 1. Versión fijada, desde el repo (ver §0.1: npm con ese nombre es ajeno).
 #    "npm ci" instala DEPS DE DESARROLLO + compila; para el paquete final
 #    alcanza con el tarball resultante.
-git clone <url-del-repo> ~/amh-src
+git clone git@github.com:riclara/agent-memory-hub-engine.git ~/amh-src
 cd ~/amh-src && git checkout <tag de release>   # p. ej. v0.3.0 (ver §0.1)
 npm ci && npm run build && npm pack
 npm install -g ./agent-memory-hub-engine-*.tgz
