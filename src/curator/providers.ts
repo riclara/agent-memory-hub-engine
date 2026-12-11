@@ -376,7 +376,9 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
       `hecho NUEVO (no se parece a ninguno del contexto) → accion "store", target_id null; ` +
       `hecho totalmente CUBIERTO por un record del contexto → accion "skip" con el id de ese record; ` +
       `hecho que EXTIENDE o CORRIGE a uno del contexto → accion "merge" (o "update" si lo reempliza) con su id. ` +
-      `target_id siempre debe ser un id que figura en el contexto (nunca lo inventes); si dudás, preferí "store".`;
+      `Si un candidato dice lo MISMO que un record del contexto (aunque cambie las palabras o sume un detalle menor) NO lo guardes de nuevo: usá "skip" o "merge". ` +
+      `En cambio, hechos relacionados pero DISTINTOS (otro dispositivo, versión o decisión) sí son nuevos → "store". ` +
+      `target_id siempre debe ser un id que figura en el contexto (nunca lo inventes).`;
     const user = JSON.stringify({ candidatos: candidates, contexto: context });
     const out = parseJsonBlock(
       await this.chat(system, user, opts),
