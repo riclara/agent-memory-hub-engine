@@ -98,10 +98,10 @@ El paquete se llama **`agent-memory-hub-engine`** (el nombre
 git clone git@github.com:riclara/agent-memory-hub-engine.git ~/amh-src
 cd ~/amh-src
 npm ci && npm run build
-npm pack                                  # → agent-memory-hub-engine-0.2.1.tgz
-npm install -g ./agent-memory-hub-engine-0.2.1.tgz
+npm pack                                  # → agent-memory-hub-engine-0.3.0.tgz
+npm install -g ./agent-memory-hub-engine-0.3.0.tgz
 
-amh --version                             # → 0.2.1
+amh --version                             # → 0.3.0
 ```
 
 ---

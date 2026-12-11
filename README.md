@@ -180,10 +180,10 @@ compartido): ver [docs/tests.md](docs/tests.md).
 ## Estado
 
 Fase inicial **cerrada (H1–H8)** más **H9** (configuración de modelos y
-schedule desde la UI): schema + store, embeddings in-process,
-escrituras, lecturas híbridas, estados/feedback, curador, UI MD,
-transporte MCP Streamable HTTP + empaquetado y `/ui/config` con recarga
-en caliente del schedule. Ver
+schedule desde la UI), el **endurecimiento de seguridad** (clave del
+operador con sesiones, tokens MCP por agente, bind LAN/Tailscale) y la
+capa de **operación en background** (horario narrativo del curador,
+indicadores de ingesta/vectorización en vivo). Ver
 [`docs/plan.md`](docs/plan.md) para el plan por hitos y
 [`docs/diseno.md`](docs/diseno.md) para las decisiones (D1–D14).
 

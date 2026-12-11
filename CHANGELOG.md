@@ -1,6 +1,8 @@
 # Changelog
 
-## Sin publicar — Raws pendientes visibles
+## v0.3.0 (dic 2026)
+
+### Raws pendientes visibles
 
 El curador procesa los raws por watermark (`curator_state.key = 'watermark'`, par
 `(created_at, id)`), pero no había forma de saber cuántos raws faltan por
@@ -12,7 +14,7 @@ procesar. Ahora:
 - **`/ui/estado`**: tarjeta «raws pendientes» junto a «raws».
 - **`amh doctor`**: línea con la cantidad de raws pendientes.
 
-## Sin publicar — Horario narrativo del curador (cron aparte para tracks/profile)
+### Horario narrativo del curador (cron aparte para tracks/profile)
 
 Con backlog grande, el bucle de destilado consume la corrida entera y las
 tareas narrativas (estados/tracks/profile) solo corren al final de cada
@@ -42,7 +44,7 @@ cada 30 s, sin reiniciar), corre `runCurator` con
   entre forms, preset del lanzador, render de tareas en la UI, fusión del
   payload) + ajuste del assert de shape en `h9-config-ui`.
 
-## Sin publicar — Indicadores de trabajo en background en la UI (ingesta + goteo) con auto-refresco
+### Indicadores de trabajo en background en la UI (ingesta + goteo) con auto-refresco
 
 La ingesta de un historial grande tarda horas y la vectorización de la
 evidencia también (con bge-m3, miles de raws son horas de goteo); ambas
@@ -75,7 +77,7 @@ la consola del servicio.
   `amh vectorize` y `amh reindex` desde CLI corren en proceso aparte (el
   hub está parado): su indicador es la consola, que ya loguea el progreso.
 
-## Sin publicar — Primera puesta en marcha: el modelo se elige ANTES de indexar, y los cambios de embeddings se aplican sin reiniciar
+### Primera puesta en marcha: el modelo se elige ANTES de indexar, y los cambios de embeddings se aplican sin reiniciar
 
 Tres arreglos del flujo de arranque en un hub nuevo:
 
@@ -101,7 +103,7 @@ Tres arreglos del flujo de arranque en un hub nuevo:
   botón de `/ui/estado`, `amh ingest`, corridas del curador). Una ingesta
   grande ya no parece colgada.
 
-## Sin publicar — `npm run dev` con `.env` local (data dir aislado de producción)
+### `npm run dev` con `.env` local (data dir aislado de producción)
 
 El script `dev` ahora es `tsx --env-file-if-exists=.env src/cli.ts`: si existe
 un `.env` local (gitignoreado), sus variables (p. ej.
@@ -112,7 +114,7 @@ comportamiento de siempre. El template versionado es **`.env.example`**
 (`cp .env.example .env`). Requiere Node ≥ 22.9 (`--env-file-if-exists`);
 `engines` actualizado en consecuencia.
 
-## Sin publicar — Seguridad: clave del operador con sesiones, tokens MCP múltiples y bind LAN/Tailscale
+### Seguridad: clave del operador con sesiones, tokens MCP múltiples y bind LAN/Tailscale
 
 Tres piezas de seguridad que aplican a **cualquier instalación** (no dependen
 de un stack particular):
@@ -150,7 +152,7 @@ con reloj inyectado, flujo HTTP completo alta→sesión→vencimiento→login→
 logout con CSRF, tokens MCP en el handler, `requireAuth`, resolveUiBind y
 bindAllowlists). Suite hermética **659/659**.
 
-## Sin publicar — reglas de uso de la memoria auto-generadas (MCP `instructions` + `amh memory-file` + guía en la UI)
+### reglas de uso de la memoria auto-generadas (MCP `instructions` + `amh memory-file` + guía en la UI)
 
 La convención de uso que el agente necesita (buscar antes de afirmar, qué
 `tipo` guardar, los estados, cómo dar feedback) se pegaba **a mano** en el
@@ -180,7 +182,7 @@ generador) y `ui-estado` (el paso 3 incluye la guía + el comando). Suite
 **652/653**: el único fallo fue `pack-install`, que pasa aislado (fluidez bajo
 carga paralela, no regresión).
 
-## Sin publicar — `amh init --model <id>`: elegir el modelo de embeddings al instalar
+### `amh init --model <id>`: elegir el modelo de embeddings al instalar
 
 `amh init` sembraba siempre el default (`bge-m3`, 1,4 GB) y lo bajaba en el
 warmup, sin posibilidad de elegir otro. `--model <id>` siembra el modelo pedido
@@ -200,7 +202,7 @@ instalación puede arrancar con un modelo liviano (p. ej.
 - Test nuevo `test/cli-init-model.test.ts`: id fuera del catálogo → error claro.
   Suite: **641/641 verde**.
 
-## Sin publicar — la suite de tests vuelve a verde: h3/h4 alinean la config al provider real
+### la suite de tests vuelve a verde: h3/h4 alinean la config al provider real
 
 `bb14217` cambió el default de embeddings a `bge-m3` (1024d) pero `test/h3` y
 `test/h4-model` seguían usando el provider MiniLM (384d) sin alinear la config del
@@ -216,7 +218,7 @@ store. Como `ensureDefaults` siembra el default de producción (bge-m3),
   caerse; con el modelo cacheado pasa (verificado aislado y dentro de la suite).
 - Suite: **640/640 verdes** (antes 10 caídos).
 
-## Sin publicar — separar desarrollo y producción en la misma máquina (`AMH_DATA_DIR`)
+### separar desarrollo y producción en la misma máquina (`AMH_DATA_DIR`)
 
 Desarrollo (el hub que corre del repo) y producción (la app de npm) apuntaban a
 los **mismos defaults** — data dir `~/.local/share/agent-memory-hub` + puerto
@@ -234,7 +236,7 @@ el puerto no bindea dos veces. La receta de producción (`docs/produccion.md`
 - Test: `test/cli-data-dir.test.ts` — la env var fija el dir y `--data-dir`
   gana. 2/2 verdes.
 
-## Sin publicar — el reindex usa el provider configurado (servidor HTTP), no siempre local
+### el reindex usa el provider configurado (servidor HTTP), no siempre local
 
 Activar un modelo de embeddings nuevo exige `amh reindex`, pero el reindex
 ignoraba la config del servidor HTTP en dos de sus pasos:
@@ -252,7 +254,7 @@ ignoraba la config del servidor HTTP en dos de sus pasos:
 - Test: `test/reindex.test.ts` — el sello mergea (conserva provider/url/etc y
   limpia `embedding_next`). 7/7 verdes.
 
-## Sin publicar — detener una corrida del curador (cancelación cooperativa)
+### detener una corrida del curador (cancelación cooperativa)
 
 Antes la única forma de cortar una corrida era matar el proceso del hub (el job
 quedaba `running` colgado hasta el próximo arranque). Ahora hay un stop limpio.
@@ -278,7 +280,7 @@ quedaba `running` colgado hasta el próximo arranque). Ahora hay un stop limpio.
 - Tests: `test/curator-cancel.test.ts` (corrida en curso → `cancelled`, sin
   error, lock liberado) + 4 de UI (botón, CSRF, redirect). Suite 618 verdes.
 
-## Sin publicar — «Última corrida» del curador en vivo (polling + banner)
+### «Última corrida» del curador en vivo (polling + banner)
 
 La corrida del curador corre en segundo plano, pero la UI no se enteraba:
 había que recargar `/ui/config` a mano para ver el `running → done/failed`,
@@ -298,7 +300,7 @@ y mientras corría la fecha quedaba vacía.
 - Tests: `test/ui-curate-button.test.ts` (+3: banner+polling con corrida
   en curso, sin polling sin corrida, y el endpoint re-renderiza el bloque).
 
-## Sin publicar — destilador consciente de la memoria (fix de causa raíz)
+### destilador consciente de la memoria (fix de causa raíz)
 
 Tercera parte del fix de duplicados (dogfood dic 2026): el auto-skip y el
 supersede atacan los duplicados YA destilados, pero la causa raíz era más
@@ -324,7 +326,7 @@ OpenSpec, informes): el duplicado nacía ANTES de la cola.
   recibe `existing`, skip con target válido → auditado sin insertar, skip
   con target inexistente → flujo normal). Doc: `docs/curator.md`.
 
-## Sin publicar — auto-skip de duplicados por similitud vectorial
+### auto-skip de duplicados por similitud vectorial
 
 En un corpus repetitivo (dogfood dic 2026: conocimiento operativo
 re-destilado sesión tras sesión — protocolos de Orca, preferencias, reglas,
@@ -348,7 +350,7 @@ prácticamente el mismo texto re-destilado.
   umbral no alcanzado → comportamiento previo, guard `dup.yes`). Doc:
   `docs/curator.md` (duplicado de confianza media).
 
-## Sin publicar — supersede: el record nuevo reemplaza al viejo (opción 2)
+### supersede: el record nuevo reemplaza al viejo (opción 2)
 
 Segunda parte del fix de contradicciones temporales (dogfood dic 2026):
 tras quitar las falsas contradicciones de la cola de revisión, los pares de
@@ -375,7 +377,7 @@ tomaba un humano al resolver una contradicción («keep»).
   Ajustados los mocks de `h6`/`curator-temporal-context` al cuarto
   dictamen. Doc: `docs/curator.md` (tabla de dictámenes + supersede).
 
-## Sin publicar — fix: contradicciones falsas por progresión temporal
+### fix: contradicciones falsas por progresión temporal
 
 Dogfood dic 2026: la corrida sobre el corpus real llenaba la cola de
 revisión con «contradicciones» que eran evoluciones temporales («estado
@@ -402,7 +404,7 @@ ser verdaderas al mismo tiempo?».
   secuencial, triplete, forma del request, compatibilidad sin fechas).
   Doc: `docs/curator.md` (sección de dictámenes).
 
-## Sin publicar — refactor de la UI (D15)
+### refactor de la UI (D15)
 
 ### Nuevo
 

@@ -41,8 +41,8 @@ Consecuencias:
   publicada es inmutable y publicaría el tag `latest` de un nombre que ya
   tiene consumidores si se eligiera uno ocupado.
 - Falta el pipeline de publicación (no hay step de `npm publish` ni
-  `NPM_TOKEN` en CI) y el tag del release actual: el último es `v0.2.0`
-  mientras `package.json` dice `0.2.1`.
+  `NPM_TOKEN` en CI) y el tag del release actual: hay que crear `v0.3.0`
+  (`package.json` ya dice `0.3.0`).
 
 ---
 
@@ -85,7 +85,7 @@ El resto del documento cubre **A** completo y **B** con sus diferencias.
 #    "npm ci" instala DEPS DE DESARROLLO + compila; para el paquete final
 #    alcanza con el tarball resultante.
 git clone git@github.com:riclara/agent-memory-hub-engine.git ~/amh-src
-cd ~/amh-src && git checkout <tag de release>   # p. ej. v0.2.1 (ver §0.1)
+cd ~/amh-src && git checkout <tag de release>   # p. ej. v0.3.0 (ver §0.1)
 npm ci && npm run build && npm pack
 npm install -g ./agent-memory-hub-engine-*.tgz
 amh --version            # debe imprimir la versión del tag
