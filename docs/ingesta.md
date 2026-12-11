@@ -301,7 +301,7 @@ El hub **no adivina**. Hace dos cosas:
 `amh ingest` muestra la estimación antes de escribir:
 
 ```
-costo: 179 lotes de 20 raws ≈ 179 llamadas de destilado + hasta 537 de dictamen
+costo: 179 lotes de 20 raws ≈ 179 extracciones (4a) + hasta 179 groundings (4b) + hasta 537 dictámenes
 ```
 
 Es el costo del **curador**, no de la ingesta: ingerir es gratis (leer

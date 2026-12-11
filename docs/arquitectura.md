@@ -362,8 +362,8 @@ sequenceDiagram
     participant SCH as Scheduler / amh curate
     participant P as pipeline.ts
     participant ST as CuratorStore
-    participant LLM as LLM (destilar)
-    participant DEC as Decision provider
+    participant LLM as CuratorLLM (destilar)
+    participant DEC as Decision provider (Jev)
     participant DB as PGlite
 
     SCH->>P: runCurator({tareas, timeout})
@@ -373,10 +373,11 @@ sequenceDiagram
         rect rgb(235,245,255)
         Note over P,DEC: FASE 1 — preparar (SIN transacción)
         P->>ST: listRawAfter(watermark)
-        P->>LLM: destilar raws → records candidatos
-        P->>P: embed candidatos
-        P->>DEC: decideTriplet(nueva, existente)<br/>duplicate + contradiction + corroboration
-        P->>P: decidir op: skip / store / update / merge
+        P->>LLM: 4a extracción (raws → candidatos, SIN ver la memoria)
+        P->>ST: contexto dirigido (top-3 vecinos por candidato, piso 0.5)
+        P->>LLM: 4b grounding (candidato vs contexto → store/skip/merge/update)
+        P->>DEC: dictamen Jev para los no cortocircuitados<br/>duplicate + contradiction + corroboration + supersede
+        P->>P: embed candidatos + armar ops
         end
         rect rgb(235,255,235)
         Note over P,DB: FASE 2 — aplicar (transacción corta)
@@ -395,7 +396,7 @@ Etapas y cuándo corren:
 
 | etapa | qué hace | puede saltarse si… |
 |---|---|---|
-| `destilar` | raws → records candidatos (LLM) | no hay raws nuevos |
+| `destilar` | destilación progresiva: 4a extracción (raws → candidatos) + 4b grounding (contexto dirigido → store/skip/merge/update) | no hay raws nuevos |
 | `reconciliar` | dictámenes contra el candidato más similar (decisiones) | no hay candidatos similares |
 | `estados` | promueve/degradar según corroboración y feedback | no hay cambios |
 | `tracks` | consolida records en hilos temáticos | no hay records nuevos desde la última vez |
@@ -404,9 +405,16 @@ Etapas y cuándo corren:
 Detalles que existen por bugs medidos (no tocar sin leer el comentario en el
 código):
 
-- **`makeJudge`**: pide los tres dictámenes de un par en **una** llamada
+- **`makeJudge`**: pide los cuatro dictámenes de un par en **una** llamada
   cuando el provider soporta `decideTriplet`, y los cachea. Sin eso, la
   cascada costaba 2,6 llamadas por record.
+- **Destilación progresiva (4a/4b, dic 2026)**: la extracción no ve la memoria
+  y el grounding usa un contexto dirigido por candidato (top-3, tope 12, piso
+  0.5), acotado por N. Reemplaza al `existing` por lote, que crecía sin cota
+  (29–41 KB) y dominaba el prompt.
+- **Reintentos de red (`postJson`)**: hasta 3 intentos con backoff exponencial
+  ante `UND_ERR_SOCKET`/`ECONNRESET`/etc. y HTTP 502/503/504. Mitiga el cierre
+  de conexiones keep-alive idle del proxy.
 - **Reserva de tiempo** (`batchReserveMs`): el bucle de lotes se corta al
   80% del presupuesto para que `estados`/`tracks`/`profile` **lleguen a
   correr**. Antes, con backlog, nunca corrían.
@@ -545,7 +553,7 @@ sequenceDiagram
     CLI->>ST: openStore(dataDir)  (lock + migraciones)
     CLI->>CFG: ensureDefaults (claves nuevas sin pisar)
     CLI->>CFG: validateConfig → si falla, NO arranca
-    CLI->>EMB: warmup (falla de red = aviso; modelo inválido = aborta)
+    CLI->>EMB: warmup (falla de red = aviso, modelo inválido = aborta)
     CLI->>ST: recuperar jobs 'running' huérfanos → failed
     CLI->>SCH: startScheduler(getSchedule dinámico)
     CLI->>HTTP: serve (/mcp, /ui, /health)

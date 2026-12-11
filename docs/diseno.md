@@ -188,12 +188,17 @@ Patrón "System One" (typesafe.ai/Jev) aplicado a la curaduría (D6):
    ¿qué tipo? Confianza alta → acción autónoma; baja → `disputed` o cola
    de revisión (encaja con D9: nunca borrar, gap visible).
 3. **`CuratorLLMProvider`** (Qwen 35B / DeepSeek Flash 4.1, local,
-   OpenAI-compatible): SOLO tareas generativas — destilar raw→record,
-   escribir topic tracks, refrescar profile.
+   OpenAI-compatible): destilación **progresiva** en dos etapas (dic 2026,
+   v0.4.0) — 4a extracción (raw → records candidatos, sin ver la memoria) y
+   4b grounding (cada candidato vs su vecindario dirigido → hint
+   store/skip/merge/update) — más escribir topic tracks y refrescar profile.
 
-Trade-off aceptado: las decisiones de curaduría pasan por API externa
-(Jev); el texto de las memorias no sale de la máquina (embedding y LLM
-generativo son locales/in-process).
+Trade-off aceptado: el dictamen epistémico (¿duplica?/¿contradice?/¿corrobora?/
+¿reemplaza?) pasa por API externa (Jev); el texto de las memorias no sale de
+la máquina (embedding y LLM generativo son locales/in-process). Desde la
+destilación progresiva (dic 2026), el grounding 4b suma una decisión local de
+acción (store/skip/merge/update) contra un contexto dirigido acotado —
+abarata el prompt y descarta casi-duplicados antes de llegar a Jev.
 
 Regla anti-dependencia: ambos providers detrás de interfaces
 (`DecisionProvider`, `CuratorLLMProvider`) y configurables en `config`

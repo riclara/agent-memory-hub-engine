@@ -20,14 +20,17 @@
 ## Pipeline de una corrida
 
 ```
-1. ingest      → leer raw_entries nuevos (hasta watermark)
-2. candidatas  → embeddings: pares posibles duplicados / contradictorios
-3. dictamen    → DecisionProvider decide cada par (confianza + umbral)
-4. destilar    → CuratorLLM: raw → records nuevos tipados
-5. reconciliar → store / skip / update / merge (NapMem)
-6. estados     → promover backed/verified por corroboración
-7. tracks      → CuratorLLM: consolidar records en topic tracks (≤20)
-8. profile     → CuratorLLM: refrescar profile (budget + validación)
+Bucle por lote de raws (≤ batch_chars), hasta el watermark o el deadline:
+  1. ingest        → leer raw_entries nuevos (hasta watermark)
+  2. 4a extracción → CuratorLLM: raw → records candidatos SIN ver la memoria
+  3. 4b grounding  → CuratorLLM: candidato vs contexto dirigido → store/skip/merge/update
+  4. dictamen      → Jev: los no cortocircuitados, vs el record más similar
+                    (dup/contradicción/corroboración/supersede) → estados + revisión
+  5. aplicar       → FASE 1 preparar (sin tx) + FASE 2 tx corta (insert/link/estado/watermark)
+Post-corrida (solo si hay records nuevos desde la última vez):
+  6. estados       → promover backed/verified por corroboración
+  7. tracks        → CuratorLLM: consolidar records en topic tracks (≤20)
+  8. profile       → CuratorLLM: refrescar profile (budget + validación)
 ```
 
 Las etapas 7 y 8 solo corren si hay records nuevos desde la última
@@ -136,35 +139,83 @@ aplica la acción.
   relevante; si el par involucra contradicción posible, igual va a
   revisión (preferimos ruido revisable a perder una contradicción).
 
-## Etapa 4 — Destilación (CuratorLLM)
+## Etapa 4 — Destilación progresiva (CuratorLLM): 4a extracción + 4b grounding
 
-Entrada: lotes de raw entries nuevos (agrupados por sesión/tema).
-Salida: lista de records candidatos:
+Dic 2026 (v0.4.0): la destilación pasó de una sola pasada —que veía TODA la
+memoria vía `existing`, un contexto que crecía sin cota y dominaba el prompt
+(se midieron grupos de 29–41 KB de `existing` vs 24 KB de raws)— a **dos
+etapas con contexto dirigido por candidato**.
+
+### 4a — Extracción (sin memoria)
+
+El LLM recibe SOLO el lote de raws (no la memoria) y los convierte en records
+candidatos tipados:
 
 ```json
 {
   "records": [
-    {
-      "texto": "...",
-      "tipo": "fact|event|instruction|preference|decision|link",
-      "keywords": ["..."],
-      "raw_ids": ["uuid", "..."],       // provenance obligatoria
-      "accion": "store|update|merge",
-      "target_id": "uuid | null"        // si update/merge
-    }
+    { "texto": "...", "tipo": "fact|event|instruction|preference|decision|link",
+      "keywords": ["..."], "raw_ids": ["uuid", "..."] }
   ]
 }
 ```
 
 Reglas del prompt:
 - Prohibido inventar: todo record debe citar `raw_ids` reales del lote.
-- Preferir menos records mejores: si un raw no destila nada útil,
-  devolver lista vacía (skip).
+- Preferir menos records mejores: lista vacía si nada es memorable.
 - Texto en el idioma original del material (mixto es/en, D3).
 
-Los records destilados entran como `learning` (D9) y pasan por la
-etapa 3 como candidatos de duplicado contra los existentes **antes**
-de insertarse (misma ronda o la siguiente).
+La extracción **no ve la memoria**, así que no propone acciones: todo
+candidato sale con `accion: "store"` y `target_id: null`. El matching contra
+lo ya curado lo hace 4b.
+
+### 4b — Grounding (contexto dirigido)
+
+Los candidatos se agrupan por provenance (los del mismo raw comparten
+vecindario) y cada grupo recibe un **contexto dirigido**: por candidato, sus
+3 vecinos más relevantes (búsqueda híbrida con piso
+`grounding_min_similarity` = 0.5), unión deduplicada con texto COMPLETO,
+acotada por `grounding_chars` (12 000) y un tope de 12 records. El contexto
+es **dirigido por ítem**: acotado por N (cantidad de records), no por el
+tamaño de la memoria — ésa es la diferencia con el `existing` viejo. Sólo
+entran hits con componente vectorial (`origen ≠ "fts"`; los sólo-FTS son
+ruido léxico medido).
+
+El LLM decide por candidato (una decisión por índice):
+
+```json
+{ "decisiones": [ { "indice": 0, "accion": "store|skip|merge|update", "target_id": null } ] }
+```
+
+- Hecho NUEVO (no se parece a ninguno del contexto) → `store`, target `null`.
+- Hecho CUBIERTO por un record del contexto → `skip` con su id.
+- Hecho que EXTIENDE o CORRIGE a uno → `merge` (o `update` si lo reemplaza).
+- **Endurecimiento (dic 2026):** si un candidato dice lo MISMO que un record
+  del contexto (aunque cambie las palabras o sume un detalle menor) → `skip`
+  o `merge`, NO re-guardar. Hechos relacionados pero DISTINTOS (otro
+  dispositivo, versión o decisión) sí son nuevos → `store`.
+- `target_id` siempre debe ser un id que figura en el contexto. El pipeline lo
+  re-valida: un `target_id` que no esté ahí degrada a `store` (prohibido
+  inventar ids).
+
+**Fast-path:** sin vecinos sobre el piso no hay nada que juzgar → los
+candidatos pasan tal cual (`store`) sin llamada al LLM.
+
+### Reintentos ante errores de red transitorios
+
+Las llamadas al LLM (`postJson`) reintentan ante errores transitorios —
+`UND_ERR_SOCKET`, `UND_ERR_HEADERS_TIMEOUT`, `UND_ERR_BODY_TIMEOUT`,
+`ECONNRESET`, `EPIPE` — y HTTP 502/503/504: hasta 3 intentos con backoff
+exponencial (500 ms · 2^(n-1)), abortables (si la corrida se cancela durante
+el backoff, no se relanza un intento nuevo). Cubre el `UND_ERR_SOCKET` que
+producían las conexiones keep-alive que el proxy cerraba en idle: mitigado en
+el cliente (reintentos) y en el servidor (LiteLLM `--keepalive_timeout` subido
+de 5 s a 90 s).
+
+Los records destilados entran como `learning` (D9). El hint de 4b
+(`skip`/`merge`/`update` con target válido) cortocircuita la aplicación; el
+resto pasa por el dictamen de la etapa 3 (Jev) contra el record más similar
+antes de insertarse.
 
 ## Etapa 6 — Transiciones de estado (mixta)
 
