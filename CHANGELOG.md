@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.4.0 (dic 2026)
 
 ### Reintentos de errores transitorios en las llamadas a providers
 
@@ -50,6 +50,18 @@ similitud vectorial del vecindario) y **`curator.grounding_chars`** (default
   transcripts reales) hacía fallar `to_tsquery` ("word is too long") y
   tiraba la consulta COMPLETA de `searchRecords` → esos raws se curaban sin
   contexto de memoria (fuentes de duplicados).
+
+### Grounding 4b: los casi-duplicados ya no se vuelven a guardar
+
+El prompt de grounding cerraba con "si dudás, preferí store", que sesgaba al
+modelo a `store` ante un vecino casi idéntico (≥0.9) y reproducía el duplicado
+(residuo medido ~2% en corridas de destilación). La regla ahora es explícita:
+
+- Mismo hecho (aunque cambie la redacción o sume un detalle menor) → `skip`/`merge`.
+- Relacionado pero DISTINTO (otro dispositivo, versión o decisión) → `store`.
+
+La guarda anti-fusión protege los hechos relacionados-no-fusionables (p.ej.
+macOS vs Linux en 0.873, que no deben fusionarse).
 
 ## v0.3.0 (dic 2026)
 
