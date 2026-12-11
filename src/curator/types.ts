@@ -149,6 +149,18 @@ export interface DistillContextRecord {
   state: RecordState | null;
 }
 
+/**
+ * Decisión de grounding por candidato (etapa 4b de la destilación
+ * progresiva): `indice` 0-based sobre el array de candidatos que se pasó a
+ * `ground`. `target_id` debe ser un id del contexto; el pipeline lo valida
+ * y degrada a "store" si no lo es (prohibido inventar ids).
+ */
+export interface GroundDecision {
+  indice: number;
+  accion: DuplicateAction;
+  target_id: string | null;
+}
+
 export interface TrackProposal {
   /** Id de track existente a actualizar; null = crear uno nuevo. */
   id: string | null;
@@ -176,16 +188,34 @@ export interface CuratorRecordInput {
 export interface CuratorLLMProvider {
   readonly id: string;
   /**
-   * Etapa 4: raw → records tipados con provenance. `existing` trae los
-   * records de memoria más relevantes para el lote (recuperación híbrida):
-   * el destilador NO debe re-destilar lo ya cubierto; usa sus `id` como
-   * `target_id` al marcar skip/merge/update.
+   * Etapa 4a (destilación progresiva): raw → records candidatos tipados con
+   * provenance. SIN contexto de memoria: la extracción no ve lo ya curado;
+   * el matching contra la memoria lo hace `ground` (etapa 4b) con contexto
+   * dirigido por candidato. Antes el lote llevaba `existing` (hasta 25
+   * records completos): el contexto dominaba el prompt (medido: 29–41 KB vs
+   * 24 KB de raws) y crecía con la memoria.
    */
   distill(
     batch: { id: string; text: string }[],
-    existing: DistillContextRecord[],
     opts?: ProviderCallOptions,
   ): Promise<DistilledRecord[]>;
+  /**
+   * Etapa 4b (destilación progresiva): para los candidatos extraídos de un
+   * raw, decidir store/skip/merge/update contra los records YA curados
+   * relacionados (`context`: el vecindario dirigido de cada candidato, top-N
+   * con texto completo). El contexto es por ítem: acotado por N, no por el
+   * tamaño de la memoria — es lo que hace sostenible la curación en el
+   * tiempo.
+   */
+  ground(
+    candidates: {
+      texto: string;
+      tipo: RecordType | null;
+      keywords: string[];
+    }[],
+    context: DistillContextRecord[],
+    opts?: ProviderCallOptions,
+  ): Promise<GroundDecision[]>;
   /** Etapa 7: consolidar records en topic tracks (≤20). */
   consolidateTracks(
     records: CuratorRecordInput[],

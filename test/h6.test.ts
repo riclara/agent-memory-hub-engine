@@ -939,8 +939,11 @@ describe("H6 review: P1-11 profile history auditable", () => {
 
 describe("H6 review: P1-1 hint accion/target_id de la destilación", () => {
   it("accion=update con target válido actualiza el target (sin record nuevo)", async () => {
+    // Hint de grounding (etapa 4b): el candidato se juzga contra su
+    // vecindario dirigido; el target debe figurar en el contexto (candidato
+    // y target comparten prefijo → hit vectorial seguro con el piso 0.5).
     const r = await service.remember({
-      texto: "texto viejo",
+      texto: "LiteLLM de valle fijado por digest en v1.106.12",
       tipo: "fact",
       keywords: ["vIEJO"],
     });
@@ -950,14 +953,15 @@ describe("H6 review: P1-1 hint accion/target_id de la destilación", () => {
     );
     llm.distilled = [
       {
-        texto: "texto nuevo refinado",
+        texto: "LiteLLM de valle actualizado por digest a v1.109.5",
         tipo: "fact",
         keywords: ["nuevo"],
         raw_ids: [raw.rows[0].id],
-        accion: "update",
-        target_id: r.id,
+        accion: "store",
+        target_id: null,
       },
     ];
+    llm.grounded = [{ indice: 0, accion: "update", target_id: r.id }];
     const { resumen } = await runCurator(deps());
     expect(resumen.records_creados).toBe(0);
     expect(resumen.records_actualizados).toBe(1);
@@ -965,7 +969,9 @@ describe("H6 review: P1-1 hint accion/target_id de la destilación", () => {
       "SELECT text FROM records WHERE id = $1",
       [r.id],
     );
-    expect(updated.rows[0].text).toBe("texto nuevo refinado");
+    expect(updated.rows[0].text).toBe(
+      "LiteLLM de valle actualizado por digest a v1.109.5",
+    );
     // Provenance unida al target.
     const prov = await store.pg.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM record_sources WHERE record_id = $1",
@@ -975,7 +981,10 @@ describe("H6 review: P1-1 hint accion/target_id de la destilación", () => {
   });
 
   it("accion=merge con target válido crea merged_into y UNE provenance", async () => {
-    const r = await service.remember({ texto: "target existente", tipo: "fact" });
+    const r = await service.remember({
+      texto: "LiteLLM de valle fijado por digest en v1.106.12",
+      tipo: "fact",
+    });
     // Provenance previa del target.
     const rawOld = await service.capture({ texto: "material viejo del target" });
     await store.pg.query(
@@ -985,14 +994,15 @@ describe("H6 review: P1-1 hint accion/target_id de la destilación", () => {
     const rawNewCap = await service.capture({ texto: "raw nuevo" });
     llm.distilled = [
       {
-        texto: "variante del target",
+        texto: "LiteLLM de valle con digest ampliado a 3 réplicas",
         tipo: "fact",
         keywords: [],
         raw_ids: [rawNewCap.id],
-        accion: "merge",
-        target_id: r.id,
+        accion: "store",
+        target_id: null,
       },
     ];
+    llm.grounded = [{ indice: 0, accion: "merge", target_id: r.id }];
     const { resumen } = await runCurator(deps());
     expect(resumen.records_creados).toBe(1);
     const rel = await store.pg.query<{ kind: string; from_id: string; to_id: string }>(
@@ -1093,18 +1103,22 @@ describe("H6 review: P2 cron — OR dom/dow y parser estricto", () => {
 
 describe("H6 post-fix: P1 hint merge con tipo inválido", () => {
   it("tipo inválido + accion=merge + dictamen de tipo alto → mergea sin error de enum", async () => {
-    const r = await service.remember({ texto: "target existente", tipo: "fact" });
+    const r = await service.remember({
+      texto: "LiteLLM de valle fijado por digest en v1.106.12",
+      tipo: "fact",
+    });
     const rawCap = await service.capture({ texto: "raw nuevo" });
     llm.distilled = [
       {
-        texto: "variante del target",
+        texto: "LiteLLM de valle con digest ampliado a 3 réplicas",
         tipo: "INVALIDO",
         keywords: [],
         raw_ids: [rawCap.id],
-        accion: "merge",
-        target_id: r.id,
+        accion: "store",
+        target_id: null,
       } as unknown as DistilledRecord,
     ];
+    llm.grounded = [{ indice: 0, accion: "merge", target_id: r.id }];
     // El dictamen de tipo devuelve un tipo válido con confianza alta.
     decision.script({ yes: false, confidence: 0.95, type: "fact" });
     const { jobId, resumen } = await runCurator(deps());
@@ -1124,18 +1138,22 @@ describe("H6 post-fix: P1 hint merge con tipo inválido", () => {
   });
 
   it("tipo inválido + dictamen de tipo bajo → va a revisión (kind=type), job done", async () => {
-    const r = await service.remember({ texto: "target existente", tipo: "fact" });
+    const r = await service.remember({
+      texto: "LiteLLM de valle fijado por digest en v1.106.12",
+      tipo: "fact",
+    });
     const rawCap = await service.capture({ texto: "raw nuevo" });
     llm.distilled = [
       {
-        texto: "variante del target",
+        texto: "LiteLLM de valle con digest ampliado a 3 réplicas",
         tipo: "INVALIDO",
         keywords: [],
         raw_ids: [rawCap.id],
-        accion: "merge",
-        target_id: r.id,
+        accion: "store",
+        target_id: null,
       } as unknown as DistilledRecord,
     ];
+    llm.grounded = [{ indice: 0, accion: "merge", target_id: r.id }];
     decision.script({ yes: false, confidence: 0.3 }); // tipo: low, sin type
     const { jobId } = await runCurator(deps());
     const job = await store.pg.query<{ status: string }>(
@@ -1324,12 +1342,11 @@ class SlowLLM extends MockCuratorLLM {
 
   override async distill(
     batch: Parameters<MockCuratorLLM["distill"]>[0],
-    existing: Parameters<MockCuratorLLM["distill"]>[1],
-    opts?: Parameters<MockCuratorLLM["distill"]>[2],
+    opts?: Parameters<MockCuratorLLM["distill"]>[1],
   ): Promise<DistilledRecord[]> {
     this.calls += 1;
     this.sawSignal = Boolean(opts?.signal);
-    if (this.calls < this.hangFrom) return super.distill(batch, existing, opts);
+    if (this.calls < this.hangFrom) return super.distill(batch, opts);
     return await new Promise<DistilledRecord[]>((resolve, reject) => {
       const settle = () => {
         const reason = opts?.signal?.reason;

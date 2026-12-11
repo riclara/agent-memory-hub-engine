@@ -314,12 +314,20 @@ const FTS_STOPWORDS = new Set([
  * unaccent) y pliega el tsquery en SQL con el mismo diccionario,
  * `amh_unaccent($2)::tsquery` (ver repository.ts searchRecords /
  * searchRaw). Esta función solo tokeniza y filtra stopwords.
+ *
+ * Tokens >200 chars se truncan: Postgres falla con "word is too long in
+ * tsquery" para lexemas de >2000 chars (hashes, base64, código minificado
+ * en transcripts reales), y ese error tiraba la consulta COMPLETA (la rama
+ * vector también vivía en el mismo statement) → sin contexto de memoria.
+ * Los tokens largos son ruido para el match FTS de todos modos.
  */
+const FTS_TOKEN_MAX = 200;
 export function buildFtsTsquery(query: string): string {
   const tokens = query
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
-    .filter((t) => t.length > 0 && !FTS_STOPWORDS.has(t));
+    .filter((t) => t.length > 0 && !FTS_STOPWORDS.has(t))
+    .map((t) => (t.length > FTS_TOKEN_MAX ? t.slice(0, FTS_TOKEN_MAX) : t));
   return tokens.map((t) => `'${t}'`).join(" | ");
 }
 
@@ -329,13 +337,15 @@ export function buildFtsTsquery(query: string): string {
  * salen de `[^\p{L}\p{N}]+`, así que no pueden formar un operador de tsquery.
  *
  * Sin tokens (query de puras stopwords) devuelve un lexema imposible: una
- * tsquery vacía hace que `to_tsquery` falle por sintaxis.
+ * tsquery vacía hace que `to_tsquery` falle por sintaxis. Mismo truncado de
+ * tokens largos que `buildFtsTsquery` ("word is too long in tsquery").
  */
 export function buildFtsTsqueryEn(query: string): string {
   const tokens = query
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
-    .filter((t) => t.length > 0 && !FTS_STOPWORDS.has(t));
+    .filter((t) => t.length > 0 && !FTS_STOPWORDS.has(t))
+    .map((t) => (t.length > FTS_TOKEN_MAX ? t.slice(0, FTS_TOKEN_MAX) : t));
   return tokens.length === 0 ? "zzzsinmatchzzz" : tokens.join(" | ");
 }
 

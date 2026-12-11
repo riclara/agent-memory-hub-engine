@@ -1,8 +1,9 @@
-// Destilador consciente de la memoria (causa raíz de los duplicados, dic
-// 2026): antes de destilar, el pipeline recupera los records existentes más
-// relevantes (búsqueda híbrida) y se los pasa al destilador, que puede
-// marcar un hecho como CUBIERTO (`accion: "skip"` + `target_id`) en lugar de
-// re-destilarlo. Esto evita el trabajo humano de la cola de duplicados.
+// Destilación progresiva con grounding (causa raíz de los duplicados, dic
+// 2026): la extracción (4a) va sin contexto de memoria y el grounding (4b)
+// juzga cada candidato contra SU vecindario dirigido (top-N records
+// relacionados, texto completo). El hecho cubierto se marca `skip` +
+// `target_id` desde el grounding, en vez de re-destilarlo. Esto evita el
+// trabajo humano de la cola de duplicados.
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -26,7 +27,7 @@ let llm: MockCuratorLLM;
 let decision: MockDecisionProvider;
 
 // Pareja con prefijo compartido: el embedding fake les da similitud ~0.85,
-// suficiente para que la recuperación híbrida (piso 0.3) encuentre el record.
+// suficiente para que el vecindario dirigido (piso 0.5) encuentre el record.
 const TEXTO_VIEJO = "LiteLLM de valle fijado por digest en v1.106.12";
 const TEXTO_NUEVO = "LiteLLM de valle actualizado por digest a v1.109.5";
 const UUID_CERO = "00000000-0000-0000-0000-000000000000";
@@ -68,37 +69,47 @@ async function countRecords(): Promise<number> {
   return res.rows[0].n as number;
 }
 
-describe("destilador consciente de la memoria", () => {
-  it("el destilador recibe los records existentes (recuperación híbrida)", async () => {
-    const r1 = await service.remember({ texto: TEXTO_VIEJO, tipo: "fact" });
-    await service.capture({ texto: TEXTO_NUEVO });
-
-    // candidateThreshold alto para que el flujo posterior no dependa del
-    // dictamen: este test mira SOLO que la recuperación llegue al destilador.
-    await runCurator(deps(0.99));
-
-    // El destilador fue llamado y recibió el record existente (r1) como
-    // contexto — es la causa raíz corregida: ya no es ciega a la memoria.
-    expect(llm.distillExistingCalls.length).toBeGreaterThanOrEqual(1);
-    const recibidos = llm.distillExistingCalls.flat();
-    expect(recibidos.some((e) => e.id === r1.id)).toBe(true);
-  });
-
-  it("skip con target_id válido → no se inserta, no ensucia la cola y queda auditado", async () => {
-    const r1 = await service.remember({ texto: TEXTO_VIEJO, tipo: "fact" });
-    const raw = await service.capture({ texto: TEXTO_NUEVO });
-
-    // El destilador marca el hecho como CUBIERTO por el record existente.
+describe("destilación progresiva: grounding dirigido por candidato", () => {
+  // Candidato scripteado SIN el prefijo del mock ("destilado de: "): el
+  // embedding fake es posicional y el prefijo desplaza la similitud (0.85 →
+  // 0.28, bajo el piso 0.5). Con el texto alineado el hit vectorial queda
+  // garantizado; en producción el candidato ES el record extraído (sin prefijo).
+  function candidatoTextoNuevos(rawId: string) {
     llm.distilled = [
       {
         texto: TEXTO_NUEVO,
         tipo: "fact",
         keywords: [],
-        raw_ids: [raw.id],
-        accion: "skip",
-        target_id: r1.id,
+        raw_ids: [rawId],
+        accion: "store",
+        target_id: null,
       },
     ];
+  }
+
+  it("el groundizador recibe el vecindario dirigido del candidato (texto completo)", async () => {
+    const r1 = await service.remember({ texto: TEXTO_VIEJO, tipo: "fact" });
+    const raw = await service.capture({ texto: TEXTO_NUEVO });
+    candidatoTextoNuevos(raw.id);
+
+    // candidateThreshold alto para que el flujo posterior no dependa del
+    // dictamen: este test mira SOLO que el contexto dirigido llegue a ground().
+    await runCurator(deps(0.99));
+
+    expect(llm.groundCalls.length).toBeGreaterThanOrEqual(1);
+    const contexto = llm.groundCalls[0].contexto;
+    const entrado = contexto.find((e) => e.id === r1.id);
+    expect(entrado, "el record relacionado debe entrar al contexto").toBeDefined();
+    expect(entrado!.texto).toBe(TEXTO_VIEJO); // texto completo, sin truncado
+  });
+
+  it("skip con target_id válido → no se inserta, no ensucia la cola y queda auditado", async () => {
+    const r1 = await service.remember({ texto: TEXTO_VIEJO, tipo: "fact" });
+    const raw = await service.capture({ texto: TEXTO_NUEVO });
+    candidatoTextoNuevos(raw.id);
+
+    // El grounding marca el hecho como CUBIERTO por el record existente.
+    llm.grounded = [{ indice: 0, accion: "skip", target_id: r1.id }];
 
     const { resumen } = await runCurator(deps());
 
@@ -113,25 +124,32 @@ describe("destilador consciente de la memoria", () => {
     expect(aud.rows.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("skip con target_id inexistente → cae al flujo normal (no explota)", async () => {
+  it("skip con target_id fuera del contexto → degrada a store (no explota)", async () => {
+    await service.remember({ texto: TEXTO_VIEJO, tipo: "fact" });
     const raw = await service.capture({ texto: TEXTO_NUEVO });
+    candidatoTextoNuevos(raw.id);
 
-    // Memoria vacía + target que no existe: el skip no se aplica y el hecho
-    // se procesa por el camino normal (sin candidatos → store).
-    llm.distilled = [
-      {
-        texto: TEXTO_NUEVO,
-        tipo: "fact",
-        keywords: [],
-        raw_ids: [raw.id],
-        accion: "skip",
-        target_id: UUID_CERO,
-      },
-    ];
+    // El target no figura en el contexto dirigido: prohibido inventar ids.
+    llm.grounded = [{ indice: 0, accion: "skip", target_id: UUID_CERO }];
 
-    const { resumen } = await runCurator(deps());
+    const { resumen } = await runCurator(deps(0.99));
 
     expect(resumen.records_creados).toBe(1);
-    expect(await countRecords()).toBe(1);
+    expect(await countRecords()).toBe(2); // el existente + el nuevo
+  });
+
+  it("sin vecinos sobre el piso → fast-path: no se llama a ground()", async () => {
+    // Memoria con un record de OTRO dominio: el candidato no tiene vecinos.
+    await service.remember({
+      texto: "zzqwx otro dominio irrelevante",
+      tipo: "fact",
+    });
+    await service.capture({ texto: TEXTO_NUEVO });
+
+    await runCurator(deps(0.99));
+
+    expect(llm.distillCalls).toBe(1);
+    expect(llm.groundCalls.length).toBe(0); // fast-path
+    expect(await countRecords()).toBe(2); // el ajeno + el nuevo (store)
   });
 });

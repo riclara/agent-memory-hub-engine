@@ -65,10 +65,16 @@ const WATERMARK_KEY = "watermark";
 const LAST_TRACKS_KEY = "last_tracks_at";
 const LAST_PROFILE_KEY = "last_profile_at";
 const CORROBORATION_MIN = 2;
-// Recuperación de memoria para el destilador (causa raíz dic 2026): cuántos
-// records existentes traer por raw (búsqueda híbrida) y tope de la unión.
-const RECUPERAR_K_POR_RAW = 5;
-const RECUPERAR_TOPE = 25;
+// Grounding progresivo (destilación en dos etapas, dic 2026): el contexto
+// que juzga a cada candidato es SU vecindario (top-K por candidato, texto
+// completo), acotado por N — no por el tamaño de la memoria. El requisito
+// vectorial descarta el ruido léxico (medido: los solo-FTS tienen RRF
+// 0.03–0.05, indistinguibles de un texto ajeno); el presupuesto de
+// caracteres es una red de seguridad ante records patológicos.
+const GROUND_K_POR_CANDIDATO = 3;
+const GROUND_TOPE = 12;
+const DEFAULT_GROUNDING_MIN_SIMILARITY = 0.5;
+const DEFAULT_GROUNDING_CHARS = 12_000;
 
 export interface CuratorDeps {
   /** Instancia raíz (abre transacciones). */
@@ -111,6 +117,17 @@ export interface CuratorDeps {
   batchChars?: number;
   /** Timeout HTTP por request al LLM (`config.curator.http_timeout_ms`). */
   httpTimeoutMs?: number;
+  /**
+   * Piso de similitud vectorial del vecindario de grounding
+   * (`config.curator.grounding_min_similarity`). Default 0.5.
+   */
+  groundingMinSimilarity?: number;
+  /**
+   * Presupuesto total de caracteres del contexto de grounding
+   * (`config.curator.grounding_chars`). Red de seguridad; el contexto ya
+   * viene acotado por N (cantidad de records). Default 12000.
+   */
+  groundingChars?: number;
   beforeRun?: (signal?: AbortSignal) => Promise<void>;
   /** Gancho DESPUÉS de aplicar (retención: archivar lo vencido). */
   afterRun?: () => Promise<void>;
@@ -577,16 +594,20 @@ async function runBatchLoop(
       deps.batchChars ?? DEFAULT_BATCH_CHARS,
     );
     for (const grupo of grupos) {
-    // Causa raíz dic 2026: recuperar los records existentes más relevantes
-    // por raw (búsqueda híbrida) para que el destilador NO re-destile lo ya
-    // cubierto. La rama FTS pesa en raws multi-tema (vocabulario de dominio).
-    const existentes = await recuperarExistentes(readMem, deps, grupo, signal);
-    // Embeddings del destilado fuera de la tx (provider externo/pesado);
-    // el signal le viaja al provider (timeout HTTP propio + abort externo).
-    const destilados = await llm.distill(
+    // Destilación progresiva en dos etapas (dic 2026):
+    //   4a. extracción SIN contexto de memoria (el prompt es solo el lote);
+    //   4b. grounding por grupo de candidatos: cada uno se juzga contra SU
+    //       vecindario dirigido (top-N records relacionados, texto completo)
+    //       — acotado por N, no por el tamaño de la memoria.
+    const candidatos = await llm.distill(
       grupo.map((r) => ({ id: r.id, text: r.text })),
-      existentes,
       { signal },
+    );
+    const destilados = await groundCandidatos(
+      readMem,
+      deps,
+      candidatos,
+      signal,
     );
     throwIfAborted(signal);
 
@@ -740,41 +761,132 @@ function makeJudge(
 }
 
 /**
- * Recuperación de memoria para el destilador (causa raíz dic 2026): por cada
- * raw del lote trae los K records existentes más relevantes (búsqueda
- * híbrida vector+FTS; la FTS pesa en raws multi-tema por vocabulario de
- * dominio) y devuelve la unión deduplicada con tope. Debunked queda fuera
- * (default del repo). Best-effort: un raw cuya búsqueda falle no tumba el
- * lote (se sigue con menos contexto).
+ * Contexto de grounding (etapa 4b de la destilación progresiva): por cada
+ * candidato trae sus K vecinos más relevantes (búsqueda híbrida con piso de
+ * similitud vectorial) y devuelve la unión deduplicada con texto COMPLETO.
+ * El contexto es dirigido por ítem: acotado por N (cantidad de records), no
+ * por el tamaño de la memoria — ésa es la diferencia con el `existing` por
+ * lote (dic 2026), que crecía sin cota y dominaba el prompt (29–41 KB vs
+ * 24 KB de raws).
+ *
+ * - requisito vectorial: entran solo hits con componente vectorial
+ *   (`origen` ≠ "fts"). Los solo-FTS son ruido léxico medido (RRF
+ *   0.03–0.05, indistinguible de un texto ajeno).
+ * - `groundingMinSimilarity`: piso de similitud de la rama vectorial.
+ * - `groundingChars`: presupuesto total como red de seguridad; el primer
+ *   record entra siempre (el contexto no puede quedar vacío).
+ *
+ * Best-effort: un candidato cuya búsqueda falle no tumba el lote.
  */
-async function recuperarExistentes(
+async function contextoGrounding(
   mem: PgMemoryRepository,
   deps: CuratorDeps,
-  grupo: { id: string; text: string }[],
+  candidatos: DistilledRecord[],
   signal: AbortSignal,
 ): Promise<DistillContextRecord[]> {
-  if (grupo.length === 0) return [];
+  if (candidatos.length === 0) return [];
   throwIfAborted(signal);
-  const vecs = await deps.embeddings.embed(grupo.map((r) => r.text));
+  const piso =
+    deps.groundingMinSimilarity ?? DEFAULT_GROUNDING_MIN_SIMILARITY;
+  const presupuesto = deps.groundingChars ?? DEFAULT_GROUNDING_CHARS;
+  const vecs = await deps.embeddings.embed(candidatos.map((c) => c.texto));
   const vistos = new Set<string>();
   const out: DistillContextRecord[] = [];
-  for (let i = 0; i < grupo.length && out.length < RECUPERAR_TOPE; i++) {
+  let usados = 0;
+  for (
+    let i = 0;
+    i < candidatos.length &&
+    out.length < GROUND_TOPE &&
+    usados < presupuesto;
+    i++
+  ) {
     throwIfAborted(signal);
     let hits;
     try {
       hits = await mem.searchRecords({
-        query: grupo[i].text,
+        query: candidatos[i].texto,
         embedding: vecs[i],
-        limite: RECUPERAR_K_POR_RAW,
+        limite: GROUND_K_POR_CANDIDATO,
+        minSimilarity: piso,
       });
     } catch {
       continue; // best-effort
     }
     for (const h of hits) {
+      // Requisito vectorial: sin componente semántico el hit es ruido
+      // léxico (medido dic 2026).
+      if (h.origen === "fts") continue;
       if (vistos.has(h.id)) continue;
       vistos.add(h.id);
+      // El primero entra siempre; el resto solo si entera dentro del
+      // presupuesto (los siguientes son menos relevantes).
+      if (out.length > 0 && usados + h.text.length > presupuesto) break;
+      usados += h.text.length;
       out.push({ id: h.id, texto: h.text, tipo: h.type, state: h.state });
-      if (out.length >= RECUPERAR_TOPE) break;
+      if (out.length >= GROUND_TOPE) break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Etapa 4b de la destilación progresiva: agrupa los candidatos por
+ * provenance (los del mismo raw comparten vecindario), construye el
+ * contexto dirigido de cada grupo y llama a `ground` UNA vez por grupo
+ * (store/skip/merge/update por candidato). Las decisiones se validan
+ * contra el contexto: un `target_id` que no figura ahí degrada a "store"
+ * (prohibido inventar ids — misma regla que la extracción).
+ *
+ * Sin vecinos sobre el piso no hay nada que juzgar: los candidatos pasan
+ * tal cual ("store") sin llamada al LLM (fast-path).
+ */
+async function groundCandidatos(
+  mem: PgMemoryRepository,
+  deps: CuratorDeps,
+  candidatos: DistilledRecord[],
+  signal: AbortSignal,
+): Promise<DistilledRecord[]> {
+  if (candidatos.length === 0) return candidatos;
+  const llm = requireLLM(deps);
+  const grupos = new Map<string, DistilledRecord[]>();
+  for (const c of candidatos) {
+    const clave = [...(c.raw_ids ?? [])].sort().join(",");
+    const g = grupos.get(clave);
+    if (g === undefined) grupos.set(clave, [c]);
+    else g.push(c);
+  }
+  const out: DistilledRecord[] = [];
+  for (const grupo of grupos.values()) {
+    throwIfAborted(signal);
+    const contexto = await contextoGrounding(mem, deps, grupo, signal);
+    if (contexto.length === 0) {
+      out.push(...grupo); // fast-path: sin vecinos no hay nada que juzgar
+      continue;
+    }
+    const decisiones = await llm.ground(
+      grupo.map((c) => ({
+        texto: c.texto,
+        tipo: c.tipo,
+        keywords: c.keywords,
+      })),
+      contexto,
+      { signal },
+    );
+    const idsContexto = new Set(contexto.map((e) => e.id));
+    for (let i = 0; i < grupo.length; i++) {
+      const dec = decisiones.find((d) => d.indice === i);
+      const c = grupo[i];
+      if (dec === undefined) {
+        out.push(c);
+        continue;
+      }
+      const targetValido =
+        dec.target_id !== null && idsContexto.has(dec.target_id);
+      out.push({
+        ...c,
+        accion: targetValido ? dec.accion : "store",
+        target_id: targetValido ? dec.target_id : null,
+      });
     }
   }
   return out;

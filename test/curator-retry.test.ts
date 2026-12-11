@@ -1,0 +1,117 @@
+// Reintentos de errores transitorios en las llamadas al LLM/provider (dic
+// 2026): LiteLLM cierra de forma intermitente las conexiones keep-alive
+// (UND_ERR_SOCKET "other side closed") y un solo corte tumaba la corrida
+// completa. postJson reintenta con backoff acotado (3 intentos, 500/1000 ms)
+// los errores de red transitorios y los 502/503/504; el resto falla
+// inmediato. Reintentar es seguro: el lote no escribe hasta el commit y el
+// watermark solo avanza en tx commiteadas.
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { OpenAICompatibleLLM } from "../src/curator/providers.js";
+import { ToolError } from "../src/memory/errors.js";
+
+function okLlm(content = '{"records":[]}'): Response {
+  return new Response(
+    JSON.stringify({ choices: [{ message: { content } }] }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+}
+
+/** Fallo de fetch con code estilo undici en la cadena de causas. */
+function falloRed(code: string, message = "other side closed"): TypeError {
+  const cause = new Error(message);
+  (cause as NodeJS.ErrnoException).code = code;
+  return new TypeError("fetch failed", { cause });
+}
+
+function llm(): OpenAICompatibleLLM {
+  return new OpenAICompatibleLLM("http://llm.local/v1", "m");
+}
+
+const lote = [{ id: "r1", text: "material de prueba" }];
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("reintentos de errores transitorios (postJson)", () => {
+  it("UND_ERR_SOCKET intermitente: reintenta y la llamada termina bien", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(falloRed("UND_ERR_SOCKET"))
+      .mockRejectedValueOnce(falloRed("UND_ERR_SOCKET"))
+      .mockResolvedValueOnce(okLlm());
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await llm().distill(lote);
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(out).toEqual([]); // {"records":[]} parseado
+  });
+
+  it("HTTP 503: reintenta y la llamada termina bien", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("upstream caído", { status: 503 }))
+      .mockResolvedValueOnce(okLlm());
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await llm().distill(lote);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(out).toEqual([]);
+  });
+
+  it("agota los intentos: falla con el error transitorio del último", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() => Promise.reject(falloRed("UND_ERR_SOCKET")));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(llm().distill(lote)).rejects.toThrow(/UND_ERR_SOCKET/);
+    expect(fetchMock).toHaveBeenCalledTimes(3); // no más de lo pactado
+  });
+
+  it("error NO transitorio (HTTP 400): no reintenta", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response("bad request", { status: 400 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(llm().distill(lote)).rejects.toThrow(/HTTP 400/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("provider caído (ECONNREFUSED): no reintenta (falla inmediato)", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() =>
+        Promise.reject(falloRed("ECONNREFUSED", "connect ECONNREFUSED")),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(llm().distill(lote)).rejects.toThrow(/ECONNREFUSED/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancelación de la corrida durante el backoff: propaga el reason sin nuevos intentos", async () => {
+    const ac = new AbortController();
+    const motivo = new ToolError(
+      "curator_cancelled",
+      "cancelada por el usuario",
+    );
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() => Promise.reject(falloRed("UND_ERR_SOCKET")));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const promesa = llm().distill(lote, { signal: ac.signal });
+    // El primer intento falla al instante; se cancela durante el backoff de
+    // 500 ms: no debe lanzarse un intento nuevo sobre la corrida abortada.
+    setTimeout(() => ac.abort(motivo), 100);
+
+    const err = await promesa.catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolError);
+    expect((err as ToolError).code).toBe("curator_cancelled");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

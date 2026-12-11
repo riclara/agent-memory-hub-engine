@@ -1,5 +1,56 @@
 # Changelog
 
+## Unreleased
+
+### Reintentos de errores transitorios en las llamadas a providers
+
+LiteLLM cierra de forma intermitente las conexiones keep-alive (medido: las
+conexiones idle se cierran a los 5.01 s exactos; `UND_ERR_SOCKET` "other side
+closed" tumaba corridas completas con un solo corte). `postJson` (compartido
+por el LLM curador y el provider de decisiones HTTP) ahora reintenta:
+
+- 3 intentos con backoff 500/1000 ms; el timeout HTTP es POR intento.
+- Reintentables: `UND_ERR_SOCKET`, `UND_ERR_HEADERS_TIMEOUT`,
+  `UND_ERR_BODY_TIMEOUT`, `ECONNRESET`, `EPIPE` y HTTP 502/503/504.
+- Falla inmediata: 4xx/500, timeout HTTP y cancelación/timeout de la corrida
+  (el abort propaga su `reason` sin lanzar intentos nuevos).
+- Seguro por construcción: el lote no escribe hasta el commit y el watermark
+  solo avanza en tx commiteadas → reintentar una llamada fallida no duplica
+  nada.
+
+### Destilación progresiva (grounding dirigido por candidato)
+
+Análisis de cómo crecían los requests al modelo (dic 2026): el contexto de
+memoria `existing` entraba al prompt del destilador sin cota — solo tope de
+cantidad (25 records con texto completo, medido hasta 4.3K chars c/u) — y
+dominaba el request (29–41 KB de contexto vs 24 KB de raws), creciendo con
+la memoria. Los scores de los records recuperados apenas discriminaban
+relevancia (RRF 0.03–0.05; control negativo 0.035–0.041). La curación no
+puede sostenerse con contexto por lote: truncar pierde cobertura y un
+presupuesto crece con la memoria.
+
+La destilación ahora es progresiva (etapas 4a/4b):
+
+- **4a. extracción** (`distill`): el lote se extrae SIN contexto de memoria
+  (el prompt es solo el lote → chico y rápido).
+- **4b. grounding** (`ground`): los candidatos se agrupan por provenance y
+cada grupo se juzga contra SU vecindario dirigido (top-3 records por
+candidato, texto completo, requisito vectorial) — acotado por N, no por el
+tamaño de la memoria. Decisiones: store/skip/merge/update; un `target_id`
+ fuera del contexto degrada a "store". Sin vecinos sobre el piso no hay
+llamada (fast-path: store directo).
+- `recuperarExistentes` (contexto por lote) se elimina.
+
+Config nueva: **`curator.grounding_min_similarity`** (default 0.5, piso de
+similitud vectorial del vecindario) y **`curator.grounding_chars`** (default
+12000, red de seguridad de caracteres del contexto).
+
+- Regresión: `buildFtsTsquery`/`buildFtsTsqueryEn` truncan tokens >200
+  chars. Un token >2000 chars (hash, base64, código minificado en
+  transcripts reales) hacía fallar `to_tsquery` ("word is too long") y
+  tiraba la consulta COMPLETA de `searchRecords` → esos raws se curaban sin
+  contexto de memoria (fuentes de duplicados).
+
 ## v0.3.0 (dic 2026)
 
 ### Raws pendientes visibles

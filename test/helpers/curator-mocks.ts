@@ -7,6 +7,7 @@ import type {
   DecisionQuestion,
   DistillContextRecord,
   DistilledRecord,
+  GroundDecision,
   ProviderCallOptions,
   TrackProposal,
 } from "../../src/curator/types.js";
@@ -53,17 +54,27 @@ export class MockCuratorLLM implements CuratorLLMProvider {
   /** P2-11: input recibido en cada corrida de las etapas 7–8. */
   trackCalls: CuratorRecordInput[][] = [];
   profileCalls: CuratorRecordInput[][] = [];
-  /** Contexto de memoria (`existing`) que recibió el destilador por llamada. */
-  distillExistingCalls: DistillContextRecord[][] = [];
+  /**
+   * Grounding progresivo (etapa 4b): input recibido en cada llamada a
+   * ground() — los candidatos del grupo + el contexto dirigido.
+   */
+  groundCalls: {
+    candidatos: {
+      texto: string;
+      tipo: RecordType | null;
+      keywords: string[];
+    }[];
+    contexto: DistillContextRecord[];
+  }[] = [];
+  /** Decisiones de grounding programadas; si está vacío, todo "store". */
+  grounded: GroundDecision[] = [];
 
   async distill(
     batch: { id: string; text: string }[],
-    existing: DistillContextRecord[],
     opts?: ProviderCallOptions,
   ): Promise<DistilledRecord[]> {
     void opts;
     this.distillCalls += 1;
-    this.distillExistingCalls.push(existing);
     if (this.failDistill) {
       throw new Error("provider caído (mock)");
     }
@@ -74,6 +85,25 @@ export class MockCuratorLLM implements CuratorLLMProvider {
       tipo: "fact" as RecordType,
       keywords: [],
       raw_ids: [r.id],
+      accion: "store" as const,
+      target_id: null,
+    }));
+  }
+
+  async ground(
+    candidates: {
+      texto: string;
+      tipo: RecordType | null;
+      keywords: string[];
+    }[],
+    contexto: DistillContextRecord[],
+    opts?: ProviderCallOptions,
+  ): Promise<GroundDecision[]> {
+    void opts;
+    this.groundCalls.push({ candidatos: candidates, contexto });
+    if (this.grounded.length > 0) return this.grounded;
+    return candidates.map((_, i) => ({
+      indice: i,
       accion: "store" as const,
       target_id: null,
     }));

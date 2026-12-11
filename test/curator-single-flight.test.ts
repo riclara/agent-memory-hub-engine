@@ -71,11 +71,10 @@ describe("una corrida a la vez", () => {
       }
       override async distill(
         batch: Parameters<MockCuratorLLM["distill"]>[0],
-        existing: Parameters<MockCuratorLLM["distill"]>[1],
-        opts?: Parameters<MockCuratorLLM["distill"]>[2],
+        opts?: Parameters<MockCuratorLLM["distill"]>[1],
       ) {
         await this.espera;
-        return super.distill(batch, existing, opts);
+        return super.distill(batch, opts);
       }
     }
     const lento = new LLMLento();

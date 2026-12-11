@@ -127,6 +127,12 @@ export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
     // superlineal con el prompt (19 KB → 120 s medido), así que el lote se
     // corta por tamaño y no solo por cantidad de raws.
     batch_chars: 24_000,
+    // Grounding progresivo (destilación en dos etapas, dic 2026): cada
+    // candidato se juzga contra SU vecindario dirigido (top-N records
+    // relacionados, texto completo) — acotado por N, no por el tamaño de
+    // la memoria.
+    grounding_min_similarity: 0.5,
+    grounding_chars: 12_000,
     api_key: "",
   },
   // D12: decisiones tipadas (Jev u otro System One).
@@ -398,6 +404,8 @@ export function validateCuratorValue(value: unknown): string[] {
     timeout_ms?: unknown;
     http_timeout_ms?: unknown;
     batch_chars?: unknown;
+    grounding_min_similarity?: unknown;
+    grounding_chars?: unknown;
     api_key?: unknown;
   } | null;
 
@@ -416,6 +424,24 @@ export function validateCuratorValue(value: unknown): string[] {
     if (!isFiniteNumber(v) || !Number.isInteger(v) || v < 500 || v > 400_000) {
       errors.push(
         `config.curator.batch_chars inválido (${String(v)}): entero entre 500 y 400000`,
+      );
+    }
+  }
+  // Opcional: piso de similitud vectorial del vecindario de grounding.
+  if (curator && curator.grounding_min_similarity !== undefined) {
+    const v = curator.grounding_min_similarity;
+    if (!isFiniteNumber(v) || !(v > 0 && v <= 1)) {
+      errors.push(
+        `config.curator.grounding_min_similarity inválido (${String(v)}): número entre 0 (excluido) y 1`,
+      );
+    }
+  }
+  // Opcional: presupuesto de caracteres del contexto de grounding.
+  if (curator && curator.grounding_chars !== undefined) {
+    const v = curator.grounding_chars;
+    if (!isFiniteNumber(v) || !Number.isInteger(v) || v < 500 || v > 400_000) {
+      errors.push(
+        `config.curator.grounding_chars inválido (${String(v)}): entero entre 500 y 400000`,
       );
     }
   }

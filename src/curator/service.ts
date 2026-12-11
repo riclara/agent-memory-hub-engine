@@ -153,10 +153,20 @@ export async function buildCuratorDeps(
         };
 
   const batchChars = (curator as { batch_chars?: number } | null)?.batch_chars;
+  const groundingMinSimilarity = (
+    curator as { grounding_min_similarity?: number } | null
+  )?.grounding_min_similarity;
+  const groundingChars = (
+    curator as { grounding_chars?: number } | null
+  )?.grounding_chars;
   return {
     pg,
     embeddings,
     ...(batchChars === undefined ? {} : { batchChars }),
+    ...(groundingMinSimilarity === undefined
+      ? {}
+      : { groundingMinSimilarity }),
+    ...(groundingChars === undefined ? {} : { groundingChars }),
     decision: decisionProvider,
     ...auto,
     llm,

@@ -13,6 +13,7 @@ import type {
   DecisionQuestion,
   DistillContextRecord,
   DistilledRecord,
+  GroundDecision,
   ProviderCallOptions,
   TrackProposal,
 } from "./types.js";
@@ -27,14 +28,6 @@ import type { RecordType } from "../memory/types.js";
 const FETCH_TIMEOUT_MS = 180_000;
 
 /**
- * POST JSON con DOS timeouts combinados:
- * - el timeout HTTP propio (60 s por request) → `curator_unavailable`;
- * - el signal externo (timeout de la corrida de `run_curator`) →
- *   `curator_timeout`, distinguido del fallo HTTP.
- * Si el signal externo se abortó, su `reason` (si es ToolError) se
- * propaga tal cual para no perder el mensaje del pipeline.
- */
-/**
  * Headers de autenticación opcional para endpoints OpenAI-compatible.
  * `config.curator.api_key` / `config.decision.api_key` (si están seteados)
  * viajan como `Authorization: Bearer <key>`. Sin key no se envía el
@@ -45,6 +38,58 @@ function authHeaders(apiKey?: string): Record<string, string> {
   return key ? { authorization: `Bearer ${key}` } : {};
 }
 
+// Reintentos para errores transitorios (dic 2026): LiteLLM cierra de forma
+// intermitente las conexiones keep-alive (UND_ERR_SOCKET "other side
+// closed") y un solo corte tumaba la corrida completa. Es seguro reintentar:
+// el lote no escribe hasta el commit y el watermark solo avanza en tx
+// commiteadas (reintentar un distill/ground fallido no duplica nada). Solo
+// se reintentan cortes de red transitorios y 502/503/504 (gateway/upstream);
+// el resto (4xx, 500, timeout HTTP, abort de la corrida) falla inmediato.
+const RETRY_ATTEMPTS = 3;
+const RETRY_BASE_DELAY_MS = 500;
+const RETRYABLE_NET_CODES = new Set([
+  "UND_ERR_SOCKET",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "ECONNRESET",
+  "EPIPE",
+]);
+const RETRYABLE_STATUS = new Set([502, 503, 504]);
+
+/**
+ * ¿Error de red transitorio? undici envuelve el motivo real en `err.cause`
+ * ("fetch failed: other side closed" → code UND_ERR_SOCKET): se recorre la
+ * cadena de causas buscando un código conocido.
+ */
+function esErrorTransitorio(err: unknown): boolean {
+  let cur: unknown = err;
+  while (cur instanceof Error) {
+    const code = (cur as NodeJS.ErrnoException).code;
+    if (typeof code === "string" && RETRYABLE_NET_CODES.has(code)) return true;
+    const next = (cur as { cause?: unknown }).cause;
+    if (next === undefined || next === cur) break;
+    cur = next;
+  }
+  return false;
+}
+
+function esperar(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * POST JSON con DOS timeouts combinados:
+ * - el timeout HTTP propio (POR INTENTO: cada reintento tiene su ventana
+ *   completa) → `curator_unavailable`;
+ * - el signal externo (timeout de la corrida de `run_curator`) →
+ *   `curator_timeout`, distinguido del fallo HTTP.
+ * Si el signal externo se abortó, su `reason` (si es ToolError) se
+ * propaga tal cual para no perder el mensaje del pipeline.
+ *
+ * Reintentos acotados para errores transitorios (ver RETRY_ATTEMPTS): el
+ * timeout HTTP se reinicia en cada intento y el abort externo corta el
+ * backoff (no se lanza un intento nuevo con la corrida ya abortada).
+ */
 async function postJson(
   url: string,
   body: unknown,
@@ -54,56 +99,76 @@ async function postJson(
   timeoutMs: number = FETCH_TIMEOUT_MS,
 ): Promise<unknown> {
   const outerSignal = opts?.signal;
-  const httpTimeout = AbortSignal.timeout(timeoutMs);
-  const signal = outerSignal
-    ? AbortSignal.any([outerSignal, httpTimeout])
-    : httpTimeout;
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...authHeaders(apiKey) },
-      body: JSON.stringify(body),
-      signal,
-      redirect: opts?.redirect ?? "follow",
-    });
-    // Solo probes (P1-2/B2): un 3xx con `redirect: "manual"` es un intento
-    // de exfiltración vía redirect (p. ej. 302 → metadata). No se sigue.
-    if (opts?.redirect === "manual" && res.status >= 300 && res.status < 400) {
+  const propagarAbort = (): never => {
+    const reason = outerSignal?.reason;
+    if (reason instanceof ToolError) throw reason;
+    throw new ToolError("curator_timeout", `${what}: timeout de run_curator`);
+  };
+  for (let intento = 1; ; intento++) {
+    // Abort externo previo (p.ej. durante el backoff): no se lanza un
+    // intento nuevo sobre una corrida ya abortada/cancelada.
+    if (outerSignal?.aborted) propagarAbort();
+    // Timeout HTTP POR INTENTO: un reintento tiene su ventana completa.
+    const httpTimeout = AbortSignal.timeout(timeoutMs);
+    const signal = outerSignal
+      ? AbortSignal.any([outerSignal, httpTimeout])
+      : httpTimeout;
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...authHeaders(apiKey),
+        },
+        body: JSON.stringify(body),
+        signal,
+        redirect: opts?.redirect ?? "follow",
+      });
+      // Solo probes (P1-2/B2): un 3xx con `redirect: "manual"` es un intento
+      // de exfiltración vía redirect (p. ej. 302 → metadata). No se sigue.
+      if (
+        opts?.redirect === "manual" &&
+        res.status >= 300 &&
+        res.status < 400
+      ) {
+        throw new ToolError(
+          "curator_unavailable",
+          `${what}: HTTP ${res.status} no seguido (redirect rechazado)`,
+        );
+      }
+      if (!res.ok) {
+        const texto = (await res.text()).slice(0, 200);
+        if (RETRYABLE_STATUS.has(res.status) && intento < RETRY_ATTEMPTS) {
+          await esperar(RETRY_BASE_DELAY_MS * 2 ** (intento - 1));
+          continue;
+        }
+        throw new ToolError(
+          "curator_unavailable",
+          `${what}: HTTP ${res.status} ${texto}`,
+        );
+      }
+      if (opts?.maxBytes !== undefined) {
+        return JSON.parse(await readCapped(res, opts.maxBytes));
+      }
+      return await res.json();
+    } catch (err) {
+      if (err instanceof ToolError) throw err;
+      // Orden importante: si el signal externo se abortó, el abort del
+      // fetch viene de AHÍ → el origen es el timeout de la corrida, no el
+      // timeout HTTP ni el provider caído.
+      if (outerSignal?.aborted) propagarAbort();
+      if (httpTimeout.aborted) {
+        throw new ToolError("curator_unavailable", `${what}: timeout HTTP`);
+      }
+      if (esErrorTransitorio(err) && intento < RETRY_ATTEMPTS) {
+        await esperar(RETRY_BASE_DELAY_MS * 2 ** (intento - 1));
+        continue;
+      }
       throw new ToolError(
         "curator_unavailable",
-        `${what}: HTTP ${res.status} no seguido (redirect rechazado)`,
+        `${what}: ${describeError(err)}`,
       );
     }
-    if (!res.ok) {
-      throw new ToolError(
-        "curator_unavailable",
-        `${what}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`,
-      );
-    }
-    if (opts?.maxBytes !== undefined) {
-      return JSON.parse(await readCapped(res, opts.maxBytes));
-    }
-    return await res.json();
-  } catch (err) {
-    if (err instanceof ToolError) throw err;
-    // Orden importante: si el signal externo se abortó, el abort del
-    // fetch viene de AHÍ → el origen es el timeout de la corrida, no el
-    // timeout HTTP ni el provider caído.
-    if (outerSignal?.aborted) {
-      const reason = outerSignal.reason;
-      if (reason instanceof ToolError) throw reason;
-      throw new ToolError(
-        "curator_timeout",
-        `${what}: timeout de run_curator`,
-      );
-    }
-    if (httpTimeout.aborted) {
-      throw new ToolError("curator_unavailable", `${what}: timeout HTTP`);
-    }
-    throw new ToolError(
-      "curator_unavailable",
-      `${what}: ${describeError(err)}`,
-    );
   }
 }
 
@@ -255,26 +320,20 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
 
   async distill(
     batch: { id: string; text: string }[],
-    existing: DistillContextRecord[],
     opts?: ProviderCallOptions,
   ): Promise<DistilledRecord[]> {
+    // Destilación progresiva (dic 2026): la extracción (4a) va SIN contexto
+    // de memoria — el matching contra lo ya curado lo hace `ground` (4b)
+    // con contexto dirigido por candidato (acotado por N, no por el tamaño
+    // de la memoria).
     const system =
       `Destilas material bruto en records de memoria tipados. Responde SOLO JSON. ` +
       `Formato: {"records":[{"texto":"...","tipo":"${RECORD_TYPES_LIST}",` +
-      `"keywords":["..."],"raw_ids":["uuid"],"accion":"store|skip|merge|update","target_id":null}]} ` +
+      `"keywords":["..."],"raw_ids":["uuid"]}]} ` +
       `Reglas: prohibido inventar — todo record debe citar raw_ids reales del lote; ` +
       `preferir menos records mejores (lista vacía si nada es memorable); ` +
-      `texto en el idioma original del material. ` +
-      // Causa raíz dic 2026: el destilador ahora ve la memoria (`existing`)
-      // para NO re-destilar lo ya cubierto sesión tras sesión (protocolos,
-      // preferencias y reglas operativas que se repiten en cada sesión).
-      `El payload trae "existing": records YA guardados en la memoria, relevantes para el material. ` +
-      `Compará cada hecho que extraigas contra "existing" y decidí: ` +
-      `hecho NUEVO (no se parece a ninguno) → accion "store", target_id null; ` +
-      `hecho totalmente CUBIERTO por un record de existing → accion "skip" con el target_id de ese record; ` +
-      `hecho que EXTIENDE o CORRIGE a uno de existing → accion "merge" (o "update" si lo reemplaza) con su target_id. ` +
-      `target_id siempre debe ser un id que figura en "existing" (nunca lo inventes); si dudás, preferí "store".`;
-    const user = JSON.stringify({ raw_entries: batch, existing });
+      `texto en el idioma original del material.`;
+    const user = JSON.stringify({ raw_entries: batch });
     const out = parseJsonBlock(
       await this.chat(system, user, opts),
       "destilar",
@@ -289,11 +348,59 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
           ? rec.keywords.map(String)
           : [],
         raw_ids: Array.isArray(rec.raw_ids) ? rec.raw_ids.map(String) : [],
-        accion: (rec.accion === "update" || rec.accion === "merge" || rec.accion === "skip"
-          ? rec.accion
-          : "store") as DistilledRecord["accion"],
+        // La acción la decide `ground` (4b); la extracción no ve la memoria
+        // y no puede proponer skip/merge/update.
+        accion: "store" as const,
+        target_id: null,
+      };
+    });
+  }
+
+  async ground(
+    candidates: {
+      texto: string;
+      tipo: RecordType | null;
+      keywords: string[];
+    }[],
+    context: DistillContextRecord[],
+    opts?: ProviderCallOptions,
+  ): Promise<GroundDecision[]> {
+    // Grounding progresivo (etapa 4b): cada candidato se juzga contra SU
+    // vecindario dirigido (records relacionados, texto completo) — contexto
+    // acotado e independiente del tamaño de la memoria.
+    const system =
+      `Grounding de memoria: recibís candidatos extraídos de un transcript y records YA curados ` +
+      `relacionados a esos candidatos. Para CADA candidato decidí qué hacer con él. Responde SOLO JSON. ` +
+      `Formato: {"decisiones":[{"indice":0,"accion":"store|skip|merge|update","target_id":null}]} ` +
+      `Reglas: una decisión por candidato (índice 0-based, en orden); ` +
+      `hecho NUEVO (no se parece a ninguno del contexto) → accion "store", target_id null; ` +
+      `hecho totalmente CUBIERTO por un record del contexto → accion "skip" con el id de ese record; ` +
+      `hecho que EXTIENDE o CORRIGE a uno del contexto → accion "merge" (o "update" si lo reempliza) con su id. ` +
+      `target_id siempre debe ser un id que figura en el contexto (nunca lo inventes); si dudás, preferí "store".`;
+    const user = JSON.stringify({ candidatos: candidates, contexto: context });
+    const out = parseJsonBlock(
+      await this.chat(system, user, opts),
+      "grounding",
+    );
+    const decisiones = (out as { decisiones?: unknown[] }).decisiones ?? [];
+    const ACCIONES = new Set<string>(["store", "skip", "merge", "update"]);
+    return decisiones.map((d, i) => {
+      const dec = d as Record<string, unknown>;
+      const accion = ACCIONES.has(String(dec.accion))
+        ? (String(dec.accion) as GroundDecision["accion"])
+        : "store";
+      const indice = Number.isInteger(dec.indice)
+        ? (dec.indice as number)
+        : i;
+      return {
+        indice,
+        accion,
+        // "store" no lleva target; el resto exige id del contexto (el
+        // pipeline lo re-valida y degrada a "store" si no figura).
         target_id:
-          typeof rec.target_id === "string" ? rec.target_id : null,
+          accion === "store" || typeof dec.target_id !== "string"
+            ? null
+            : dec.target_id,
       };
     });
   }
