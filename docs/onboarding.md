@@ -24,7 +24,7 @@ final).
 | ✅ Curador (destilado, tracks, profile) — opcional, necesita un LLM | `/ui/config` |
 | ✅ Captura automática de transcripts (sin hooks, `.jsonl` existentes) | corre al arrancar; `amh ingest --backfill` a demanda |
 | ❌ Comando para escribir memoria desde la terminal | pendiente (`amh remember "..."`) |
-| ❌ Paquete publicado en npm | el nombre está ocupado por otro proyecto |
+| ✅ Paquete publicado en npm | `npm i -g agent-memory-hub-engine` |
 
 ---
 
@@ -87,20 +87,30 @@ Si preferís velocidad de indexado sobre calidad de recuperación, cambiá a
 `amh config set embedding '{"model_id":"paraphrase-multilingual-MiniLM-L12-v2","dim":384}'`
 y reindexá con `amh reindex`.
 
-## 2. Instalar el binario (3 min)
+## 2. Instalar el binario (1 min)
 
 El paquete se llama **`agent-memory-hub-engine`** (el nombre
-`agent-memory-hub` en npm pertenece a otro autor). Todavía no está publicado,
- así que hoy se instala desde el repo:
+`agent-memory-hub` en npm pertenece a otro autor) y está publicado:
+
+```sh
+npm i -g agent-memory-hub-engine
+amh --version
+```
+
+Requiere Node >= 22.9 y habilitar los postinst de `onnxruntime-node` y
+`protobufjs` si tu entorno restringe `allowScripts` (ver README).
+
+**Versión no publicada** (tarball de un tag o de desarrollo): se compila
+desde el repo:
 
 ```sh
 git clone git@github.com:riclara/agent-memory-hub-engine.git ~/amh-src
-cd ~/amh-src
+cd ~/amh-src && git checkout <tag>       # p. ej. v0.3.0
 npm ci && npm run build
-npm pack                                  # → agent-memory-hub-engine-0.3.0.tgz
-npm install -g ./agent-memory-hub-engine-0.3.0.tgz
+npm pack                                  # → agent-memory-hub-engine-<versión>.tgz
+npm install -g ./agent-memory-hub-engine-*.tgz
 
-amh --version                             # → 0.3.0
+amh --version
 ```
 
 ---
@@ -383,8 +393,10 @@ se **genera** de ahí, así que no se desactualiza cuando cambia el contrato.
 
 ---
 
-## 11. Lo que falta para que el onboarding sea de 3 comandos
+## 11. Lo que falta para el "3 comandos"
+
+Desde que el paquete está en npm, el onboarding ya es `npm i -g
+agent-memory-hub-engine` + `amh init` + `amh start`. Lo que queda:
 
 1. **`amh remember "texto"`** — probar la memoria sin ningún agente.
 2. **`amh up`** — `init` + `start` + servicio en un paso.
-3. **Paquete publicado** (o `npx` desde el repo) para que el paso 2 sea una línea.

@@ -44,19 +44,15 @@ Docs completos en [`docs/`](docs/).
 ## Instalación
 
 > **Distribución:** el paquete es **`agent-memory-hub-engine`** (el nombre
-> `agent-memory-hub` en npm pertenece a otro autor; no lo uses). Todavía no
-> está publicado, así que hoy se instala desde el repo; cuando se publique,
-> `npm i -g agent-memory-hub-engine` es todo. El comando sigue siendo `amh`.
+> `agent-memory-hub` en npm pertenece a otro autor; no lo uses). Está
+> publicado en npm, así que la instalación es una línea. El comando es
+> `amh`.
 
 **¿Primera vez?** Seguí [`docs/onboarding.md`](docs/onboarding.md): va de cero
 hasta una memoria creada y recuperable, con la salida esperada de cada paso.
 
 ```sh
-git clone git@github.com:riclara/agent-memory-hub-engine.git
-cd agent-memory-hub-engine
-npm ci && npm run build
-npm pack                                # -> agent-memory-hub-engine-<versión>.tgz
-npm install -g ./agent-memory-hub-engine-*.tgz
+npm i -g agent-memory-hub-engine
 
 amh init      # crea data dir, aplica migraciones, cachea el modelo
 amh start     # arranca el hub (UI en /ui, MCP en /mcp)
@@ -65,6 +61,10 @@ amh start     # arranca el hub (UI en /ui, MCP en /mcp)
 amh curate --tareas destilar,reconciliar --timeout-ms 60000
 amh doctor    # diagnostica todo
 ```
+
+Para instalar una versión **no publicada** (o desarrollar): desde el repo,
+`git clone … && npm ci && npm run build && npm pack` e instalá el tarball
+resultante (detallado en [`docs/onboarding.md`](docs/onboarding.md) §2).
 
 Requiere Node >= 22.9 (`npm run dev` usa `--env-file-if-exists`; probado en
 la LTS vigente). Para desarrollo con data dir aislado de producción: 

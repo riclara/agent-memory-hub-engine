@@ -27,22 +27,19 @@ paquete se llama **`agent-memory-hub-engine`** (igual que el repo). Estado:
 |---|---|
 | `agent-memory-hub` es de otro autor | `npm owner ls agent-memory-hub` → `lizhiwu`; su repo es `zhiwuli0228/agent-memory-hub`, `latest` = **1.0.5** |
 | Nuestro usuario npm no es owner de ese nombre | `npm whoami` → nuestro usuario; publicar ahí daría **E403** |
-| `agent-memory-hub-engine` está libre | `curl -o /dev/null -w %{http_code} https://registry.npmjs.org/agent-memory-hub-engine` → **404** |
-| Las releases de este repo nunca se publicaron | `npm view agent-memory-hub-engine` → **404** (y `agent-memory-hub@0.2.0` → E404) |
+| `agent-memory-hub-engine` está libre y **publicado** | `npm view agent-memory-hub-engine versions` → `0.0.0-stage`, `0.2.1` (publicado dic 2026); `latest` = 0.2.1 |
 | El binario `amh` no colisiona | el paquete `amh` en npm es un placeholder `0.0.0` **sin `bin`** |
 
 Consecuencias:
 
-- **Hoy se instala desde el repo** (tarball o tag), que es lo que documenta §1.
-  Cuando se publique: `npm i -g agent-memory-hub-engine` y nada más.
+- **La instalación es `npm i -g agent-memory-hub-engine`** (lo que documenta
+  §1); el tarball del repo queda como vía para versiones no publicadas.
 - **El comando sigue siendo `amh`**: el nombre del binario sale del campo
   `bin` de `package.json`, no del nombre del paquete.
-- Si algún día se publica, hacerlo con el nombre ya decidido: una versión
-  publicada es inmutable y publicaría el tag `latest` de un nombre que ya
-  tiene consumidores si se eligiera uno ocupado.
-- Falta el pipeline de publicación (no hay step de `npm publish` ni
-  `NPM_TOKEN` en CI) y el tag del release actual: hay que crear `v0.3.0`
-  (`package.json` ya dice `0.3.0`).
+- El nombre ya está decidido y hay consumidores potenciales: una versión
+  publicada es inmutable, así que nunca se republica ni se cambia el nombre.
+- Queda pendiente el pipeline de publicación en CI (hoy `npm publish` es
+  manual): un step con `NPM_TOKEN` que publique al crearse el tag.
 
 ---
 
@@ -80,14 +77,12 @@ El resto del documento cubre **A** completo y **B** con sus diferencias.
 ### 1.A Servicio de usuario (recomendado para uso personal)
 
 ```sh
-# 1. Versión fijada, desde el repo (ver §0.1: npm con ese nombre es ajeno).
-#    "npm ci" instala DEPS DE DESARROLLO + compila; para el paquete final
-#    alcanza con el tarball resultante.
-git clone git@github.com:riclara/agent-memory-hub-engine.git ~/amh-src
-cd ~/amh-src && git checkout <tag de release>   # p. ej. v0.3.0 (ver §0.1)
-npm ci && npm run build && npm pack
-npm install -g ./agent-memory-hub-engine-*.tgz
-amh --version            # debe imprimir la versión del tag
+# 1. Paquete global desde npm (versión latest; o fijar una con @<versión>).
+#    Alternativa con versión fijada desde el repo (ver §0.1):
+#    git clone … ~/amh-src && cd ~/amh-src && git checkout <tag> &&
+#    npm ci && npm run build && npm pack && npm install -g ./…-*.tgz
+npm i -g agent-memory-hub-engine
+amh --version            # debe imprimir la versión instalada
 
 # 2. Data dir + migraciones + config por defecto + modelo cacheado
 amh init                 # default: ~/.local/share/agent-memory-hub
@@ -131,17 +126,18 @@ Reglas de bind que impone `resolveUiBind` (`src/config.ts`):
 ### 1.B Servicio de sistema (usuario dedicado)
 
 ```sh
-# 0. Node del sistema (no hay /usr/bin/node en esta máquina)
+# 0. Node del sistema (si la máquina no lo tiene en /usr/bin):
 #    instalación LTS por tarball o nodesource; verificar:
-/usr/local/bin/node --version    # >= 22
+/usr/local/bin/node --version    # >= 22.9
 /usr/local/bin/npm --version
 
 # 1. Usuario de servicio sin login
 sudo useradd --system --home-dir /var/lib/agent-memory-hub \
      --shell /usr/sbin/nologin amh
 
-# 2. Paquete global con el npm del sistema, desde el MISMO tarball
-sudo /usr/local/bin/npm install -g ./agent-memory-hub-engine-*.tgz
+# 2. Paquete global con el npm del sistema (desde npm, o del tarball
+#    compilado del repo si hace falta una versión no publicada)
+sudo /usr/local/bin/npm install -g agent-memory-hub-engine
 sudo -u amh /usr/local/bin/amh --version
 
 # 3. Init con el data dir de sistema (requiere egress para el modelo)
@@ -293,15 +289,15 @@ Semántica que ya está resuelta en el código (no hay que hacer nada):
 ### Upgrade / rollback
 
 ```sh
-# upgrade (versión fijada, desde el tarball correspondiente)
+# upgrade (desde npm, versión fijada; o el tarball correspondiente del repo)
 systemctl [--user] stop agent-memory-hub
-npm install -g ./agent-memory-hub-<nueva>.tgz
+npm i -g agent-memory-hub-engine@<nueva>
 systemctl [--user] start agent-memory-hub
 journalctl [--user] -u agent-memory-hub -n 50     # ver "Hub listo", bind, schedule
 
 # rollback
 systemctl [--user] stop agent-memory-hub
-npm install -g ./agent-memory-hub-<anterior>.tgz
+npm i -g agent-memory-hub-engine@<anterior>    # o: npm i -g ./…-<anterior>.tgz
 systemctl [--user] start agent-memory-hub
 ```
 
