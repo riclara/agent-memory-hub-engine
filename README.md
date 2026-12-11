@@ -54,7 +54,12 @@ hasta una memoria creada y recuperable, con la salida esperada de cada paso.
 ```sh
 npm i -g agent-memory-hub-engine
 
-amh init      # crea data dir, aplica migraciones, cachea el modelo
+# crea data dir, aplica migraciones y cachea el modelo de embeddings
+# (default: bge-m3, ~560 MB, se baja una vez). Para elegir otro modelo
+# al instalar (antes de la primera ingesta):
+amh init
+# amh init --model paraphrase-multilingual-MiniLM-L12-v2
+
 amh start     # arranca el hub (UI en /ui, MCP en /mcp)
 # corrida manual del curador; --timeout-ms sobreescribe
 # config.curator.timeout_ms para ESTA corrida (0 = sin timeout):
@@ -149,6 +154,13 @@ amh install-service   # genera ~/.config/systemd/user/agent-memory-hub.service
 systemctl --user daemon-reload
 systemctl --user enable --now agent-memory-hub
 ```
+
+Para un servicio **de sistema** (corre como usuario dedicado del host):
+`amh install-service --system` (opcionalmente `--memory-max 512M` y
+`--health-port 8787`, que agrega un `ExecStartPost` con `curl` a `GET
+/health` — endpoint barato sin token para monitores). Detalle completo,
+override recomendado, backup y upgrade/rollback en
+[`docs/produccion.md`](docs/produccion.md).
 
 ### Conectar un cliente MCP
 
