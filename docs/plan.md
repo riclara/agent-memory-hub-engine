@@ -1,4 +1,4 @@
-# Plan de implementación — Agent Memory Hub
+# Plan de implementación — Agent Memory Hub Engine
 
 > Control de avance por hitos. Cada hito referencia los docs que
 > materializa; sus criterios de aceptación son testeables y derivan de

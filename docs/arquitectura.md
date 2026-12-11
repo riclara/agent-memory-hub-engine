@@ -1,4 +1,4 @@
-# Agent Memory Hub — Arquitectura
+# Agent Memory Hub Engine — Arquitectura
 
 > Este documento es el **mapa**. Qué componentes hay, qué hace cada uno, de
 > qué es dueño, cómo se conectan y cómo se depura cada uno.

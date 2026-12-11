@@ -1,4 +1,4 @@
-# Agent Memory Hub — Diseño (v1)
+# Agent Memory Hub Engine — Diseño (v1)
 
 > Basado en la propuesta NapMem ("Navigate over Pyramid Memory", arXiv 2607.05794),
 > adaptada a un hub de memoria personal para agentes.

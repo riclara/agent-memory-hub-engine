@@ -1,4 +1,4 @@
-# Schema SQL — Agent Memory Hub (borrador para revisión)
+# Schema SQL — Agent Memory Hub Engine (borrador para revisión)
 
 > Materialización de `diseno.md`. Convenciones:
 > - IDs `uuid` generados en la app (no `gen_random_uuid()` para permitir

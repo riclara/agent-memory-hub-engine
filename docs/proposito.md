@@ -1,4 +1,4 @@
-# Agent Memory Hub — Propósito
+# Agent Memory Hub Engine — Propósito
 
 > Este documento es el **porqué**. Qué problema resuelve, qué decidimos no
 > resolver, con qué principios y con qué evidencia.

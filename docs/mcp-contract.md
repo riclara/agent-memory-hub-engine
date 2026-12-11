@@ -1,4 +1,4 @@
-# Contrato de herramientas MCP — Agent Memory Hub
+# Contrato de herramientas MCP — Agent Memory Hub Engine
 
 > Materializa D10 de `diseno.md`. Convenciones:
 > - IDs son UUID (v4) tal como se guardan en el schema.

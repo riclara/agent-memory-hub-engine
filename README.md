@@ -1,4 +1,4 @@
-# Agent Memory Hub
+# Agent Memory Hub Engine
 
 Hub de memoria a largo plazo para agentes. Un servicio que corre como
 proceso único (MCP por Streamable HTTP + interfaz web) con **Postgres

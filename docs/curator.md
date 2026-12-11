@@ -1,4 +1,4 @@
-# Contrato del curador — Agent Memory Hub
+# Contrato del curador — Agent Memory Hub Engine
 
 > Materializa D6, D9, D12. El curador no es un solo prompt: es un
 > **pipeline por etapas** que alterna dos providers (D12):

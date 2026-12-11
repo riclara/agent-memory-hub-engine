@@ -1,4 +1,4 @@
-# Competencia — estado del arte y dónde gana Agent Memory Hub
+# Competencia — estado del arte y dónde gana Agent Memory Hub Engine
 
 > Relevado en **diciembre de 2026** contra documentación oficial, repositorios
 > y PyPI/npm de cada proyecto. Los precios y benchmarks cambian: lo que no
@@ -46,9 +46,9 @@ problemas distintos:
 | **A. Frameworks de memoria "pull"** | darle a *tu app* una API de memoria | Mem0, LangMem, Zep/Graphiti, Cognee |
 | **B. Runtime de agente con memoria** | correr agentes con memoria nativa | Letta (MemGPT) |
 | **C. Sidecars de captura por hooks** | capturar el trabajo de un agente concreto | claude-mem, plugin de Basic Memory, memory-bank |
-| **D. Servidores MCP locales de memoria** | memoria para los agentes que ya usás, en tu máquina | **Agent Memory Hub**, total-agent-memory, Basic Memory core, MCP knowledge-graph server |
+| **D. Servidores MCP locales de memoria** | memoria para los agentes que ya usás, en tu máquina | **Agent Memory Hub Engine**, total-agent-memory, Basic Memory core, MCP knowledge-graph server |
 
-**Agent Memory Hub es D**, y dentro de D es el único que hace captura
+**Agent Memory Hub Engine es D**, y dentro de D es el único que hace captura
 involuntaria *y* curación con gobernanza. Ese cruce es la tesis del producto.
 
 ## 2. Matriz

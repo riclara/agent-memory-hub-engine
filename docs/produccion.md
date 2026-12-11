@@ -176,7 +176,7 @@ Unit resultante (`src/systemd.ts`):
 
 ```ini
 [Unit]
-Description=Agent Memory Hub (MCP + UI)
+Description=Agent Memory Hub Engine (MCP + UI)
 After=network.target
 
 [Service]

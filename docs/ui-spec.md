@@ -1,4 +1,4 @@
-# Especificación de la interfaz MD — Agent Memory Hub
+# Especificación de la interfaz MD — Agent Memory Hub Engine
 
 > Materializa D11 (y D13 para la sección de revisión), con la excepción
 > de configuración de H9. **Lectura general**: navegar, ver, buscar. La
