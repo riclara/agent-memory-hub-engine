@@ -6,7 +6,7 @@ Criterio de aceptación de H2: "latencia < 300 ms por texto en CPU".
 
 - Modelo: `paraphrase-multilingual-MiniLM-L12-v2` (q8, ONNX vía
   transformers.js), 384 dims, normalizado.
-- Máquina de desarrollo: Node v24.21.0 (LTS vigente), CPU x86-64.
+- Máquina de desarrollo: Node 24 (LTS), CPU x86-64.
 - Cold: primer `embed()` del proceso (incluye carga del pipeline ONNX).
 - Warm: lote de 20 textos tras un embed de calentamiento.
 

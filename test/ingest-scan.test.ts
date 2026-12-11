@@ -208,7 +208,7 @@ describe("exclusión de temporales del SO", () => {
     expect(isTempPath("/tmp/x")).toBe(true);
     expect(isTempPath("/tmp")).toBe(true);
     expect(isTempPath("/var/folders/aa/bb")).toBe(true);
-    expect(isTempPath("/srv/agentes/workspace/personal/app")).toBe(false);
+    expect(isTempPath("/home/dev/proyectos/app")).toBe(false);
     expect(isTempPath("")).toBe(false);
   });
 

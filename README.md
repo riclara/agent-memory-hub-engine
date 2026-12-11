@@ -52,7 +52,7 @@ Docs completos en [`docs/`](docs/).
 hasta una memoria creada y recuperable, con la salida esperada de cada paso.
 
 ```sh
-git clone git@github.com:riclara/agent-memory-hub-engine.git
+git clone <url-del-repo> agent-memory-hub-engine   # aún sin publicar en npm
 cd agent-memory-hub-engine
 npm ci && npm run build
 npm pack                                # -> agent-memory-hub-engine-<versión>.tgz

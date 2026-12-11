@@ -34,7 +34,6 @@ final).
 node --version    # >= 22
 ```
 
-En esta máquina Node **no** está en `/usr/bin`: está en `~/.local/node/bin`.
 Espacio: **~560 MB** para el modelo (bge-m3, se baja una vez). Red la primera vez, o
 pre-sembrá `<dataDir>/models`.
 
@@ -95,7 +94,7 @@ El paquete se llama **`agent-memory-hub-engine`** (el nombre
  así que hoy se instala desde el repo:
 
 ```sh
-git clone git@github.com:riclara/agent-memory-hub-engine.git ~/amh-src
+git clone <url-del-repo> ~/amh-src
 cd ~/amh-src
 npm ci && npm run build
 npm pack                                  # → agent-memory-hub-engine-0.3.0.tgz

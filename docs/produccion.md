@@ -26,7 +26,7 @@ paquete se llama **`agent-memory-hub-engine`** (igual que el repo). Estado:
 | Hecho | Comando / resultado |
 |---|---|
 | `agent-memory-hub` es de otro autor | `npm owner ls agent-memory-hub` → `lizhiwu`; su repo es `zhiwuli0228/agent-memory-hub`, `latest` = **1.0.5** |
-| Nuestro usuario no es owner de ese nombre | `npm whoami` → `riclara`; publicar ahí daría **E403** |
+| Nuestro usuario npm no es owner de ese nombre | `npm whoami` → nuestro usuario; publicar ahí daría **E403** |
 | `agent-memory-hub-engine` está libre | `curl -o /dev/null -w %{http_code} https://registry.npmjs.org/agent-memory-hub-engine` → **404** |
 | Las releases de este repo nunca se publicaron | `npm view agent-memory-hub-engine` → **404** (y `agent-memory-hub@0.2.0` → E404) |
 | El binario `amh` no colisiona | el paquete `amh` en npm es un placeholder `0.0.0` **sin `bin`** |
@@ -62,14 +62,13 @@ Verificado en el código (`src/cli.ts`, `src/systemd.ts`):
 
 ### Decisión que hay que tomar primero
 
-**Restricción de la máquina:** no hay Node del sistema
-(`/usr/bin/node` no existe). El único Node es
-`/home/agentes/.local/node/bin/node` (v24.21.0) y el prefijo de npm es
-`~/.local/node`. Eso condiciona el modelo de servicio:
+**Dónde vive Node**: si la máquina **no** tiene Node del sistema
+(`/usr/bin/node` no existe) y el único Node está en el home del usuario
+(p. ej. `~/.local/node/bin/node`), eso condiciona el modelo de servicio:
 
 | Modelo | Cuándo | Requisito |
 |---|---|---|
-| **A. Servicio de usuario** (`systemctl --user`) | Un solo humano, un solo host, uso personal multi-agente. **Recomendado hoy**: no hay que instalar Node del sistema. | `loginctl enable-linger` para que arranque sin sesión abierta |
+| **A. Servicio de usuario** (`systemctl --user`) | Un solo humano, un solo host, uso personal multi-agente. **Recomendado** si el único Node vive en el home: no hay que instalar Node del sistema. | `loginctl enable-linger` para que arranque sin sesión abierta |
 | **B. Servicio de sistema** (`/etc/systemd/system`, usuario dedicado `amh`) | Varios usuarios/hosts consumen el hub, o querés que no dependa de una cuenta humana. | **Instalar Node del sistema** (`/usr/local/bin/node`, LTS) y `npm i -g` con ese npm |
 
 El resto del documento cubre **A** completo y **B** con sus diferencias.
@@ -78,13 +77,13 @@ El resto del documento cubre **A** completo y **B** con sus diferencias.
 
 ## 1. Instalación
 
-### 1.A Servicio de usuario (recomendado en esta máquina)
+### 1.A Servicio de usuario (recomendado para uso personal)
 
 ```sh
 # 1. Versión fijada, desde el repo (ver §0.1: npm con ese nombre es ajeno).
 #    "npm ci" instala DEPS DE DESARROLLO + compila; para el paquete final
 #    alcanza con el tarball resultante.
-git clone git@github.com:riclara/agent-memory-hub-engine.git ~/amh-src
+git clone <url-del-repo> ~/amh-src
 cd ~/amh-src && git checkout <tag de release>   # p. ej. v0.3.0 (ver §0.1)
 npm ci && npm run build && npm pack
 npm install -g ./agent-memory-hub-engine-*.tgz

@@ -6,7 +6,7 @@
 
 ## Contexto
 
-Repo: `/srv/agentes/workspace/personal/agent-memory-hub-engine` (TypeScript ESM, PGlite + pgvector, Hono; UI server-rendered en `/ui`, MCP Streamable HTTP en `/mcp`).
+Repo: `<repo>` (TypeScript ESM, PGlite + pgvector, Hono; UI server-rendered en `/ui`, MCP Streamable HTTP en `/mcp`).
 
 Estado:
 - Rama base: `fix/qa-adversarial-dic2026` (último commit ≥ `014f078`), árbol limpio.

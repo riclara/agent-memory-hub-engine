@@ -40,7 +40,7 @@ db/migrations           → Paso 5a/5b
 ## Paso 0 — Preparación (10 min)
 
 ```bash
-cd /srv/agentes/workspace/personal/agent-memory-hub-engine
+cd <repo>
 git switch fix/qa-adversarial-dic2026
 git status --short            # debe estar vacío
 tar --exclude=models -C ~/.local/share -cf ~/amh-backup-$(date +%F).tar agent-memory-hub
