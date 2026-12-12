@@ -218,6 +218,18 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
 
 #### 2.5 Granularidad: hechos atómicos auto-contenidos + anclaje temporal + coreference
 
+> **INTENTADO (dic 2026) — no concluyente, revertido.** Se cambió el prompt
+> de `distill` a proposiciones atómicas auto-contenidas (preservar
+> identificadores, separar hechos, tope 12) y se re-midió con el gold fijo de
+> 2.4 (7 muestras): **integrity 0,889→0,870**, **accuracy 0,929→0,971**,
+> **records 31→63**. No mejoró el objetivo (recall) y duplicó el volumen.
+> **Caveat**: el arnés 2.4 tiene sesgo de granularidad (gold resumido +
+> cobertura binaria), así que no decide esta pregunta — ver
+> [`medicion-extraccion.md`](./medicion-extraccion.md) §«Intento 2.5». Para
+> reintentar hace falta un arnés neutral (gold de proposiciones finas +
+> cobertura parcial) o una estrategia distinta (segundo pase, budget mayor).
+> El prompt volvió al de 2.4. Lo que sigue es el análisis original.
+
 - **Hoy (código)**: el prompt de `distill` (`providers.ts:390-403`) instruye
   *"preferir POCOS records (3 a 8 como máximo)… NO destiles cada fragmento…
   agrupá y resumí"*. Es una guarda contra desborde (post-0.4.1, medida) pero
@@ -317,6 +329,9 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
 3. **2.2 Verificación de fidelidad** (empezar en muestra) + **2.6 retrieve
    consciente de validez** (barato).
 4. **2.5 Granularidad atómica** (post línea de base, con guardas anti-desborde).
+   **INTENTADO (dic 2026), no concluyente y revertido** (ver §2.5): el prompt
+   atómico subió fidelidad pero no recall y duplicó records; el arnés no es
+   neutral en granularidad.
 5. **2.3 Bi-temporalidad / superseded-vs-debunked** (el más invasivo: schema
    + retrieve; con migración backward-compatible).
 

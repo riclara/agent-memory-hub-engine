@@ -1,0 +1,87 @@
+{
+  "resumen": {
+    "muestras": 7,
+    "antes": {
+      "integrity": 0.889168273369954,
+      "accuracy": 0.9285714285714286,
+      "records": 31
+    },
+    "ahora": {
+      "integrity": 0.8697445038621509,
+      "accuracy": 0.9714285714285714,
+      "records": 63
+    }
+  },
+  "filas": [
+    {
+      "id": "58285c67-7bed-4239-897b-937061e1d440",
+      "len": 679,
+      "antesIntegrity": 0.8888888888888888,
+      "ahoraIntegrity": 0.8888888888888888,
+      "antesAccuracy": 1,
+      "ahoraAccuracy": 1,
+      "recordsAntes": 4,
+      "recordsAhora": 5
+    },
+    {
+      "id": "e0315ebc-5566-49a1-979b-6ab464c29e12",
+      "len": 786,
+      "antesIntegrity": 1,
+      "ahoraIntegrity": 0.9,
+      "antesAccuracy": 1,
+      "ahoraAccuracy": 1,
+      "recordsAntes": 4,
+      "recordsAhora": 6
+    },
+    {
+      "id": "8c30e361-0fe0-4528-ac6c-049993cfb504",
+      "len": 482,
+      "antesIntegrity": 0.8333333333333334,
+      "ahoraIntegrity": 0.8333333333333334,
+      "antesAccuracy": 0.6666666666666666,
+      "ahoraAccuracy": 0.8,
+      "recordsAntes": 3,
+      "recordsAhora": 5
+    },
+    {
+      "id": "c64af0f1-247d-47e7-948f-93d840a94dc6",
+      "len": 1954,
+      "antesIntegrity": 0.9411764705882353,
+      "ahoraIntegrity": 0.8823529411764706,
+      "antesAccuracy": 1,
+      "ahoraAccuracy": 1,
+      "recordsAntes": 5,
+      "recordsAhora": 12
+    },
+    {
+      "id": "04108f1d-c3eb-4de9-a992-5d490d5c9562",
+      "len": 2005,
+      "antesIntegrity": 0.8636363636363636,
+      "ahoraIntegrity": 0.8636363636363636,
+      "antesAccuracy": 0.8333333333333334,
+      "ahoraAccuracy": 1,
+      "recordsAntes": 6,
+      "recordsAhora": 12
+    },
+    {
+      "id": "c8740f68-8df3-4944-a581-c9c01bd287b7",
+      "len": 1356,
+      "antesIntegrity": 0.8571428571428571,
+      "ahoraIntegrity": 1,
+      "antesAccuracy": 1,
+      "ahoraAccuracy": 1,
+      "recordsAntes": 3,
+      "recordsAhora": 11
+    },
+    {
+      "id": "adb4b325-cc94-47e1-9a6f-353d9799e9b3",
+      "len": 6000,
+      "antesIntegrity": 0.84,
+      "ahoraIntegrity": 0.72,
+      "antesAccuracy": 1,
+      "ahoraAccuracy": 1,
+      "recordsAntes": 6,
+      "recordsAhora": 12
+    }
+  ]
+}

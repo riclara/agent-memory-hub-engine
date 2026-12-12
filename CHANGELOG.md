@@ -19,6 +19,13 @@ fidelidad (accuracy) — marco de HaluMem (`arXiv:2511.03506`).
 - Documento: `docs/medicion-extraccion.md`; crudo en
   `docs/qa/bench-extraccion-2026-12.json`. Es la guarda de regresión para
   el próximo cambio de granularidad (2.5): recall ≥ 0,87, fidelidad ≥ 0,94.
+- **Intento 2.5 (prompt atómico): revertido.** Re-medido con gold fijo: no
+  mejoró el recall (0,889→0,870) y duplicó records (31→63), aunque subió la
+  fidelidad (0,929→0,971). El arnés tiene sesgo de granularidad (gold
+  resumido + cobertura binaria), así que el resultado no es concluyente
+  contra la atomicidad; se revirtió el prompt y se documentó en
+  `docs/medicion-extraccion.md`. Crudo:
+  `docs/qa/bench-extraccion-2026-12-intento-atomicidad.json`.
 
 ### Curación de raws — gate de auto-skip consciente de conflicto (gap 2.1)
 

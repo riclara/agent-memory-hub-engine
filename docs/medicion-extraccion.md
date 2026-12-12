@@ -94,6 +94,47 @@ Son **distorsiones de estado epistémico** (propuesta → acuerdo, ejecutado →
 confirmado), no invenciones de hechos. Aun así, son el insumo del gap 2.2
 (verificación de fidelidad record↔raw).
 
+## Intento 2.5 (prompt atómico): no concluyente — revertido
+
+Se probó reemplazar «POCOS records (3–8)… agrupá y resumí» por
+**proposiciones atómicas auto-contenidas** (preservar identificadores y
+valores exactos, separar hechos distintos, tope 12). Se re-midió sobre **la
+misma muestra** y con el **gold fijo** del bench 2.4 (mismos hechos, solo se
+re-destiló) — apples-to-apples. Crudo:
+[`qa/bench-extraccion-2026-12-intento-atomicidad.json`](./qa/bench-extraccion-2026-12-intento-atomicidad.json).
+
+| Raw (chars) | records | integrity | accuracy |
+|---|---|---|---|
+| 679 | 4→5 | 0,89→0,89 | 1,00→1,00 |
+| 786 | 4→6 | 1,00→0,90 | 1,00→1,00 |
+| 482 | 3→5 | 0,83→0,83 | 0,67→0,80 |
+| 1 954 | 5→12 | 0,94→0,88 | 1,00→1,00 |
+| 2 005 | 6→12 | 0,86→0,86 | 0,83→1,00 |
+| 1 356 | 3→11 | 0,86→**1,00** | 1,00→1,00 |
+| 6 000 | 6→12 | 0,84→**0,72** | 1,00→1,00 |
+| **Agregado (7)** | **31→63** | **0,889→0,870** | **0,929→0,971** |
+
+**Lectura**: el prompt atómico **mejora la fidelidad** (0,93→0,97) pero
+**no mejora el recall** (baja 1,9 pp) y **duplica los records** (31→63), sin
+bajar la latencia. En el raw más largo (6 000 chars, 50 hechos gold) el
+tope de 12 records **empeora** el recall (0,84→0,72): más records no
+garantizan cubrir más hechos si el destilador elige mal qué es memorable.
+
+**Advertencia metodológica (importante)**: el arnés tiene un **sesgo de
+granularidad**. El gold son hechos «resumidos» y la cobertura es **binaria
+por hecho** («¿algún record lo afirma?»), así que un record que resume
+cubre un hecho gold de una vez, mientras que varios records atómicos pueden
+dejar el hecho a medias → se penaliza la atomicidad con independencia de su
+calidad. Por eso el resultado **no prueba** que la atomicidad sea peor; prueba
+que **este arnés no sirve para decidir sobre granularidad**.
+
+**Decisión**: se **revirtió** el prompt (se conserva el de 2.4). Para
+reintentar 2.5 hace falta primero un **arnés neutral en granularidad**:
+gold de proposiciones **finas** y cobertura **parcial** (fracción del hecho),
+o medir información conservada por unidad de contenido en vez de
+cobertura binaria. Alternativas a evaluar: segundo pase de extracción sobre
+lo no cubierto, o budget de records mayor para los raws largos.
+
 ## Uso como guarda de regresión
 
 `medirExtraccion` es hermético-testeable (`test/curator-eval.test.ts`, 8 tests)
