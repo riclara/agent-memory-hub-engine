@@ -346,6 +346,13 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
 
 #### 2.8 Links asociativos record→record
 
+> **ESTADO: HECHO (dic 2026), acotado.** Migración `019`: `relation_kind`
+> agrega `related`. Al guardar un record **sin señal fuerte** se enlaza al
+> vecino más similar como `related` (no afirma verdad ni cambia estado; un
+> link por record). La *memory evolution* de A-Mem (reescribir viejos) **no**
+> se implementa — exigiría versionado y riesgo de hornear; el caveat se
+> respeta. Tests: `test/curator-related.test.ts` (2).
+
 - **Hoy**: AMH tiene record→track (`track_evidence`) pero no parece tener
   links record→record.
 - **Evidencia**: A-Mem (`arXiv:2502.12110`, NeurIPS 2025) — Zettelkasten:

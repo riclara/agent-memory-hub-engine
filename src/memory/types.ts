@@ -63,7 +63,9 @@ export type RelationKind =
   | "supports"
   | "contradicts"
   | "supersedes"
-  | "merged_into";
+  | "merged_into"
+  /** Gap 2.8: link ASOCIATIVO (no afirma verdad; vecino temático). */
+  | "related";
 
 export type FeedbackVerdict = "useful" | "contradicts";
 

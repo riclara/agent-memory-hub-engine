@@ -24,7 +24,7 @@ CREATE TYPE job_status AS ENUM ('queued', 'running', 'done', 'failed');
 CREATE TYPE feedback_verdict AS ENUM ('useful', 'contradicts');
 
 CREATE TYPE relation_kind AS ENUM
-  ('supports', 'contradicts', 'supersedes', 'merged_into');
+  ('supports', 'contradicts', 'supersedes', 'merged_into', 'related'); -- 019
 ```
 
 ## 2. `config` — capa de configuración (D4, D6)
@@ -322,7 +322,7 @@ CREATE TABLE record_sources (
   PRIMARY KEY (record_id, raw_id)
 );
 
--- relaciones entre records: supports / contradicts / supersedes /
+-- relaciones entre records: supports / contradicts / supersedes / related /
 -- merged_into. Las relaciones track->record viven en track_evidence
 -- (sección 9), para evitar from/to polymorphic.
 CREATE TABLE record_relations (

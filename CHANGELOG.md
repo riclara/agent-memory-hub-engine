@@ -2,6 +2,15 @@
 
 ## Sin publicar (en curso)
 
+### Curación de raws — links asociativos record→record (2.8)
+
+- Migración `019`: `relation_kind` agrega `related` (link asociativo neutro).
+- Al guardar un record **sin señal fuerte** se enlaza al vecino más similar
+  como `related` (no afirma verdad ni cambia estado; un link por record).
+  La *memory evolution* de A-Mem (reescribir viejos) no se implementa por el
+  caveat de versionado/auditoría.
+- Tests: `test/curator-related.test.ts`.
+
 ### Curación de raws — refuerzo al recordar + olvido suave (2.7) y cierre de 2.9
 
 - **2.7 refuerzo/olvido**: migración `018` (`access_count`, `last_accessed_at`).

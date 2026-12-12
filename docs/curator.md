@@ -505,6 +505,12 @@ media cambió → el profile conviene revisarla).
   (cuándo pasó a `superseded`; NULL = vigente). El retrieve acepta `asOf`
   para consultar «qué regía en tal instante» — incluye los `superseded` de
   entonces. Modelo de intervalos de validez de Zep.
+- **Links asociativos record→record (gap 2.8):** cuando un record entra sin
+  señal fuerte, se enlaza al vecino más similar con `related` (Zettelkasten de
+  A-Mem). El link **no afirma verdad ni cambia estado**: solo conecta para
+  navegación/contexto. No se implementa la «memory evolution» de A-Mem
+  (reescribir viejos): exigiría versionado y riesgo de hornear; acá solo se
+  agregan links reversibles. Un link por record (no se infla el grafo).
 - **Refuerzo y olvido suave (gap 2.7):** cada retrieve refuerza lo devuelto
   (`access_count`/`last_accessed_at`). Opcionalmente, `config.search.
   recency_weight` (0..1, off por defecto) de-prioriza en el orden lo

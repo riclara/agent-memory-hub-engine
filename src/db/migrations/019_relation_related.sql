@@ -1,0 +1,11 @@
+-- 019_relation_related.sql — Gap 2.8 (links asociativos record→record)
+--
+-- AMH ya tenía relaciones *semánticas* (supports/contradicts/supersedes) pero
+-- no un link ASOCIATIVO neutro entre records relacionados temáticamente
+-- (modelo Zettelkasten de A-Mem, `arXiv:2502.12110`).
+--
+-- `related` NO afirma verdad ni cambia estado: solo conecta vecinos por
+-- similitud para navegación/contexto. La "memory evolution" de A-Mem
+-- (reescribir viejos) NO se implementa: exigiría versionado y riesgo de
+-- hornear; acá solo se agregan links (reversibles, auditables por la tabla).
+ALTER TYPE relation_kind ADD VALUE IF NOT EXISTS 'related';

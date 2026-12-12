@@ -1467,13 +1467,26 @@ async function prepareDistilled(
   }
 
   // Sin señal fuerte: se guarda como record nuevo en learning.
+  const idNuevo = crypto.randomUUID();
   ops.push({
     op: "insert",
-    id: crypto.randomUUID(),
+    id: idNuevo,
     record: dValido,
     vec,
     rawIds,
   });
+  // Gap 2.8: link ASOCIATIVO con el vecino más similar (no afirma verdad ni
+  // cambia estado; solo conecta para navegación/contexto). Se inserta DESPUÉS
+  // del record (FK from_id). Un solo link por record para no inflar el grafo.
+  if (candidatos.length > 0) {
+    ops.push({
+      op: "link",
+      fromId: idNuevo,
+      toId: candidatos[0].id,
+      kind: "related",
+      note: `asociación por similitud ${candidatos[0].similitud.toFixed(2)} (${deps.llm?.id ?? "curador"})`,
+    });
+  }
   return fin(ops);
 }
 
