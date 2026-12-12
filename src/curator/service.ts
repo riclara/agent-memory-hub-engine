@@ -22,6 +22,11 @@ interface CuratorConfig {
   timeout_ms?: number;
   /** Opcional: se envía como Authorization: Bearer al LLM. */
   api_key?: string;
+  /**
+   * Gap 2.2: verificación de fidelidad record↔raw por lote. `false` la
+   * apaga; ausente = activada (1 llamada por lote).
+   */
+  fidelity_check?: boolean;
 }
 
 interface DecisionConfig {
@@ -153,6 +158,7 @@ export async function buildCuratorDeps(
         };
 
   const batchChars = (curator as { batch_chars?: number } | null)?.batch_chars;
+  const fidelityCheck = curator?.fidelity_check;
   const groundingMinSimilarity = (
     curator as { grounding_min_similarity?: number } | null
   )?.grounding_min_similarity;
@@ -167,6 +173,7 @@ export async function buildCuratorDeps(
       ? {}
       : { groundingMinSimilarity }),
     ...(groundingChars === undefined ? {} : { groundingChars }),
+    ...(fidelityCheck === undefined ? {} : { fidelityCheck }),
     decision: decisionProvider,
     ...auto,
     llm,

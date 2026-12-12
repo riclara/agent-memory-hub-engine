@@ -109,6 +109,20 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
 
 #### 2.2 Falta verificación de fidelidad del record contra su raw
 
+> **ESTADO: HECHO (dic 2026).** `CuratorLLMProvider.verificarFidelidad?`
+> (opcional, retrocompatible) + implementación en `OpenAICompatibleLLM`
+> (una llamada por LOTE, no por record) + integración en `runLotes` y en
+> `prepareDistilled` (rama `infiel`: el record entra como `learning` y va a
+> revisión `low_confidence`; no se descarta). Controlable con
+> `config.curator.fidelity_check` (ausente = on). Tests:
+> `test/curator-fidelity.test.ts` (3).
+>
+> **Validado con el modelo real:** el juez marcó correctamente fiel/infiel
+> (conf 0,97–0,98, 2 s) y una corrida real de 2 raws no generó falsos
+> positivos (0 reviews). Costo: 1 llamada por lote.
+>
+> Lo que sigue es el análisis original.
+
 - **Hoy (código)**: `ground` (4b, `providers.ts:423`) decide
   store/skip/merge/update contra el **vecindario de memoria**. La guarda
   "prohibido inventar" (`pipeline.ts:980-1010`) solo valida que los
@@ -258,6 +272,15 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
 
 #### 2.6 Retrieve consciente de estado/validez
 
+> **ESTADO: HECHO (dic 2026), parcial.** `searchRecords` ahora **de-prioriza**
+> `disputed` (×0,5 en el orden, constante `DISPUTED_RANK_PENALTY`) sin
+> excluirlo: sigue visible (puede ser el único que hable del tema) pero baja.
+> El `score` devuelto sigue siendo el RRF puro. Tests:
+> `test/retrieve-validity.test.ts` (3). Falta el modo temporal explícito y la
+> de-priorización de lo superseded, que depende de 2.3.
+>
+> Lo que sigue es el análisis original.
+
 - **Hoy**: `searchRecords` excluye solo `debunked` (`repository.ts:625`);
   `disputed` y (hoy) superseded-como-debunked conviven con lo vigente.
 - **Evidencia**: StaleBench (`arXiv:2611.19752`, preprint, direccional) —
@@ -327,7 +350,9 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
    era menor al estimado; el gate quedó como defensa en profundidad.
    silenciosa, dictámenes ya disponibles. (Hermetico + prueba en copia.)
 3. **2.2 Verificación de fidelidad** (empezar en muestra) + **2.6 retrieve
-   consciente de validez** (barato).
+   consciente de validez** (barato). **HECHO (dic 2026)**: ver §2.2 y §2.6;
+   fidelidad por lote validada con el modelo real, retrieve de-prioriza
+   `disputed`.
 4. **2.5 Granularidad atómica** (post línea de base, con guardas anti-desborde).
    **INTENTADO (dic 2026), no concluyente y revertido** (ver §2.5): el prompt
    atómico subió fidelidad pero no recall y duplicó records; el arnés no es

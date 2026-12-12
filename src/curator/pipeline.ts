@@ -118,6 +118,13 @@ export interface CuratorDeps {
    */
   autoSkipSimilarity: number;
   /**
+   * Gap 2.2 (dic 2026): verificación de fidelidad record↔raw por lote. Si el
+   * provider implementa `verificarFidelidad` y esto no es `false`, cada lote
+   * destilado se verifica antes de escribir; lo no-fiel entra como `learning`
+   * y va a revisión (`low_confidence`). Default: true (1 llamada por lote).
+   */
+  fidelityCheck?: boolean;
+  /**
    * Timeout por defecto de la corrida (ms; 0 = sin timeout). Default de
    * `config.curator.timeout_ms`; `run_curator`/`amh curate` pueden
    * sobreescribirlo por corrida.
@@ -630,6 +637,23 @@ async function runBatchLoop(
     );
     throwIfAborted(signal);
 
+    // Gap 2.2: verificación de fidelidad record↔raw, UNA llamada por grupo.
+    // Marca los índices no-fieles; `prepareDistilled` los manda a revisión en
+    // vez de storearlos limpios (no se descarta nada). Tolerante: los índices
+    // que el verificador no devuelva se consideran fieles.
+    const infieles = new Set<number>();
+    if (deps.fidelityCheck !== false && llm.verificarFidelidad !== undefined && destilados.length > 0) {
+      const veredictos = await llm.verificarFidelidad(
+        grupo.map((r) => ({ id: r.id, text: r.text })),
+        destilados.map((d) => ({ texto: d.texto, raw_ids: d.raw_ids })),
+        { signal },
+      );
+      for (const v of veredictos) {
+        if (!v.fiel) infieles.add(v.indice);
+      }
+    }
+    throwIfAborted(signal);
+
     const idsLote = new Set(grupo.map((r) => r.id));
     const rawsAt = new Map(grupo.map((r) => [r.id, r.createdAt]));
     // El watermark avanza al último raw del grupo (orden created_at,id).
@@ -641,9 +665,19 @@ async function runBatchLoop(
 
     // FASE 1: decisiones + lecturas + embeddings. Sin escrituras.
     const ops: PreparedOp[] = [];
-    for (const d of destilados) {
+    for (const [i, d] of destilados.entries()) {
       throwIfAborted(signal);
-      ops.push(...(await prepareDistilled(readMem, deps, d, idsLote, rawsAt, signal)));
+      ops.push(
+        ...(await prepareDistilled(
+          readMem,
+          deps,
+          d,
+          idsLote,
+          rawsAt,
+          signal,
+          infieles.has(i),
+        )),
+      );
     }
     throwIfAborted(signal);
 
@@ -964,6 +998,8 @@ async function prepareDistilled(
   /** rawId → created_at del lote (contexto temporal del record nuevo). */
   rawsAt: Map<string, Date>,
   signal: AbortSignal,
+  /** Gap 2.2: el verificador de fidelidad marcó este record como no-fiel. */
+  infiel = false,
 ): Promise<PreparedOp[]> {
   // Validaciones del output del LLM (prohibido inventar provenance).
   if (!d.texto || !d.texto.trim()) return [];
@@ -1045,6 +1081,28 @@ async function prepareDistilled(
     }
   }
   const dValido: DistilledRecord = { ...d, tipo };
+
+  // Gap 2.2: verificación de fidelidad del lote. Un record NO fiel al raw no
+  // aplica hints ni cascada: se conserva como `learning` (nada se pierde) y
+  // va a revisión humana con su proveniencia. Preferimos ruido revisable a
+  // contaminar la memoria con un hecho fabricado. Se hace antes de los hints
+  // update/merge/skip para que un record inventado no los dispare.
+  if (infiel) {
+    throwIfAborted(signal);
+    const [vecFiel] = await deps.embeddings.embed([dValido.texto]);
+    const idFiel = crypto.randomUUID();
+    ops.push({ op: "insert", id: idFiel, record: dValido, vec: vecFiel, rawIds });
+    ops.push(
+      reviewOp({
+        kind: "low_confidence",
+        recordIds: [idFiel],
+        resumen: `Posible infidelidad al raw (verificación de fidelidad): ${dValido.texto.slice(0, 120)}`,
+        evidencia: { raw_ids: rawIds, verificacion: "fidelidad" },
+        confidence: null,
+      }),
+    );
+    return ops;
+  }
 
   // P1-1: `accion`/`target_id` de la destilación como hint validado.
   // Si el LLM pidió update/merge sobre un target existente y válido, se

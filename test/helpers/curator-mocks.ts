@@ -122,6 +122,28 @@ export class MockCuratorLLM implements CuratorLLMProvider {
     }));
   }
 
+  /** Gap 2.2: veredictos de fidelidad; vacío = todos fieles. */
+  fidelityVerdicts: {
+    indice: number;
+    fiel: boolean;
+    confidence: number;
+    motivo?: string;
+  }[] = [];
+  /** Gap 2.2: cantidad de llamadas a verificarFidelidad (1 por lote). */
+  fidelityCalls = 0;
+
+  async verificarFidelidad(
+    material: { id: string; text: string }[],
+    records: { texto: string; raw_ids: string[] }[],
+    opts?: ProviderCallOptions,
+  ): Promise<{ indice: number; fiel: boolean; confidence: number; motivo?: string }[]> {
+    void material;
+    void opts;
+    this.fidelityCalls += 1;
+    if (this.fidelityVerdicts.length > 0) return this.fidelityVerdicts;
+    return records.map((_, i) => ({ indice: i, fiel: true, confidence: 0.9 }));
+  }
+
   async groundTracks(
     candidates: {
       texto: string;

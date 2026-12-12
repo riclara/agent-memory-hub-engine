@@ -260,6 +260,19 @@ const RRF_K = 60;
 const RRF_CANDIDATES = 50;
 
 /**
+ * Gap 2.6 (dic 2026): un record `disputed` NO se excluye del retrieve (puede
+ * ser el único que habla del tema), pero se **de-prioriza** — devolverlo como
+ * verdad al agente es peor que devolverlo abajo. El factor multiplica el score
+ * RRF solo para el ordenamiento (el `score` devuelto sigue siendo el RRF
+ * puro); 1 = sin penalización. Justificación: StaleBench
+ * (`arXiv:2611.19752`) mide contaminación@5 0.94 → 0.10 filtrando lo no
+ * válido sin modelo; acá no filtramos (perderíamos evidencia) sino que
+ * bajamos la prioridad. `disputed` no es «viejo» como `debunked`: es
+ * «en disputa», y puede ser el estado correcto a mostrar con contexto.
+ */
+const DISPUTED_RANK_PENALTY = 0.5;
+
+/**
  * Fallback del piso de relevancia de la rama vectorial si el repo se
  * usa directo sin `params.minSimilarity` (tests; el servicio siempre
  * lo pasa desde `config.search`). Dogfood dic 2026: sin piso,
@@ -706,7 +719,12 @@ export class PgMemoryRepository implements MemoryRepository {
        FROM rank
        WHERE ${vecOnlyCond}
        -- P2-7: desempate determinista en empates RRF (mismo score).
-       ORDER BY score DESC, updated_at DESC, id
+       -- Gap 2.6: 'disputed' se de-prioriza (×${DISPUTED_RANK_PENALTY}) en el
+       -- orden; el score devuelto sigue siendo el RRF puro.
+       ORDER BY
+         (score * CASE WHEN state = 'disputed' THEN ${DISPUTED_RANK_PENALTY} ELSE 1 END) DESC,
+         updated_at DESC,
+         id
        LIMIT $3`,
       [
         vecToSql(params.embedding),

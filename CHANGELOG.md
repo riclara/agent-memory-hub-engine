@@ -2,6 +2,20 @@
 
 ## Sin publicar (en curso)
 
+### Curación de raws — verificación de fidelidad (2.2) + retrieve consciente (2.6)
+
+- **2.2 fidelidad record↔raw**: `CuratorLLMProvider.verificarFidelidad?`
+  (opcional, retrocompatible) + implementación en `OpenAICompatibleLLM` (una
+  llamada por lote). Integración en `runLotes`/`prepareDistilled`: lo no-fiel
+  entra como `learning` y va a revisión `low_confidence` (no se descarta).
+  `config.curator.fidelity_check` (ausente = on). Tests:
+  `test/curator-fidelity.test.ts`. Validado con el modelo real: fiel/infiel
+  correcto (conf 0,97–0,98) y 0 falsos positivos en corrida real.
+- **2.6 retrieve consciente de validez**: `searchRecords` de-prioriza
+  `disputed` (×0,5 en el orden, `DISPUTED_RANK_PENALTY`) sin excluirlo; el
+  score devuelto sigue siendo el RRF puro. Tests:
+  `test/retrieve-validity.test.ts`.
+
 ### Curación de raws — línea de base de la extracción (gap 2.4)
 
 Antes de tocar prompts/granularidad se midió la calidad de la etapa 4a

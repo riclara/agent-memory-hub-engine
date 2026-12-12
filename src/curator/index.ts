@@ -7,6 +7,7 @@ export {
   type CuratorDecisionKind,
   type CuratorDecisionRow,
   type DistilledRecord,
+  type FidelityVerdict,
   type DecisionThresholds,
   type CuratorSummary,
   type CuratorTask,

@@ -406,8 +406,18 @@ export function validateCuratorValue(value: unknown): string[] {
     batch_chars?: unknown;
     grounding_min_similarity?: unknown;
     grounding_chars?: unknown;
+    fidelity_check?: unknown;
     api_key?: unknown;
   } | null;
+
+  // Gap 2.2: verificación de fidelidad record↔raw (booleano; ausente = on).
+  if (curator && curator.fidelity_check !== undefined) {
+    if (typeof curator.fidelity_check !== "boolean") {
+      errors.push(
+        `config.curator.fidelity_check inválido (${String(curator.fidelity_check)}): booleano`,
+      );
+    }
+  }
 
   // Opcional: timeout HTTP por request (1 s .. 30 min).
   if (curator && curator.http_timeout_ms !== undefined) {

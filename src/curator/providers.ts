@@ -13,6 +13,7 @@ import type {
   DecisionQuestion,
   DistillContextRecord,
   DistilledRecord,
+  FidelityVerdict,
   GroundDecision,
   ProviderCallOptions,
   TrackContextRecord,
@@ -486,6 +487,68 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
             : dec.target_id,
       };
     });
+  }
+
+  /**
+   * Gap 2.2 (dic 2026): verificación de fidelidad record↔raw, UNA llamada por
+   * lote. La guarda de provenance solo valida que los `raw_ids` existan; esto
+   * valida que el CONTENIDO del record se siga del material citado. Tolerante:
+   * los índices no devueltos se consideran fieles (no se bloquea un lote por
+   * un veredicto faltante).
+   */
+  async verificarFidelidad(
+    material: { id: string; text: string }[],
+    records: { texto: string; raw_ids: string[] }[],
+    opts?: ProviderCallOptions,
+  ): Promise<FidelityVerdict[]> {
+    const system =
+      `Sos un verificador ESTRICTO de fidelidad de memoria. Te doy el ` +
+      `MATERIAL (fragmentos de raw del lote) y una lista de RECORDS ` +
+      `destilados. Para CADA record, decidí si todo lo que afirma se sigue ` +
+      `del material, sin agregar datos nuevos ni distorsionar el estado de lo ` +
+      `afirmado. Una reformulación, sinónimo o resumen FIEL no es infidelidad. ` +
+      `SÍ es infidelidad: un dato que el material no dice, o un cambio de ` +
+      `estado epistémico (propuesta→acuerdo, posible→confirmado, planeado→hecho). ` +
+      `Devolvé EXACTAMENTE este JSON, sin cercas ni texto alrededor:\n` +
+      `{"veredictos":[{"indice":0,"fiel":true,"confianza":0.9,"motivo":"..."}]}\n` +
+      `Un veredicto por record, con su índice y confianza 0..1.`;
+    const user = JSON.stringify({
+      material,
+      records: records.map((r, i) => ({
+        indice: i,
+        texto: r.texto,
+        raw_ids: r.raw_ids,
+      })),
+    });
+    const out = await this.chatJson(system, user, "verificar fidelidad", opts);
+    const veredictos = (out as { veredictos?: unknown }).veredictos;
+    if (!Array.isArray(veredictos)) {
+      throw new ToolError(
+        "curator_unavailable",
+        "verificar fidelidad: la respuesta no trae 'veredictos' como arreglo",
+      );
+    }
+    const validos: FidelityVerdict[] = [];
+    for (const v of veredictos) {
+      const ver = v as Record<string, unknown>;
+      const indice = Number(ver.indice);
+      if (!Number.isInteger(indice) || indice < 0 || indice >= records.length) {
+        continue;
+      }
+      const confidence = Number(ver.confianza);
+      validos.push({
+        indice,
+        fiel: ver.fiel === true,
+        confidence:
+          Number.isFinite(confidence) && confidence >= 0 && confidence <= 1
+            ? confidence
+            : 0.5,
+        ...(typeof ver.motivo === "string" && ver.motivo.trim()
+          ? { motivo: ver.motivo.trim() }
+          : {}),
+      });
+    }
+    return validos;
   }
 
   /**

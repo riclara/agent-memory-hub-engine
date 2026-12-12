@@ -255,6 +255,21 @@ export interface CuratorLLMProvider {
     opts?: ProviderCallOptions,
   ): Promise<TrackDictamen[]>;
   /**
+   * Gap 2.2 (dic 2026): verificación de FIDELIDAD record↔raw. Dado el
+   * material del lote y los records ya destilados (post-grounding), decide
+   * por índice si cada record se sigue del material citado (sin inventar ni
+   * distorsionar). Una sola llamada por lote (no por record): barato.
+   *
+   * Opcional: los providers que no lo implementan no verifican
+   * (retrocompatible). Lo no-fiel NO se descarta: entra como `learning` y va
+   * a revisión (preferimos ruido revisable a perder información).
+   */
+  verificarFidelidad?(
+    material: { id: string; text: string }[],
+    records: { texto: string; raw_ids: string[] }[],
+    opts?: ProviderCallOptions,
+  ): Promise<FidelityVerdict[]>;
+  /**
    * Etapa 8 v2 (profile a partir de tracks, dic 2026): REVISA el profile
    * existente a la luz de los tracks (capa media) + records frescos, bajo
    * presupuesto de largo. No regenera desde cero (NapMem: "each refresh
@@ -267,6 +282,18 @@ export interface CuratorLLMProvider {
     opts?: ProviderCallOptions,
     maxChars?: number,
   ): Promise<string>;
+}
+
+/** Veredicto de fidelidad de un record contra su material citado. */
+export interface FidelityVerdict {
+  /** Índice en la lista `records` que se verificó. */
+  indice: number;
+  /** true si TODO lo que afirma el record se sigue del material. */
+  fiel: boolean;
+  /** Confianza 0..1 del veredicto. */
+  confidence: number;
+  /** Motivo breve (qué dato se inventó/distorsionó), si aplica. */
+  motivo?: string;
 }
 
 // --- Umbrales y resumen de corrida ---

@@ -489,6 +489,23 @@ media cambió → el profile conviene revisarla).
     duplicado verdadero `duplicate≈0,92`; Jev casi nunca solapa
     `duplicate:mid` con `supersede:high`, así que el riesgo real es bajo —
     el gate queda como defensa en profundidad a costo cero.
+- **Verificación de fidelidad record↔raw (gap 2.2, dic 2026):** la guarda
+  de provenance valida que los `raw_ids` **existan** en el lote; no valida que
+  el **contenido** del record se siga de ese raw. Ahora, si el provider
+  implementa `verificarFidelidad` (opcional, retrocompatible) y
+  `config.curator.fidelity_check` no es `false`, cada lote destilado pasa por
+  UNA verificación (el material del lote + los records candidatos). Lo que el
+  juez marca **no-fiel** entra como `learning` y va a revisión
+  (`low_confidence`) con su proveniencia: no se descarta nada, pero no
+  contamina la memoria como hecho limpio. Costo: 1 llamada por lote. El juez
+  es estricto con el cambio de estado epistémico (propuesta→acuerdo,
+  posible→confirmado) y tolerante con reformulaciones fieles.
+- **Retrieve consciente de validez (gap 2.6):** `searchRecords` de-prioriza
+  `disputed` (×0,5 en el orden, `DISPUTED_RANK_PENALTY`) sin excluirlo — el
+  record sigue visible (puede ser el único que hable del tema) pero no
+  compite de igual a igual con lo vigente. El `score` devuelto sigue siendo
+  el RRF puro. Excluir `disputed` del todo perdería evidencia; la de-prioridad
+  es el compromiso.
 - **Corroboración y tipo (P1-6):** ambas preguntas del DecisionProvider
   están implementadas (ya no son código muerto). Corroboración con
   confianza alta promueve al candidato a `verified` (auditado
