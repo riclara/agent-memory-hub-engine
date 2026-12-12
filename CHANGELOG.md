@@ -2,6 +2,25 @@
 
 ## Sin publicar (en curso)
 
+### Curación de raws — arnés neutral en granularidad + veredicto 2.5
+
+El arnés 2.4 tenía sesgo de granularidad (gold resumido + cobertura binaria):
+no servía para decidir atomicidad vs resumen. Se agregó un arnés **neutral**:
+
+- `extraerProposicionesFinas` + `juzgarCoberturaParcial` + `medirExtraccionFina`
+  (gold de proposiciones finas + cobertura parcial 0..1 por proposición).
+  5 tests en `test/curator-eval-fina.test.ts` (incluye neutralidad
+  resumen vs atómicos).
+- Re-medición agrupado vs atómico con el mismo gold fino (6 muestras):
+  **integrity 0,872 → 0,824**, accuracy 0,97 → 1,00, records 25 → 51. El
+  prompt atómico **no mejora el recall** ni con el sesgo eliminado → **no se
+  adopta** (el de producción sigue agrupado).
+- Hallazgo: la palanca del recall es la **selección** de qué se considera
+  memorable, no la granularidad. Próximo intento: segundo pase sobre lo no
+  cubierto o presupuesto adaptativo.
+- Herramienta: `scripts/eval-granularidad.mts`; crudo en
+  `docs/qa/bench-granularidad-2026-12.json`.
+
 ### Curación de raws — bi-temporalidad: `superseded` ≠ `debunked` (gap 2.3)
 
 `debunked` hacía doble trabajo: «falso» y «reemplazado por uno más nuevo».

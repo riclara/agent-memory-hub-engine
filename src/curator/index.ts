@@ -60,6 +60,10 @@ export {
   juzgarExtraccion,
   medirExtraccion,
   agregarMetricas,
+  extraerProposicionesFinas,
+  juzgarCoberturaParcial,
+  medirExtraccionFina,
   type JsonAsker,
   type ExtractionSample,
+  type ExtractionSampleFina,
 } from "./eval.js";

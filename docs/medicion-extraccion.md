@@ -135,6 +135,44 @@ o medir información conservada por unidad de contenido en vez de
 cobertura binaria. Alternativas a evaluar: segundo pase de extracción sobre
 lo no cubierto, o budget de records mayor para los raws largos.
 
+## Arnés neutral en granularidad + veredicto 2.5 (dic 2026)
+
+Para decidir sobre granularidad sin el sesgo del arnés original se construyó
+uno **neutral**: gold de **proposiciones finas** (un dato verificable cada una)
++ **cobertura parcial 0..1** por proposición (`extraerProposicionesFinas`,
+`juzgarCoberturaParcial`, `medirExtraccionFina`). Un resumen puede cubrir
+varias proposiciones y varios atómicos pueden cubrir una entre todos, así
+que ninguno se ve favorecido por su forma.
+
+Se comparó, sobre la **misma muestra**, el prompt **agrupado** (2.4) contra
+el **atómico** experimental (2.5), con el **mismo gold fino** y cobertura
+parcial. Crudo: [`qa/bench-granularidad-2026-12.json`](./qa/bench-granularidad-2026-12.json).
+
+| Raw (chars) | integrity agrupado→atómico | records |
+|---|---|---|
+| 679 | 0,94→0,83 | 4→5 |
+| 786 | 0,96→0,72 | 4→8 |
+| 482 | 0,92→0,89 | 3→5 |
+| 1 954 | 0,85→0,79 | 5→10 |
+| 2 005 | 0,83→0,73 | 6→12 |
+| 1 356 | 0,74→**0,99** | 3→11 |
+| **Agregado (6)** | **0,872→0,824** | **25→51** |
+
+- **Accuracy**: agrupado 0,97 · atómico 1,00.
+- 2 raws de 6 000 chars se descartaron: el juez devolvió cobertura con
+  longitud distinta (120 vs 124, 111 vs 113) — límite del juez en listas
+  muy largas (caveat registrado).
+
+**Veredicto**: con un arnés neutral, el prompt atómico **sigue sin mejorar
+el recall** (baja 5 pp) y **duplica los records**. La granularidad NO era
+la palanca: el recall depende de **qué se elige destilar** (selección de
+“memorable”), no de si un hecho va en uno o en varios records. El prompt
+atómico se mantiene **revertido**.
+
+**Implicación para el próximo intento de 2.5**: atacar la SELECCIÓN —p. ej.
+un segundo pase que extraiga lo no cubierto, o un presupuesto de records
+adaptativo a la longitud del raw— en vez de cambiar la forma del record.
+
 ## Uso como guarda de regresión
 
 `medirExtraccion` es hermético-testeable (`test/curator-eval.test.ts`, 8 tests)

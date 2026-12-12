@@ -1,0 +1,101 @@
+{
+  "resumen": {
+    "muestras": 6,
+    "agrupado": {
+      "integrity": 0.8715673628234163,
+      "accuracy": 0.9722222222222222,
+      "records": 25
+    },
+    "atomico": {
+      "integrity": 0.8244189618946817,
+      "accuracy": 1,
+      "records": 51
+    }
+  },
+  "filas": [
+    {
+      "id": "58285c67-7bed-4239-897b-937061e1d440",
+      "len": 679,
+      "agrupado": {
+        "integrity": 0.9444444444444444,
+        "accuracy": 1,
+        "records": 4
+      },
+      "atomico": {
+        "integrity": 0.8333333333333334,
+        "accuracy": 1,
+        "records": 5
+      }
+    },
+    {
+      "id": "e0315ebc-5566-49a1-979b-6ab464c29e12",
+      "len": 786,
+      "agrupado": {
+        "integrity": 0.9608695652173914,
+        "accuracy": 1,
+        "records": 4
+      },
+      "atomico": {
+        "integrity": 0.717391304347826,
+        "accuracy": 1,
+        "records": 8
+      }
+    },
+    {
+      "id": "8c30e361-0fe0-4528-ac6c-049993cfb504",
+      "len": 482,
+      "agrupado": {
+        "integrity": 0.9166666666666666,
+        "accuracy": 1,
+        "records": 3
+      },
+      "atomico": {
+        "integrity": 0.8888888888888888,
+        "accuracy": 1,
+        "records": 5
+      }
+    },
+    {
+      "id": "c64af0f1-247d-47e7-948f-93d840a94dc6",
+      "len": 1954,
+      "agrupado": {
+        "integrity": 0.8450000000000001,
+        "accuracy": 1,
+        "records": 5
+      },
+      "atomico": {
+        "integrity": 0.7875,
+        "accuracy": 1,
+        "records": 10
+      }
+    },
+    {
+      "id": "04108f1d-c3eb-4de9-a992-5d490d5c9562",
+      "len": 2005,
+      "agrupado": {
+        "integrity": 0.8255813953488372,
+        "accuracy": 0.8333333333333334,
+        "records": 6
+      },
+      "atomico": {
+        "integrity": 0.7325581395348837,
+        "accuracy": 1,
+        "records": 12
+      }
+    },
+    {
+      "id": "c8740f68-8df3-4944-a581-c9c01bd287b7",
+      "len": 1356,
+      "agrupado": {
+        "integrity": 0.7368421052631579,
+        "accuracy": 1,
+        "records": 3
+      },
+      "atomico": {
+        "integrity": 0.9868421052631579,
+        "accuracy": 1,
+        "records": 11
+      }
+    }
+  ]
+}

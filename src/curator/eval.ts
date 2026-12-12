@@ -184,3 +184,151 @@ export function agregarMetricas(samples: ExtractionSample[]): {
     accuracy: n === 0 ? 1 : suma((s) => s.accuracy) / n,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Arnés NEUTRAL EN GRANULARIDAD (dic 2026, desbloquea 2.5).
+//
+// El arnés de arriba usa hechos gold «resumidos» y cobertura BINARIA por
+// hecho, lo que favorece a los records que resumen (un record-resumen cubre un
+// hecho gold de una vez; varios records atómicos lo dejan «a medias» y se
+// penalizan). Para decidir sobre granularidad (atomicidad vs resumen) hace
+// falta:
+//   1. gold de PROPOSICIONES FINAS (un dato verificable cada una);
+//   2. cobertura PARCIAL (0..1) por proposición — un resumen puede cubrir
+//      varias proposiciones y varios atómicos pueden cubrir una entre todos.
+// La fidelidad se sigue midiendo por record (binaria).
+// ---------------------------------------------------------------------------
+
+const SYS_PROPOSICIONES =
+  `Sos un extractor de proposiciones. Dado un material, descomponelo en las ` +
+  `PROPOSICIONES ELEMENTALES que afirma. Cada proposición es UN dato ` +
+  `verificable (sujeto + relación + objeto/valor), atómica y auto-contenida. ` +
+  `Separá los datos que estén en la misma frase (identificadores, números, ` +
+  `fechas, nombres): cada uno es su propia proposición. No inventes nada que ` +
+  `el material no afirme. Devolvé EXACTAMENTE este JSON, sin cercas ni texto ` +
+  `alrededor:\n{"proposiciones":["..."]}\n` +
+  `Devolvé TODAS las proposiciones que el material afirme; no resumas ni ` +
+  `agrupes.`;
+
+const SYS_COBERTURA_PARCIAL =
+  `Sos un evaluador de cobertura. Te doy el MATERIAL, una lista de ` +
+  `PROPOSICIONES (dato a dato) y los RECORDS destilados. Para cada ` +
+  `PROPOSICIÓN devolvé un número entre 0 y 1: la fracción del dato que está ` +
+  `afirmada por el conjunto de records (1 = el dato completo está presente; ` +
+  `0.5 = solo una parte; 0 = ausente). Un record que resume puede cubrir ` +
+  `VARIAS proposiciones; varios records atómicos pueden cubrir UNA proposición ` +
+  `entre todos. Para cada RECORD devolvé un booleano de fidelidad (¿todo lo ` +
+  `que afirma se sigue del material?). Devolvé EXACTAMENTE este JSON, sin ` +
+  `cercas ni texto alrededor:\n` +
+  `{"cobertura":[0.0,1.0],"fidelidad":[true,false]}\n` +
+  `Los largos deben coincidir con los de PROPOSICIONES y RECORDS.`;
+
+export interface ExtractionSampleFina {
+  raw: string;
+  records: string[];
+  proposiciones: string[];
+  /** Cobertura parcial (0..1) por proposición gold. */
+  cobertura: number[];
+  fieles: boolean[];
+  /** Recall ponderado = promedio de la cobertura parcial. */
+  integrity: number;
+  accuracy: number;
+  /** Proposiciones con cobertura < 1 (pérdida total o parcial). */
+  incompletas: { proposicion: string; cobertura: number }[];
+  infieles: string[];
+}
+
+/** Extrae proposiciones finas y atómicas del raw (gold neutral). */
+export async function extraerProposicionesFinas(
+  asker: JsonAsker,
+  raw: string,
+  opts?: ProviderCallOptions,
+): Promise<string[]> {
+  const out = await asker.askJson(SYS_PROPOSICIONES, raw, "eval:proposiciones", opts);
+  const props = (out as { proposiciones?: unknown } | null)?.proposiciones;
+  if (!Array.isArray(props)) {
+    throw new ToolError(
+      "curator_unavailable",
+      "eval: la respuesta no trae \"proposiciones\" como arreglo",
+    );
+  }
+  return props.map((p) => String(p).trim()).filter((p) => p.length > 0);
+}
+
+/** Cobertura parcial (0..1) por proposición + fidelidad por record. */
+export async function juzgarCoberturaParcial(
+  asker: JsonAsker,
+  raw: string,
+  proposiciones: string[],
+  records: string[],
+  opts?: ProviderCallOptions,
+): Promise<{ cobertura: number[]; fieles: boolean[] }> {
+  const out = await asker.askJson(
+    SYS_COBERTURA_PARCIAL,
+    JSON.stringify({ material: raw, proposiciones, records }),
+    "eval:cobertura",
+    opts,
+  );
+  const cob = (out as { cobertura?: unknown } | null)?.cobertura;
+  if (!Array.isArray(cob)) {
+    throw new ToolError(
+      "curator_unavailable",
+      "eval: la respuesta no trae \"cobertura\" como arreglo",
+    );
+  }
+  if (cob.length !== proposiciones.length) {
+    throw new ToolError(
+      "curator_unavailable",
+      `eval: "cobertura" tiene ${cob.length} elementos, se esperaban ${proposiciones.length}`,
+    );
+  }
+  const cobertura = cob.map((v, i) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > 1) {
+      throw new ToolError(
+        "curator_unavailable",
+        `eval: cobertura[${i}] inválida (${String(v)}): debe ser 0..1`,
+      );
+    }
+    return n;
+  });
+  return { cobertura, fieles: leerBooleanos(out, "fidelidad", records.length) };
+}
+
+/**
+ * Medición neutral en granularidad: gold de proposiciones finas + cobertura
+ * parcial. Sirve para comparar prompts de distinta granularidad (resumen vs
+ * atómico) sin favorecer a ninguno.
+ */
+export async function medirExtraccionFina(
+  asker: JsonAsker,
+  raw: string,
+  records: string[],
+  opts?: ProviderCallOptions,
+): Promise<ExtractionSampleFina> {
+  const proposiciones = await extraerProposicionesFinas(asker, raw, opts);
+  const { cobertura, fieles } = await juzgarCoberturaParcial(
+    asker,
+    raw,
+    proposiciones,
+    records,
+    opts,
+  );
+  const integrity =
+    cobertura.length === 0
+      ? 1
+      : cobertura.reduce((a, b) => a + b, 0) / cobertura.length;
+  return {
+    raw,
+    records,
+    proposiciones,
+    cobertura,
+    fieles,
+    integrity,
+    accuracy: ratio(fieles),
+    incompletas: proposiciones
+      .map((p, i) => ({ proposicion: p, cobertura: cobertura[i] ?? 0 }))
+      .filter((x) => x.cobertura < 1),
+    infieles: records.filter((_, i) => !fieles[i]),
+  };
+}

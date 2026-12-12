@@ -258,6 +258,17 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
 > cobertura parcial) o una estrategia distinta (segundo pase, budget mayor).
 > El prompt volvió al de 2.4. Lo que sigue es el análisis original.
 
+> **DESBLOQUEADO Y RE-MEDIDO (dic 2026) — el prompt atómico no mejora.**
+> Se construyó el arnés neutral (proposiciones finas + cobertura parcial,
+> `medirExtraccionFina`) y se re-midió agrupado vs atómico con el mismo gold
+> fino (6 muestras válidas): **integrity 0,872 vs 0,824**, **accuracy 0,97 vs
+> 1,00**, **records 25 vs 51**. Con el sesgo eliminado, la atomicidad **sigue
+> sin mejorar el recall**: la palanca no es la granularidad sino la
+> **selección** de qué se considera memorable. Prompt atómico **no adoptado**.
+> Próximo intento: segundo pase sobre lo no cubierto o presupuesto de records
+> adaptativo a la longitud. Ver
+> [`medicion-extraccion.md`](./medicion-extraccion.md) §«Arnés neutral».
+
 - **Hoy (código)**: el prompt de `distill` (`providers.ts:390-403`) instruye
   *"preferir POCOS records (3 a 8 como máximo)… NO destiles cada fragmento…
   agrupá y resumí"*. Es una guarda contra desborde (post-0.4.1, medida) pero
@@ -368,9 +379,9 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
    fidelidad por lote validada con el modelo real, retrieve de-prioriza
    `disputed`.
 4. **2.5 Granularidad atómica** (post línea de base, con guardas anti-desborde).
-   **INTENTADO (dic 2026), no concluyente y revertido** (ver §2.5): el prompt
-   atómico subió fidelidad pero no recall y duplicó records; el arnés no es
-   neutral en granularidad.
+   **INTENTADO Y RE-MEDIDO (dic 2026), no adoptado**: con el arnés neutral,
+   el prompt atómico no mejora el recall (0,872→0,824) y duplica records; el
+   gap de recall es de **selección**, no de granularidad (ver §2.5).
 5. **2.3 Bi-temporalidad / superseded-vs-debunked** (el más invasivo: schema
    + retrieve; con migración backward-compatible). **HECHO (dic 2026), fase 1**:
    estado `superseded` + backfill (ver §2.3). Fase 2 (t_valid/t_invalid y modo
