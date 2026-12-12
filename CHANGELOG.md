@@ -1,5 +1,34 @@
 # Changelog
 
+## Sin publicar (en curso)
+
+### Curación de raws — gate de auto-skip consciente de conflicto (gap 2.1)
+
+El auto-skip por similitud (duplicado de confianza media con similitud ≥
+`dedupe.auto_skip_similarity`) descartaba la candidata sin mirar los
+dictámenes de `contradiction`/`supersede` del MISMO par — que, con
+`decideTriplet`, ya venían en la única llamada y estaban cacheados. Si un
+par era a la vez casi-idéntico y una actualización («la playlist era X» →
+«ahora es Y»), la actualización se perdía en silencio.
+
+- `makeJudge` expone `peek(kind)` (dictamen cacheado, sin disparar el
+  prefetch) y memoiza el camino secuencial (sin `decideTriplet`) para no
+  pagar dos veces un dictamen que la cascada pide en dos puntos.
+- En la rama `resDup === "mid"`, el auto-skip ahora consulta
+  `contradiction` y `supersede`; si alguno es `high` + `yes`, **no salta** y
+  la cascada sigue hacia la rama que aplica la acción correcta (supersede →
+  el viejo queda `debunked` con linaje `supersedes`). Sin conflicto alto,
+  el skip se mantiene.
+- Tests: 4 en `test/curator-dedupe-autoskip.test.ts` (supersede high,
+  contradicción high, supersede mid como no-regresión, camino legacy con
+  memo). TDD invertido: 3 fallan sin el fix. Suite hermética **708/708**.
+
+**Medición real (Jev/TypeSafe, 8 pares):** el solapamiento
+`duplicate:mid` + `supersede:high` no se reprodujo — Jev separa bien
+identidad de hecho vs evolución temporal (`duplicate≈0,06` /
+`supersede≈0,97` en un par temporal; `duplicate≈0,92` en un duplicado
+verdadero). El gate es defensa en profundidad de costo cero.
+
 ## v0.4.3 (dic 2026)
 
 ### Consolidación incremental de tracks y profile (etapas 7/8 v2)

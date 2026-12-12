@@ -57,6 +57,25 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
 
 #### 2.1 El gate de auto-skip puede descartar *actualizaciones* como duplicados
 
+> **ESTADO: HECHO (dic 2026).** Implementado en `pipeline.ts`
+> (`hayConflictoAlto` + `judge.peek`) y cubierto por
+> `test/curator-dedupe-autoskip.test.ts` (4 tests: supersede high,
+> contradicción high, supersede mid como no-regresión, y camino legacy con
+> memo). TDD invertido verificado: 3 de esos tests fallan sin el fix.
+>
+> **Medición con el provider real de producción (Jev/TypeSafe, 8 pares):**
+> el solapamiento temido (`duplicate:mid` + `supersede:high`) **no se
+> reprodujo**: un par temporal típico («era X» → «ahora es Y») da
+> `duplicate≈0,06` / `supersede≈0,97`; una actualización de valor da
+> `duplicate≈0,07` / `supersede≈0,97`; un duplicado verdadero da
+> `duplicate≈0,92`. Es decir, Jev ya separa identidad de hecho vs
+> evolución temporal, y el bug es más teórico que frecuente. El gate queda
+> como **defensa en profundidad de costo cero** (con `decideTriplet` los
+> dictámenes ya están cacheados). No justifica por sí solo un release;
+> viaja con el próximo cambio.
+>
+> Lo que sigue es el análisis original.
+
 - **Hoy (código)**: `pipeline.ts:1148-1156`. En la rama `resDup === "mid"`,
   si `dup.yes && top.similitud >= autoSkipSimilarity` (default 0.85,
   `config.ts:77`) → **no se crea nada** (auto-skip). Pero esa rama **ignora
@@ -272,6 +291,9 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
 1. **2.4 Medir** la calidad de extracción actual → línea de base de
    recall/precisión sobre una muestra. (Hermético + muestra real.)
 2. **2.1 Arreglar el gate de auto-skip** → costo ~cero, pérdida de datos
+   silenciosa. **HECHO (dic 2026)**: ver §2.1. La medición real mostró que
+   Jev casi no solapa duplicate-mid con supersede-high, así que el impacto
+   era menor al estimado; el gate quedó como defensa en profundidad.
    silenciosa, dictámenes ya disponibles. (Hermetico + prueba en copia.)
 3. **2.2 Verificación de fidelidad** (empezar en muestra) + **2.6 retrieve
    consciente de validez** (barato).

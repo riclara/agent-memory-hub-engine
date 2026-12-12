@@ -714,6 +714,22 @@ function isoFecha(d: Date | null | undefined): string | undefined {
   return d.toISOString().slice(0, 10);
 }
 
+type DecisionKind =
+  | "duplicate"
+  | "contradiction"
+  | "corroboration"
+  | "supersede";
+
+/**
+ * Evaluador de dictámenes de un par + acceso de solo lectura al dictamen ya
+ * cacheado. `peek` no dispara el prefetch: sirve para consultar, sin costo,
+ * un dictamen que el provider ya devolvió en el único request del par
+ * (`decideTriplet`).
+ */
+type Judge = ((kind: DecisionKind) => Promise<Decision>) & {
+  peek: (kind: DecisionKind) => Decision | undefined;
+};
+
 function makeJudge(
   decision: DecisionProvider,
   nueva: string,
@@ -726,16 +742,14 @@ function makeJudge(
    * entraban a revisión como falsas contradicciones).
    */
   fechas?: { nueva?: string; existente?: string },
-): (
-  kind: "duplicate" | "contradiction" | "corroboration" | "supersede",
-) => Promise<Decision> {
-  let cache: Partial<
-    Record<
-      "duplicate" | "contradiction" | "corroboration" | "supersede",
-      Decision
-    >
-  > | null = null;
+): Judge {
+  let cache: Partial<Record<DecisionKind, Decision>> | null = null;
   let prefetch: Promise<void> | null = null;
+  // Camino legacy (sin `decideTriplet`): memo por kind para no pagar dos
+  // veces una consulta que la cascada pide en dos puntos (p. ej.
+  // «contradiction» en el gate de auto-skip y luego en la rama de
+  // contradicción).
+  const memo = new Map<DecisionKind, Promise<Decision>>();
 
   const run = async (): Promise<void> => {
     if (decision.decideTriplet === undefined) return;
@@ -751,9 +765,11 @@ function makeJudge(
     cache = { ...t };
   };
 
-  return async (kind) => {
+  const judge = (async (kind: DecisionKind): Promise<Decision> => {
     if (decision.decideTriplet === undefined) {
-      return decision.decide(
+      const memoized = memo.get(kind);
+      if (memoized !== undefined) return memoized;
+      const p = decision.decide(
         kind === "corroboration"
           ? { kind, record: existente, evidence: [nueva] }
           : {
@@ -765,6 +781,10 @@ function makeJudge(
             },
         { signal },
       );
+      memo.set(kind, p);
+      // Si la consulta falla, se descarta el memo para permitir reintento.
+      void p.catch(() => memo.delete(kind));
+      return p;
     }
     prefetch ??= run();
     await prefetch;
@@ -776,7 +796,32 @@ function makeJudge(
       );
     }
     return hit;
-  };
+  }) as Judge;
+  judge.peek = (kind) => cache?.[kind];
+  return judge;
+}
+
+/**
+ * Gate del auto-skip (fix dic 2026, gap 2.1): un par casi idéntico
+ * (similitud >= `auto_skip_similarity`) puede además ser una ACTUALIZACIÓN
+ * («la playlist era X» → «ahora es Y», ~85 % similares). Si el mismo par ya
+ * trae un dictamen de contradicción o supersede de confianza alta, skipear
+ * perdería la actualización. Se consulta el dictamen cacheado (`peek`, sin
+ * costo cuando el provider soporta `decideTriplet`) y, en el camino legacy,
+ * se paga la consulta una sola vez (memoizada).
+ *
+ * Devuelve true si alguno de los dos dictámenes es `high` + `yes`: en ese
+ * caso el auto-skip NO debe aplicarse y la cascada sigue hacia
+ * contradicción/supersede, que deciden la acción correcta.
+ */
+async function hayConflictoAlto(judge: Judge, deps: CuratorDeps): Promise<boolean> {
+  for (const kind of ["contradiction", "supersede"] as const) {
+    const d = judge.peek(kind) ?? (await judge(kind));
+    if (classify(d.confidence, deps.thresholds) === "high" && d.yes) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -1150,30 +1195,41 @@ async function prepareDistilled(
       // El dictamen de Jev ya quedó auditado arriba. Evita que corpus
       // repetitivos (p.ej. CSS re-destilado por sesión) llenen la cola de
       // confianza media.
+      //
+      // Gap 2.1 (fix dic 2026): el auto-skip NO es ciego. Un par puede ser
+      // ~85 % similar y a la vez una actualización; si el mismo par trae un
+      // dictamen de contradicción/supersede de confianza alta, skipear
+      // perdería la actualización. En ese caso no se crea nada acá y la
+      // cascada sigue a contradicción/supersede (abajo), que decide.
       if (dup.yes && top.similitud >= deps.autoSkipSimilarity) {
-        return ops; // no se crea nada; la candidata existente gana.
+        if (!(await hayConflictoAlto(judge!, deps))) {
+          return ops; // no se crea nada; la candidata existente gana.
+        }
+        // Conflicto latente: se cae a contradicción/supersede con los
+        // dictámenes ya auditados. Nada se pierde.
+      } else {
+        // P0-3: confianza media → nada se pierde. Se inserta el record
+        // destilado como `learning` y se encola con record_ids=[nuevo,
+        // top] para que la acción sugerida (merge) sea EJECUTABLE al
+        // aceptarse (applyAccionSugerida usa recordIds[0] y [1]).
+        const id = crypto.randomUUID();
+        ops.push({ op: "insert", id, record: dValido, vec, rawIds });
+        ops.push(
+          reviewOp({
+            kind: "duplicate",
+            recordIds: [id, top.id],
+            resumen: `Posible duplicado (confianza ${dup.confidence.toFixed(2)}): ${dValido.texto.slice(0, 120)}`,
+            evidencia: {
+              candidato: { id: top.id, text: top.text },
+              decision: dup,
+              raw_ids: rawIds,
+            },
+            accionSugerida: { tipo: "merge", record_id: top.id },
+            confidence: dup.confidence,
+          }),
+        );
+        return ops;
       }
-      // P0-3: confianza media → nada se pierde. Se inserta el record
-      // destilado como `learning` y se encola con record_ids=[nuevo,
-      // top] para que la acción sugerida (merge) sea EJECUTABLE al
-      // aceptarse (applyAccionSugerida usa recordIds[0] y [1]).
-      const id = crypto.randomUUID();
-      ops.push({ op: "insert", id, record: dValido, vec, rawIds });
-      ops.push(
-        reviewOp({
-          kind: "duplicate",
-          recordIds: [id, top.id],
-          resumen: `Posible duplicado (confianza ${dup.confidence.toFixed(2)}): ${dValido.texto.slice(0, 120)}`,
-          evidencia: {
-            candidato: { id: top.id, text: top.text },
-            decision: dup,
-            raw_ids: rawIds,
-          },
-          accionSugerida: { tipo: "merge", record_id: top.id },
-          confidence: dup.confidence,
-        }),
-      );
-      return ops;
     }
     // Baja: se ignora el par de duplicado, pero se sigue al dictamen de
     // contradicción (preferimos ruido revisable a perder una

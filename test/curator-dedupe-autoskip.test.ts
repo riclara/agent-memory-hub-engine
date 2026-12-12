@@ -12,7 +12,13 @@ import { type Store } from "../src/db/store.js";
 import { openTestStore } from "./helpers/store-template.js";
 import { ensureDefaults, setConfig } from "../src/config.js";
 import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
-import { runCurator, type CuratorDeps } from "../src/curator/index.js";
+import {
+  runCurator,
+  type CuratorDeps,
+  type Decision,
+  type DecisionProvider,
+  type DecisionQuestion,
+} from "../src/curator/index.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
 import {
   MockCuratorLLM,
@@ -159,5 +165,139 @@ describe("auto-skip por similitud (duplicado de confianza media)", () => {
     const c = await counts();
     expect(c.records).toBe(2);
     expect(c.review).toBe(1);
+  });
+});
+
+// Gap 2.1 (fix dic 2026): el auto-skip no puede ser ciego. Un par ~85 %
+// similar puede ser una ACTUALIZACIÓN («la playlist era X» → «ahora es Y»).
+// Si el mismo par trae un dictamen de contradicción/supersede de confianza
+// alta, skipear perdería la actualización: no se skipea y la cascada aplica
+// la acción correcta (supersede = el viejo queda debunked).
+describe("gap 2.1: auto-skip consciente de conflicto (supersede/contradicción)", () => {
+  async function sembrarYDestilar(): Promise<string> {
+    const rawId = await sembrarPar();
+    llm.distilled = [
+      {
+        texto: TEXTO_NUEVO,
+        tipo: "fact",
+        keywords: [],
+        raw_ids: [rawId],
+        accion: "store",
+        target_id: null,
+      },
+    ];
+    return rawId;
+  }
+
+  /** Provider con un único request por par (decideTriplet). */
+  class QuadProvider implements DecisionProvider {
+    readonly id = "quad";
+    readonly triplets: number[] = [];
+    constructor(private readonly quad: Record<string, Decision>) {}
+    async decide(question: DecisionQuestion): Promise<Decision> {
+      throw new Error(`decide() inesperado para kind=${question.kind}`);
+    }
+    async decideTriplet(): Promise<{
+      duplicate: Decision;
+      contradiction: Decision;
+      corroboration: Decision;
+      supersede: Decision;
+    }> {
+      this.triplets.push(1);
+      const q = this.quad as {
+        duplicate: Decision;
+        contradiction: Decision;
+        corroboration: Decision;
+        supersede: Decision;
+      };
+      return q;
+    }
+  }
+
+  it("duplicado mid + supersede high ⇒ NO se skipea: el viejo queda debunked", async () => {
+    await sembrarYDestilar();
+    const quad = new QuadProvider({
+      duplicate: { yes: true, confidence: 0.7 }, // mid (paráfrasis)
+      contradiction: { yes: false, confidence: 0.3 },
+      corroboration: { yes: false, confidence: 0.1 },
+      supersede: { yes: true, confidence: 0.95 }, // high: actualiza
+    });
+
+    const { resumen } = await runCurator({
+      ...deps(0.5), // similitud ~0.85 > 0.5 → el auto-skip se dispararía
+      decision: quad,
+    });
+
+    // El dictamen salió de UN solo request (peek no dispara llamadas).
+    expect(quad.triplets).toHaveLength(1);
+    // El nuevo entra y el viejo queda debunked (supersede aplicado).
+    expect(resumen.records_creados).toBe(1);
+    expect(resumen.transiciones_estado).toBe(1);
+    const recs = await store.pg.query<{ text: string; state: string }>(
+      "SELECT text, state FROM records ORDER BY created_at",
+    );
+    expect(recs.rows.find((r) => r.text === TEXTO_VIEJO)?.state).toBe("debunked");
+    expect(recs.rows.find((r) => r.text === TEXTO_NUEVO)?.state).toBe("learning");
+  });
+
+  it("duplicado mid + contradicción high ⇒ NO se skipea: ambos quedan disputed", async () => {
+    await sembrarYDestilar();
+    const quad = new QuadProvider({
+      duplicate: { yes: true, confidence: 0.7 },
+      contradiction: { yes: true, confidence: 0.95 },
+      corroboration: { yes: false, confidence: 0.1 },
+      supersede: { yes: false, confidence: 0.2 },
+    });
+
+    const { resumen } = await runCurator({ ...deps(0.5), decision: quad });
+
+    expect(quad.triplets).toHaveLength(1);
+    expect(resumen.records_creados).toBe(1);
+    const recs = await store.pg.query<{ text: string; state: string }>(
+      "SELECT text, state FROM records ORDER BY created_at",
+    );
+    for (const r of recs.rows) expect(r.state).toBe("disputed");
+  });
+
+  it("duplicado mid + supersede MID ⇒ el auto-skip se mantiene (solo high bloquea)", async () => {
+    await sembrarYDestilar();
+    const quad = new QuadProvider({
+      duplicate: { yes: true, confidence: 0.7 },
+      contradiction: { yes: false, confidence: 0.3 },
+      corroboration: { yes: false, confidence: 0.1 },
+      supersede: { yes: true, confidence: 0.7 }, // mid: no hay conflicto alto
+    });
+
+    const { resumen } = await runCurator({ ...deps(0.5), decision: quad });
+
+    expect(quad.triplets).toHaveLength(1);
+    expect(resumen.records_creados).toBe(0);
+    expect(resumen.review_items_creados).toBe(0);
+    const c = await counts();
+    expect(c.records).toBe(1); // solo el existente
+  });
+
+  it("camino legacy (sin decideTriplet): el memo evita consumir dos veces el dictamen", async () => {
+    await sembrarYDestilar();
+    // duplicate, CONTRADICTION (para el gate), SUPERSEDE (para el gate y la
+    // rama). Si no hubiera memo, el gate consumiría el supersede y la rama
+    // pediría otro → «mock agotado» y el supersede no se aplicaría.
+    decision.script(
+      { yes: true, confidence: 0.7 }, // duplicate: mid
+      { yes: false, confidence: 0.3 }, // contradiction: no
+      { yes: true, confidence: 0.95 }, // supersede: high
+    );
+
+    const { resumen } = await runCurator(deps(0.5));
+
+    expect(resumen.records_creados).toBe(1);
+    expect(resumen.transiciones_estado).toBe(1);
+    const recs = await store.pg.query<{ text: string; state: string }>(
+      "SELECT text, state FROM records ORDER BY created_at",
+    );
+    expect(recs.rows.find((r) => r.text === TEXTO_VIEJO)?.state).toBe("debunked");
+    // Una sola consulta por kind (memo), no dos.
+    const kinds = decision.calls.map((c) => c.kind);
+    expect(kinds.filter((k) => k === "supersede")).toHaveLength(1);
   });
 });

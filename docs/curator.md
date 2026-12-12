@@ -463,18 +463,32 @@ media cambió → el profile conviene revisarla).
   reemplazado por la destilación 4a/4b con contexto dirigido, ver Etapa 4.)
   Con esto se ataca el origen; el auto-skip de abajo queda como red de
   seguridad para los casi-idénticos que igual se colaran.
-- **Auto-skip por similitud (fix dic 2026):** antes de encolar un duplicado
-  de confianza media, si la similitud vectorial con el candidato top es
-  ≥ `dedupe.auto_skip_similarity` (default **0,85**) y Jev confirmó
-  duplicado, **no se crea record ni se encola**: el existente ya lo captura
-  (el dictamen de Jev queda auditado en `curator_decisions`). Motivo: en un
-  corpus repetitivo (medido en dogfood: conocimiento operativo
-  re-destilado por sesión — protocolos de Orca, preferencias, reglas,
-  OpenSpec, informes) los duplicados de confianza media llenaban la cola de
-  trabajo humano. Medición: 83 pares pendientes con similitud media
-  0,82 — el umbral 0,85 auto-salta ~42 % (casi idénticos + paráfrasis
-  fuertes, lo que un humano saltearía sin dudar) y deja en revisión la zona
-  <0,8 (más arriesgada: puede haber matices nuevos). Ajustable por config.
+- **Auto-skip por similitud, consciente de conflicto (fix dic 2026):**
+  antes de encolar un duplicado de confianza media, si la similitud
+  vectorial con el candidato top es ≥ `dedupe.auto_skip_similarity`
+  (default **0,85**) y Jev confirmó duplicado, **no se crea record ni se
+  encola**: el existente ya lo captura (el dictamen de Jev queda auditado
+  en `curator_decisions`). Motivo: en un corpus repetitivo (medido en
+  dogfood: conocimiento operativo re-destilado por sesión — protocolos de
+  Orca, preferencias, reglas, OpenSpec, informes) los duplicados de
+  confianza media llenaban la cola de trabajo humano. Medición: 83 pares
+  pendientes con similitud media 0,82 — el umbral 0,85 auto-salta ~42 %
+  (casi idénticos + paráfrasis fuertes, lo que un humano saltearía sin
+  dudar) y deja en revisión la zona <0,8 (más arriesgada: puede haber
+  matices nuevos). Ajustable por config.
+  - **Gate de conflicto (gap 2.1):** el auto-skip **no es ciego**. Antes
+    de descartar, consulta los dictámenes de `contradiction` y `supersede`
+    del mismo par (con `decideTriplet` ya vienen en la única llamada, así
+    que leerlos cuesta cero; en el camino secuencial se memoizan para no
+    pagar dos veces). Si alguno es `high` + `yes`, **no se auto-salta**: la
+    cascada sigue a contradicción/supersede y aplica la acción correcta
+    (p. ej. supersede → el viejo queda `debunked` con linaje `supersedes`).
+    Solo se salta si es duplicado **y** no-contradicción **y**
+    no-supersede de confianza alta. Medición con Jev real (dic 2026, 8
+    pares): un par temporal da `duplicate≈0,06` + `supersede≈0,97` y un
+    duplicado verdadero `duplicate≈0,92`; Jev casi nunca solapa
+    `duplicate:mid` con `supersede:high`, así que el riesgo real es bajo —
+    el gate queda como defensa en profundidad a costo cero.
 - **Corroboración y tipo (P1-6):** ambas preguntas del DecisionProvider
   están implementadas (ya no son código muerto). Corroboración con
   confianza alta promueve al candidato a `verified` (auditado
