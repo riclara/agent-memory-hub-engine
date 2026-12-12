@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.4.2 (dic 2026)
+
+### Prompts endurecidos: el modelo ya no se desborda destilando cada fragmento
+
+El reintento de `chatJson` (0.4.1) absorbs los fallos puntuales, pero con
+`pico-agent` (reasoning model) el fallo era **sistemático**: con lotes
+grandes el modelo ocasionalmente destilaba CADA fragmento del lote en vez de
+quedar con lo memorable — salidas de 8–10k tokens / 70–86 s — y el budget lo
+cortaba a mitad del JSON → «JSON inválido» agotando los 3 intentos.
+
+Verificado contra el modelo real (`pico-agent` vía LiteLLM):
+
+- Prompts de `distill` (4a), `ground` (4b) y `consolidateTracks` endurecidos:
+  la salida debe ser SOLO el JSON (sin razonamiento ni comentarios sobre el
+  formato en el content) y `distill` exige POCOS records (3–8) agrupados,
+  no un record por fragmento.
+- Resultado medido (lote de 40 raws, ~20 KB): desborde bajó de **10 041 →
+  1 236** tokens máx, tiempo máx de **86 s → 11 s**, `finish=length` 0/10.
+  `distill()` end-to-end: 5/5 OK, ~6 s por lote.
+- **`max_tokens` descartado como acotador**: cuenta reasoning+content juntos
+  y trunca el JSON (medido: 8/8 `finish=length` con 2000).
+- El `chatJson` de 0.4.1 queda como red de seguridad para fallos residuales.
+
 ## v0.4.1 (dic 2026)
 
 ### Resiliencia: el JSON inválido del LLM ya no tumba la corrida

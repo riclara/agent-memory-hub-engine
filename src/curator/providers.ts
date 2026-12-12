@@ -377,13 +377,28 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
     // de memoria — el matching contra lo ya curado lo hace `ground` (4b)
     // con contexto dirigido por candidato (acotado por N, no por el tamaño
     // de la memoria).
+    //
+    // Prompt endurecido (dic 2026, post-0.4.1): con pico-agent el modelo
+    // ocasionalmente se desbordaba — destilaba CADA fragmento del lote en vez
+    // de quedar con lo memorable (salidas de 8–10k tokens / 70–86 s) y el
+    // budget lo cortaba a mitad del JSON → "JSON inválido". Las guardas
+    // (razonar sobre el contenido, no sobre el formato; POCOS records
+    // agrupados) bajaron el desborde a ~1k tokens sin truncar el JSON.
+    // `max_tokens` NO sirve de acotador: cuenta reasoning+content juntos y
+    // trunca el JSON (medido: 8/8 `finish=length` con 2000).
     const system =
-      `Destilas material bruto en records de memoria tipados. Responde SOLO JSON. ` +
-      `Formato: {"records":[{"texto":"...","tipo":"${RECORD_TYPES_LIST}",` +
-      `"keywords":["..."],"raw_ids":["uuid"]}]} ` +
+      `Sos un destilador de memoria. Tu ÚNICA salida debe ser un objeto JSON válido, ` +
+      `nada más. NO escribas razonamiento, comentarios, explicaciones ni notas sobre ` +
+      `cómo should responder: ese análisis va interno, nunca en la respuesta. ` +
+      `Razoná SOLO sobre el contenido del material (¿qué hecho es memorable?, ` +
+      `¿qué tipo?); jamás sobre el formato de tu respuesta. ` +
+      `Devolvé EXACTAMENTE este shape, sin cercas de código ni texto alrededor:\n` +
+      `{"records":[{"texto":"...","tipo":"${RECORD_TYPES_LIST}",` +
+      `"keywords":["..."],"raw_ids":["uuid"]}]}\n` +
       `Reglas: prohibido inventar — todo record debe citar raw_ids reales del lote; ` +
-      `preferir menos records mejores (lista vacía si nada es memorable); ` +
-      `texto en el idioma original del material.`;
+      `si nada es memorable, devolvé {"records":[]}; texto en el idioma original. ` +
+      `IMPORTANTE: preferir POCOS records (3 a 8 como máximo) con lo más memorable; ` +
+      `NO destiles cada fragmento del material por separado — agrupá y resumí.`;
     const user = JSON.stringify({ raw_entries: batch });
     const out = await this.chatJson(system, user, "destilar", opts);
     const records = (out as { records?: unknown[] }).records ?? [];
@@ -416,9 +431,15 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
     // Grounding progresivo (etapa 4b): cada candidato se juzga contra SU
     // vecindario dirigido (records relacionados, texto completo) — contexto
     // acotado e independiente del tamaño de la memoria.
+    // Mismas guardas anti-desborde que `distill` (dic 2026): la salida es
+    // una lista de decisiones, no prosa — el modelo no debe comentarla ni
+    // justificarse en el content.
     const system =
       `Grounding de memoria: recibís candidatos extraídos de un transcript y records YA curados ` +
-      `relacionados a esos candidatos. Para CADA candidato decidí qué hacer con él. Responde SOLO JSON. ` +
+      `relacionados a esos candidatos. Para CADA candidato decidí qué hacer con él. ` +
+      `Tu ÚNICA salida debe ser el objeto JSON pedido, nada más: sin razonamiento, ` +
+      `comentarios ni justificaciones alrededor (el análisis va interno; decidí SOLO ` +
+      `sobre el contenido, jamás sobre el formato de tu respuesta). ` +
       `Formato: {"decisiones":[{"indice":0,"accion":"store|skip|merge|update","target_id":null}]} ` +
       `Reglas: una decisión por candidato (índice 0-based, en orden); ` +
       `hecho NUEVO (no se parece a ninguno del contexto) → accion "store", target_id null; ` +
@@ -457,8 +478,12 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
     existing: { id: string; titulo: string; resumen: string }[],
     opts?: ProviderCallOptions,
   ): Promise<TrackProposal[]> {
+    // Mismas guardas anti-desborde que `distill` (dic 2026).
     const system =
-      `Consolidás records en topic tracks (máximo 20 en total). Responde SOLO JSON. ` +
+      `Consolidás records en topic tracks (máximo 20 en total). ` +
+      `Tu ÚNICA salida debe ser el objeto JSON pedido, nada más: sin razonamiento, ` +
+      `comentarios ni justificaciones alrededor (el análisis va interno; decidí SOLO ` +
+      `sobre el contenido, jamás sobre el formato de tu respuesta). ` +
       `Formato: {"tracks":[{"id":null,"titulo":"...","resumen":"...","narrativa":"...","record_ids":["uuid"]}]} ` +
       `id=null crea uno nuevo; reutilizá el id de un track existente para actualizarlo. ` +
       `record_ids debe referir solo records del listado. ` +
