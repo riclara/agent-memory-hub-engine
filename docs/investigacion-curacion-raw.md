@@ -323,6 +323,14 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
 
 #### 2.7 Olvido suave + refuerzo al recordar
 
+> **ESTADO: HECHO (dic 2026), conservador.** Migración `018`: `access_count` +
+> `last_accessed_at`; cada retrieve **refuerza** lo devuelto (best-effort).
+> El decaimiento es **opt-in** (`config.search.recency_weight`, 0..1, default
+> **0 = off**): de-prioriza en el orden lo viejo/nunca accedido, **nunca
+> borra**. Se deja off por el caveat de G-Memory (la curva sola pierde
+> información en memoria operativa); activarlo es una decisión de operación
+> tras medir. Tests: `test/forgetting.test.ts` (4).
+
 - **Evidencia**: MemoryBank (`arXiv:2305.10250`, AAAI 2024) — curva de
   Ebbinghaus `R = e^{-t/S}`, refuerzo al recordar (`S += 1`, `t = 0`). Gupta
   (AACL 2026) — consolidación complementaria episódica+relacional (90.2%
@@ -352,6 +360,15 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
   prioridad; explorar tras Tier 1/2.
 
 #### 2.9 Sleep-time Compute — validación del diseño actual
+
+> **ESTADO: CERRADO (dic 2026) — validado, sin cambios de código.** El curador
+> de AMH **ya es** el *sleeper agent*: destila/reconcilia/estados/tracks/
+> profile **offline** (por schedule o manual) y el hub solo sirve lecturas.
+> El paper (`arXiv:2504.13171`) valida el diseño. **No se implementa**
+> pre-computación de queries frecuentes: el propio paper advierte que un
+> error del sleeper se hornea en la memoria, y ya tenemos verificación de
+> fidelidad (2.2) para atajarlo; pre-computar respuestas multiplicaría ese
+> riesgo sin beneficio medido.
 
 - **Evidencia**: *Sleep-time Compute* (`arXiv:2504.13171`, Letta/Berkeley,
   2025) — razonar offline sobre el contexto antes de las queries reduce el

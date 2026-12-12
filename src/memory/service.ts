@@ -380,6 +380,7 @@ export class MemoryService {
         min_similarity?: unknown;
         max_vector_only?: unknown;
         rerank?: unknown;
+        recency_weight?: unknown;
       }>("search");
       const minSimilarity =
         searchCfg &&
@@ -396,6 +397,15 @@ export class MemoryService {
         searchCfg.max_vector_only >= 0
           ? searchCfg.max_vector_only
           : undefined;
+      // Gap 2.7: decaimiento suave configurable (0..1; ausente = off).
+      const recencyWeight =
+        searchCfg &&
+        typeof searchCfg.recency_weight === "number" &&
+        Number.isFinite(searchCfg.recency_weight) &&
+        searchCfg.recency_weight >= 0 &&
+        searchCfg.recency_weight <= 1
+          ? searchCfg.recency_weight
+          : DEFAULT_SEARCH.recency_weight;
       // Rerank: si está activo hay que traer MÁS candidatos del repo que el
       // límite final; reordenar los mismos 5 que ya venían no cambia nada
       // (medido: R@5 48,9% → 48,7% antes de este arreglo).
@@ -426,11 +436,19 @@ export class MemoryService {
         minSimilarity,
         maxVectorOnly,
         asOf,
+        recencyWeight,
       };
 
       const hits: SearchHit[] = [];
       if (capa !== "raw") {
         const rows = await this.repo.searchRecords(params);
+        // Gap 2.7: refuerzo al recordar. Best-effort: un fallo de la
+        // escritura de acceso no debe romper la búsqueda.
+        if (rows.length > 0) {
+          await this.repo
+            .touchRecords(rows.map((r) => r.id))
+            .catch(() => undefined);
+        }
         // M4: provenance en batch (una query para todos los hits).
         const provenance = await this.repo.getProvenanceBatch(
           rows.map((r) => r.id),

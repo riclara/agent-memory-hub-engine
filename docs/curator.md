@@ -505,6 +505,11 @@ media cambió → el profile conviene revisarla).
   (cuándo pasó a `superseded`; NULL = vigente). El retrieve acepta `asOf`
   para consultar «qué regía en tal instante» — incluye los `superseded` de
   entonces. Modelo de intervalos de validez de Zep.
+- **Refuerzo y olvido suave (gap 2.7):** cada retrieve refuerza lo devuelto
+  (`access_count`/`last_accessed_at`). Opcionalmente, `config.search.
+  recency_weight` (0..1, off por defecto) de-prioriza en el orden lo
+  viejo/nunca accedido — nunca borra (AMH es memoria operativa y G-Memory
+  advierte que la curva sola pierde información; se activa tras medir).
 - **Retrieve consciente de validez (gap 2.6):** `searchRecords` de-prioriza
   `disputed` (×0,5 en el orden, `DISPUTED_RANK_PENALTY`) sin excluirlo — el
   record sigue visible (puede ser el único que hable del tema) pero no

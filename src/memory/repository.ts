@@ -65,6 +65,8 @@ export interface MemoryRepository {
   /** H4: rama vectorial + FTS con fusión RRF (k=60, 50 canditados/rama). */
   searchRecords(params: SearchParams): Promise<SearchHitRow[]>;
   searchRaw(params: SearchParams): Promise<SearchHitRow[]>;
+  /** Gap 2.7: refuerzo al recordar (access_count += 1, last_accessed_at). */
+  touchRecords(ids: string[]): Promise<void>;
   getProvenance(recordId: string): Promise<string[]>;
   /** H6 review (P2-1): inserta una fuente de provenance record→raw. */
   insertRecordSource(recordId: string, rawId: string): Promise<void>;
@@ -242,6 +244,12 @@ export interface SearchParams {
    * omite, el retrieve por defecto devuelve solo vigentes.
    */
   asOf?: Date;
+  /**
+   * Gap 2.7: peso del decaimiento suave por antigüedad/falta de acceso
+   * (0..1; 0 = off). Solo afecta el ORDEN (nunca borra). `config.search.
+   * recency_weight`.
+   */
+  recencyWeight?: number;
 }
 
 /**
@@ -630,6 +638,24 @@ export class PgMemoryRepository implements MemoryRepository {
         throw new Error(`tipo inválido en SearchParams: ${String(t)}`);
       }
     }
+    // Gap 2.7: decaimiento suave (0..1). 0 = sin factor.
+    const recencyWeight = params.recencyWeight ?? 0;
+    if (
+      !Number.isFinite(recencyWeight) ||
+      recencyWeight < 0 ||
+      recencyWeight > 1
+    ) {
+      throw new Error(
+        `recencyWeight inválido en SearchParams: ${String(params.recencyWeight)}`,
+      );
+    }
+    // Factor relativo al score: penaliza lo viejo/nunca accedido con una
+    // curva exponencial de 30 días. Con weight=0 queda vacío (sin cambio).
+    const recencyFactor =
+      recencyWeight > 0
+        ? ` * (1 - ${recencyWeight} * (1 - exp(-EXTRACT(EPOCH FROM (now() - COALESCE(last_accessed_at, created_at))) / 2592000.0)))`
+        : "";
+
     // 5d (C3/C5): piso y límite solo-vector. Mismo defensa en
     // profundidad que los enums: el puerto no confía en el servicio.
     const minSim = params.minSimilarity ?? DEFAULT_SEARCH_MIN_SIMILARITY;
@@ -739,6 +765,7 @@ export class PgMemoryRepository implements MemoryRepository {
        rank AS (
          SELECT f.id, f.score, f.en_vec, f.en_kw,
                 rec.text, rec.keywords, rec.type, rec.state, rec.updated_at,
+                rec.created_at, rec.last_accessed_at,
                 -- 5d (C5): rank dentro de los solo-vector (para
                 -- max_vector_only); tie-break por id = determinista.
                 row_number() OVER (
@@ -753,8 +780,10 @@ export class PgMemoryRepository implements MemoryRepository {
        -- P2-7: desempate determinista en empates RRF (mismo score).
        -- Gap 2.6: 'disputed' se de-prioriza (×${DISPUTED_RANK_PENALTY}) en el
        -- orden; el score devuelto sigue siendo el RRF puro.
+       -- Gap 2.7: decaimiento suave opcional (${recencyWeight}) por
+       -- antigüedad/falta de acceso; 0 = factor 1 (sin cambio).
        ORDER BY
-         (score * CASE WHEN state = 'disputed' THEN ${DISPUTED_RANK_PENALTY} ELSE 1 END) DESC,
+         (score * CASE WHEN state = 'disputed' THEN ${DISPUTED_RANK_PENALTY} ELSE 1 END${recencyFactor}) DESC,
          updated_at DESC,
          id
        LIMIT $3`,
@@ -1194,6 +1223,16 @@ export class PgMemoryRepository implements MemoryRepository {
   }
 
   // --- H5: estados, feedback y revisión ---
+
+  async touchRecords(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await this.exec.query(
+      `UPDATE records
+       SET access_count = access_count + 1, last_accessed_at = now()
+       WHERE id = ANY($1::uuid[])`,
+      [ids],
+    );
+  }
 
   async updateRecordState(
     id: string,

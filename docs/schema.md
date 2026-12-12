@@ -251,13 +251,17 @@ CREATE TABLE records (
   -- t_valid  = fecha del raw más reciente que respalda el hecho.
   -- t_invalid= cuándo dejó de regir (al pasar a `superseded`); NULL = vigente.
   t_valid    timestamptz NOT NULL DEFAULT now(),
-  t_invalid  timestamptz
+  t_invalid  timestamptz,
+  -- 018 (gap 2.7): refuerzo al recordar (MemoryBank). Nunca borra.
+  access_count     integer NOT NULL DEFAULT 0,
+  last_accessed_at timestamptz
 );
 CREATE INDEX rec_vec_idx ON records USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
 CREATE INDEX rec_tsv_idx ON records USING gin (tsv);
 CREATE INDEX rec_tsv_fold_idx ON records USING gin (tsv_fold); -- 006
 CREATE INDEX rec_state_idx ON records (state) WHERE state <> 'debunked';
 CREATE INDEX rec_event_time_idx ON records (t_valid, t_invalid); -- 017
+CREATE INDEX rec_access_idx ON records (last_accessed_at); -- 018
 ```
 
 Notas:
@@ -268,6 +272,10 @@ Notas:
 - **Consulta temporal (017, gap 2.3 fase 2)**: `search({ asOf })` devuelve lo
   válido en ese instante (`t_valid <= asOf AND (t_invalid IS NULL OR
   t_invalid > asOf)`), incluyendo `superseded` que lo era entonces.
+- **Refuerzo / olvido suave (018, gap 2.7)**: cada retrieve hace
+  `access_count += 1` y `last_accessed_at = now()` (refuerzo, best-effort).
+  `config.search.recency_weight` (0..1, **default 0 = off**) de-prioriza en
+  el orden lo viejo/nunca accedido (curva de 30 días). Nunca borra.
 - **006 — FTS sin acentos (P2-10)**: la columna generada `tsv_fold`
   pliega acentos con `amh_unaccent(text)` (wrapper `IMMUTABLE` de
   `unaccent('unaccent'::regdictionary, $1)`; la forma de 2 args del

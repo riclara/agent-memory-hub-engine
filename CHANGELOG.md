@@ -2,6 +2,17 @@
 
 ## Sin publicar (en curso)
 
+### Curación de raws — refuerzo al recordar + olvido suave (2.7) y cierre de 2.9
+
+- **2.7 refuerzo/olvido**: migración `018` (`access_count`, `last_accessed_at`).
+  Cada retrieve refuerza lo devuelto (best-effort). Decaimiento **opt-in**
+  (`config.search.recency_weight`, 0..1, default **0 = off**): de-prioriza en
+  el orden lo viejo/nunca accedido, **nunca borra** (caveat G-Memory: la curva
+  sola pierde información en memoria operativa). Tests: `test/forgetting.test.ts`.
+- **2.9 sleep-time**: cerrado por diseño — el curador ya es el *sleeper agent*
+  (offline + serve). No se pre-computa queries (riesgo de hornear
+  alucinaciones; 2.2 ya verifica fidelidad). Sin cambios de código.
+
 ### Curación de raws — arnés neutral en granularidad + veredicto 2.5
 
 El arnés 2.4 tenía sesgo de granularidad (gold resumido + cobertura binaria):

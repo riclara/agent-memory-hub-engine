@@ -168,6 +168,8 @@ describe("H1: config (D4)", () => {
         model_id: "ms-marco-MiniLM-L-6-v2",
         candidates: 20,
       },
+      // Gap 2.7: decaimiento suave, off por defecto.
+      recency_weight: 0,
     });
     expect(DEFAULT_SEARCH.min_similarity).toBe(0.3);
   });

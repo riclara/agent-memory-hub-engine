@@ -95,6 +95,11 @@ export const DEFAULT_SEARCH = {
     candidates: 20,
   },
   // max_vector_only ausente = sin límite
+  // Gap 2.7: decaimiento suave por antigüedad/falta de acceso (0 = off).
+  // Se aplica solo al orden del retrieve, nunca borra. Off por defecto:
+  // AMH es memoria operativa y G-Memory advierte que la curva sola pierde
+  // información; se activa tras medir.
+  recency_weight: 0,
 } as const;
 
 export const DEFAULT_CONFIG: Record<ConfigKey, unknown> = {
@@ -732,6 +737,7 @@ export function validateSearchValue(value: unknown): string[] {
     min_similarity?: unknown;
     max_vector_only?: unknown;
     rerank?: unknown;
+    recency_weight?: unknown;
   };
   if (
     !isFiniteNumber(search.min_similarity) ||
@@ -740,6 +746,16 @@ export function validateSearchValue(value: unknown): string[] {
     errors.push(
       "config.search.min_similarity inválido (debe ser número finito 0 < x ≤ 1)",
     );
+  }
+  // Gap 2.7: decaimiento suave opcional (0 = off; 0..1).
+  if (search.recency_weight !== undefined) {
+    if (
+      !isFiniteNumber(search.recency_weight) ||
+      search.recency_weight < 0 ||
+      search.recency_weight > 1
+    ) {
+      errors.push("config.search.recency_weight inválido (número 0..1)");
+    }
   }
   // Opcional: absent/undefined/null = sin límite.
   if (
@@ -804,7 +820,12 @@ export function validateSearchValue(value: unknown): string[] {
   // Rechazar claves desconocidas (typos como `min_similary` pasarían
   // desapercibidos y el piso quedaría en el default en silencio).
   for (const k of Object.keys(search)) {
-    if (k !== "min_similarity" && k !== "max_vector_only" && k !== "rerank") {
+    if (
+      k !== "min_similarity" &&
+      k !== "max_vector_only" &&
+      k !== "rerank" &&
+      k !== "recency_weight"
+    ) {
       errors.push(`config.search: clave desconocida "${k}"`);
     }
   }
