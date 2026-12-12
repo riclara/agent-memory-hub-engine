@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- **`/ui/estado` con los tokens MCP desactualizados**: el dashboard fijaba
+  `hasToken` al arrancar, así que un token creado/eliminado desde
+  `/ui/config → Acceso` después no aparecía en los snippets de conexión ni
+  en el hint del paso 3 hasta reiniciar el hub (aunque `/mcp` ya lo
+  aceptara, porque su auth relee la config por request). `hasToken` ahora
+  es un thunk que se resuelve en cada request.
+
 ## v0.5.0 (dic 2026)
 
 ### Mejora integral de la curación de raws
