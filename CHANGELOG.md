@@ -2,6 +2,24 @@
 
 ## Sin publicar (en curso)
 
+### Curación de raws — bi-temporalidad: `superseded` ≠ `debunked` (gap 2.3)
+
+`debunked` hacía doble trabajo: «falso» y «reemplazado por uno más nuevo».
+Se agrega el estado **`superseded`** (verdadero-antes, conservado como
+historial) y se separa de `debunked` (refutado).
+
+- Migración `015_record_state_superseded.sql` (enum) +
+  `016_backfill_superseded.sql` (los `debunked` con relación `supersedes`
+  entrante pasan a `superseded` y se registra el cambio). Validado en copia
+  de prod: 15 migrados, 39 `debunked` legítimos, 0 huérfanos.
+- Curador (supersede) y resolución humana «keep» → `superseded`.
+- Retrieve default excluye `debunked` y `superseded` (solo vigentes); ambos
+  consultables con `estados` explícito. UI: badge `⤳ superseded`.
+- Matriz de transiciones: se puede entrar a `superseded` desde cualquier
+  estado vigente y reactivar desde él; `debunked → superseded` no.
+- Tests: `test/retrieve-validity.test.ts` (+2) y supersede/autoskip
+  actualizados. Suite hermética 724/724.
+
 ### Curación de raws — verificación de fidelidad (2.2) + retrieve consciente (2.6)
 
 - **2.2 fidelidad record↔raw**: `CuratorLLMProvider.verificarFidelidad?`

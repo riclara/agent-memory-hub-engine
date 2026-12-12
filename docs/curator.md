@@ -97,7 +97,7 @@ Por cada par candidato, una pregunta tipada. Salidas esperadas:
 |---|---|---|
 | ¿dup? | `{duplicate: bool, action: store\|skip\|update\|merge, confidence}` | skip → no crear; merge/update → `merged_into` + provenance unida |
 | ¿contradiction? | `{contradicts: bool, confidence}` | alto → relación `contradicts` + ambos a `disputed` |
-| ¿supersede? | `{supersedes: bool, confidence}` | alto → el nuevo entra y el existente a `debunked` + relación `supersedes` (opción 2, dic 2026) |
+| ¿supersede? | `{supersedes: bool, confidence}` | alto → el nuevo entra y el existente a `superseded` + relación `supersedes` (opción 2, dic 2026; estado `superseded` desde gap 2.3) |
 | ¿corroboration? | `{corroborates: bool, confidence}` | alto → suma corroboración (etapa 6) |
 | ¿tipo? | `{type: record_type, confidence}` | para records destilados sin tipo claro |
 
@@ -121,10 +121,10 @@ pregunta si el record nuevo **reemplaza** al existente (versión posterior,
 decisión tomada después, estado actualizado). Con confianza alta se aplica
 la misma semántica que la resolución humana «keep» de una contradicción
 (`review-actions`): el nuevo entra como record (`learning`) y el existente
-pasa a `debunked` con relación `supersedes` — el estado viejo deja de
+pasa a `superseded` con relación `supersedes` — el estado viejo deja de
 aparecer como vigente (excluido de `findSimilarRecords`/búsqueda) y el
 linaje queda visible en `/ui/records/:id`. Nada se borra: el histórico
-queda en `debunked` y el dictamen se audita en `curator_decisions`
+queda en `superseded` y el dictamen se audita en `curator_decisions`
 (migración 013 amplía el CHECK constraint). Sin confianza alta, los dos
 records conviven (comportamiento previo) y ningún supersede genera
 trabajo humano.
@@ -482,7 +482,7 @@ media cambió → el profile conviene revisarla).
     que leerlos cuesta cero; en el camino secuencial se memoizan para no
     pagar dos veces). Si alguno es `high` + `yes`, **no se auto-salta**: la
     cascada sigue a contradicción/supersede y aplica la acción correcta
-    (p. ej. supersede → el viejo queda `debunked` con linaje `supersedes`).
+    (p. ej. supersede → el viejo queda `superseded` con linaje `supersedes`).
     Solo se salta si es duplicado **y** no-contradicción **y**
     no-supersede de confianza alta. Medición con Jev real (dic 2026, 8
     pares): un par temporal da `duplicate≈0,06` + `supersede≈0,97` y un

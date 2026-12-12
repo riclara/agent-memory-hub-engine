@@ -12,6 +12,7 @@ import { ensureDefaults, setConfig } from "../src/config.js";
 import { MemoryService, PgMemoryRepository } from "../src/memory/index.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
 import { vecToSql } from "../src/memory/types.js";
+import { isValidTransition } from "../src/memory/types.js";
 
 let dataDir: string;
 let store: Store;
@@ -81,5 +82,34 @@ describe("gap 2.6: retrieve consciente de validez (disputed de-priorizado)", () 
     const ids = res.hits.map((h) => h.id);
     // El match léxico/vectorial de `a` debe ir antes que `b`.
     expect(ids.indexOf(a)).toBeLessThan(ids.indexOf(b));
+  });
+});
+
+describe("gap 2.3: `superseded` (viejo) ≠ `debunked` (falso)", () => {
+  it("el retrieve default excluye superseded; con filtro explícito aparece", async () => {
+    const vigente = await insertRecord("el límite es 64k", "learning");
+    const viejo = await insertRecord("el límite es 64k", "superseded");
+
+    const porDefecto = await service.search({ query: "límite 64k", limite: 10 });
+    const ids = porDefecto.hits.map((h) => h.id);
+    expect(ids).toContain(vigente);
+    expect(ids).not.toContain(viejo);
+
+    const historico = await service.search({
+      query: "límite 64k",
+      limite: 10,
+      estados: ["superseded"],
+    });
+    expect(historico.hits.map((h) => h.id)).toContain(viejo);
+  });
+
+  it("la matriz de transiciones permite llegar a superseded y salir de él", () => {
+    expect(isValidTransition("learning", "superseded")).toBe(true);
+    expect(isValidTransition("verified", "superseded")).toBe(true);
+    // Reactivar un superseded (si el nuevo resultó falso) es válido.
+    expect(isValidTransition("superseded", "verified")).toBe(true);
+    expect(isValidTransition("superseded", "debunked")).toBe(true);
+    // Corrección de «falso» a «viejo» permitida.
+    expect(isValidTransition("debunked", "superseded")).toBe(true);
   });
 });

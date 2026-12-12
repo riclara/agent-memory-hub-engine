@@ -22,6 +22,7 @@ export type RecordState =
   | "backed"
   | "verified"
   | "disputed"
+  | "superseded"
   | "debunked";
 
 export const RECORD_STATES: readonly RecordState[] = [
@@ -29,6 +30,7 @@ export const RECORD_STATES: readonly RecordState[] = [
   "backed",
   "verified",
   "disputed",
+  "superseded",
   "debunked",
 ] as const;
 
@@ -36,13 +38,20 @@ export const RECORD_STATES: readonly RecordState[] = [
  * Matriz de transiciones de estado (docs/mcp-contract.md). Datos, no
  * código disperso: H5 (`set_state`) la consume. Reactivar desde
  * `debunked` exige justificación (lo aplica set_state, no la matriz).
+ *
+ * Gap 2.3 (dic 2026): `superseded` = «reemplazado por uno más nuevo» (no
+ * falso). Cualquier estado vigente puede pasar a `superseded` (el curador lo
+ * hace en el supersede); desde `superseded` se puede reactivar (si el nuevo
+ * resultó falso) o pasar a `debunked`.
  */
 export const STATE_TRANSITIONS: Readonly<Record<RecordState, readonly RecordState[]>> = {
-  learning: ["backed", "verified", "disputed", "debunked"],
-  backed: ["learning", "verified", "disputed", "debunked"],
-  verified: ["learning", "backed", "disputed", "debunked"],
-  disputed: ["learning", "backed", "verified", "debunked"],
-  debunked: ["learning", "backed", "verified", "disputed"],
+  learning: ["backed", "verified", "disputed", "superseded", "debunked"],
+  backed: ["learning", "verified", "disputed", "superseded", "debunked"],
+  verified: ["learning", "backed", "disputed", "superseded", "debunked"],
+  disputed: ["learning", "backed", "verified", "superseded", "debunked"],
+  superseded: ["learning", "backed", "verified", "disputed", "debunked"],
+  // Corrección de «falso» a «viejo» permitida (el humano re-clasifica).
+  debunked: ["learning", "backed", "verified", "disputed", "superseded"],
 };
 
 export function isValidTransition(from: RecordState, to: RecordState): boolean {

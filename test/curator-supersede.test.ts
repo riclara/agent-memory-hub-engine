@@ -2,7 +2,7 @@
 // dispara porque el par es evolución temporal, el curador pregunta si el
 // record nuevo REEMPLAZA al existente. Con confianza alta aplica la misma
 // semántica que la resolución humana «keep» de review-actions: el nuevo
-// entra como record y el existente pasa a `debunked` con relación
+// entra como record y el existente pasa a `superseded` con relación
 // `supersedes`. Sin confianza alta, comportamiento previo (conviven).
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -90,7 +90,7 @@ async function records() {
   return res.rows;
 }
 
-describe("supersede con confianza alta: el viejo queda debunked", () => {
+describe("supersede con confianza alta: el viejo queda superseded", () => {
   it("camino secuencial: inserta el nuevo, debunkea el viejo y enlaza supersedes", async () => {
     const rawId = await sembrarPar();
     llm.distilled = [
@@ -118,7 +118,7 @@ describe("supersede con confianza alta: el viejo queda debunked", () => {
     expect(recs).toHaveLength(2);
     const viejo = recs.find((r) => r.text === TEXTO_VIEJO);
     const nuevo = recs.find((r) => r.text === TEXTO_NUEVO);
-    expect(viejo?.state).toBe("debunked"); // el viejo NO se borra ni se modifica
+    expect(viejo?.state).toBe("superseded"); // el viejo NO se borra ni se modifica
     expect(nuevo?.state).toBe("learning"); // el nuevo entra tentativo
 
     // Relación supersedes: del nuevo hacia el viejo (linaje visible).
@@ -199,7 +199,7 @@ describe("supersede con confianza alta: el viejo queda debunked", () => {
     expect(resumen.transiciones_estado).toBe(1);
     expect(spy.pairs).toHaveLength(1);
     const recs = await records();
-    expect(recs.find((r) => r.text === TEXTO_VIEJO)?.state).toBe("debunked");
+    expect(recs.find((r) => r.text === TEXTO_VIEJO)?.state).toBe("superseded");
     expect(recs.find((r) => r.text === TEXTO_NUEVO)?.state).toBe("learning");
   });
 

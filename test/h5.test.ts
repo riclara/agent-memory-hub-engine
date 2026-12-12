@@ -527,7 +527,7 @@ describe("H5: concurrencia y validación de inputs (review H5)", () => {
 
   it("matriz completa: todos los pares inválidos son self-transitions → invalid_transition", async () => {
     // STATE_TRANSITIONS permite todo par from≠to; los inválidos son
-    // exactamente los 5 self-pairs.
+    // exactamente los self-pairs (uno por estado).
     const id = await nuevoRecord();
     for (const from of RECORD_STATES) {
       // Llevar el record a `from` (todas las transiciones cross son

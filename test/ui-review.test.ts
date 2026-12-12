@@ -261,7 +261,7 @@ describe("/ui/review: contradicciones (la decisión de fondo)", () => {
     expect(html).toContain("elegí cuál sostener");
   });
 
-  it("KEEP: el elegido queda backed, el otro debunked y se enlazan con supersedes", async () => {
+  it("KEEP: el elegido queda backed, el otro superseded y se enlazan con supersedes", async () => {
     const { itemId, a, b } = await seedPar();
     const res = await post(`/ui/review/${itemId}/contradiction`, {
       csrf: await csrf(),
@@ -270,7 +270,7 @@ describe("/ui/review: contradicciones (la decisión de fondo)", () => {
     });
     expect(res.status).toBe(200);
     expect(await estado(a)).toBe("backed");
-    expect(await estado(b)).toBe("debunked");
+    expect(await estado(b)).toBe("superseded");
 
     const rel = await service.get(a);
     expect(rel.relaciones.some((r) => r.kind === "supersedes" && r.id === b)).toBe(
@@ -283,7 +283,7 @@ describe("/ui/review: contradicciones (la decisión de fondo)", () => {
 
     // Auditoría: la transición del retirado queda con actor review:ui.
     const hist = await repo.getStateHistory(b);
-    expect(hist.some((h) => h.a === "debunked" && h.actor === "review:ui")).toBe(true);
+    expect(hist.some((h) => h.a === "superseded" && h.actor === "review:ui")).toBe(true);
   });
 
   it("RETIRE: solo se retira el indicado; el otro no cambia", async () => {

@@ -314,8 +314,8 @@ export class MemoryService {
 
   /**
    * `search`: híbrido pgvector + FTS con fusión RRF (k=60, D5).
-   * `debunked` excluido salvo filtro explícito; hit `disputed` trae la
-   * otra cara en `relaciones` (D9).
+   * `debunked` y `superseded` excluidos salvo filtro explícito; hit
+   * `disputed` trae la otra cara en `relaciones` (D9).
    */
   async search(input: SearchInput): Promise<SearchResult> {
     return this.guard(async () => {
@@ -404,7 +404,7 @@ export class MemoryService {
         query: input.query,
         embedding: vec,
         tipos: tipos.length > 0 ? (tipos as RecordType[]) : undefined,
-        // Default: todos menos debunked (el repo lo aplica si no hay filtro).
+        // Default: todos menos debunked/superseded (el repo lo aplica).
         estados: estados.length > 0 ? (estados as RecordState[]) : undefined,
         limite: limiteFetch,
         minSimilarity,

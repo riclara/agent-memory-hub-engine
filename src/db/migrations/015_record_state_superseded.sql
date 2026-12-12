@@ -1,0 +1,11 @@
+-- 015_record_state_superseded.sql — Gap 2.3 (bi-temporalidad, dic 2026)
+--
+-- `debunked` hacía DOBLE trabajo: (a) «refutado/falso» y (b) «reemplazado por
+-- uno más nuevo» (el curador transicionaba ahí en el supersede). Son cosas
+-- distintas — un hecho viejo no es falso, solo dejó de ser vigente.
+--
+-- Se agrega `superseded` al final del enum (backward-compatible: los registros
+-- existentes NO cambian acá; el backfill va en 016). El runner aplica cada
+-- migración en su propia transacción, así el valor nuevo queda commiteado
+-- antes de que 016 lo use.
+ALTER TYPE record_state ADD VALUE IF NOT EXISTS 'superseded';

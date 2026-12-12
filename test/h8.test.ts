@@ -230,6 +230,7 @@ describe("H8: cliente MCP real por Streamable HTTP", () => {
       "backed",
       "verified",
       "disputed",
+      "superseded",
       "debunked",
     ]);
     expect(propsOf("feedback").veredicto.enum).toEqual(["useful", "contradicts"]);
@@ -239,6 +240,7 @@ describe("H8: cliente MCP real por Streamable HTTP", () => {
       "backed",
       "verified",
       "disputed",
+      "superseded",
       "debunked",
     ]);
     expect(propsOf("read").destino.enum).toEqual(["profile", "track"]);

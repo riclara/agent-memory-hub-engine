@@ -692,8 +692,8 @@ const CORROBORATION_INSTRUCTIONS =
  * Supersede (opción 2, dogfood dic 2026): se pregunta cuando la
  * contradicción NO disparó (el par es evolución temporal o señales
  * distintas). Con confianza alta, el record nuevo entra y el existente pasa
- * a `debunked` con relación `supersedes` (la misma semántica que la
- * resolución humana «keep» de una contradicción en review-actions).
+ * a `superseded` con relación `supersedes` (gap 2.3: viejo ≠ falso; misma
+ * semántica que la resolución humana «keep» en review-actions).
  */
 const SUPERSEDE_INSTRUCTIONS =
   "¿La afirmación nueva REEMPLAZA a la existente? Es decir: la nueva es un " +

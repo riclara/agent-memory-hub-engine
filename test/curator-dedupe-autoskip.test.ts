@@ -172,7 +172,7 @@ describe("auto-skip por similitud (duplicado de confianza media)", () => {
 // similar puede ser una ACTUALIZACIÓN («la playlist era X» → «ahora es Y»).
 // Si el mismo par trae un dictamen de contradicción/supersede de confianza
 // alta, skipear perdería la actualización: no se skipea y la cascada aplica
-// la acción correcta (supersede = el viejo queda debunked).
+// la acción correcta (supersede = el viejo queda superseded).
 describe("gap 2.1: auto-skip consciente de conflicto (supersede/contradicción)", () => {
   async function sembrarYDestilar(): Promise<string> {
     const rawId = await sembrarPar();
@@ -214,7 +214,7 @@ describe("gap 2.1: auto-skip consciente de conflicto (supersede/contradicción)"
     }
   }
 
-  it("duplicado mid + supersede high ⇒ NO se skipea: el viejo queda debunked", async () => {
+  it("duplicado mid + supersede high ⇒ NO se skipea: el viejo queda superseded", async () => {
     await sembrarYDestilar();
     const quad = new QuadProvider({
       duplicate: { yes: true, confidence: 0.7 }, // mid (paráfrasis)
@@ -230,13 +230,13 @@ describe("gap 2.1: auto-skip consciente de conflicto (supersede/contradicción)"
 
     // El dictamen salió de UN solo request (peek no dispara llamadas).
     expect(quad.triplets).toHaveLength(1);
-    // El nuevo entra y el viejo queda debunked (supersede aplicado).
+    // El nuevo entra y el viejo queda superseded (supersede aplicado).
     expect(resumen.records_creados).toBe(1);
     expect(resumen.transiciones_estado).toBe(1);
     const recs = await store.pg.query<{ text: string; state: string }>(
       "SELECT text, state FROM records ORDER BY created_at",
     );
-    expect(recs.rows.find((r) => r.text === TEXTO_VIEJO)?.state).toBe("debunked");
+    expect(recs.rows.find((r) => r.text === TEXTO_VIEJO)?.state).toBe("superseded");
     expect(recs.rows.find((r) => r.text === TEXTO_NUEVO)?.state).toBe("learning");
   });
 
@@ -295,7 +295,7 @@ describe("gap 2.1: auto-skip consciente de conflicto (supersede/contradicción)"
     const recs = await store.pg.query<{ text: string; state: string }>(
       "SELECT text, state FROM records ORDER BY created_at",
     );
-    expect(recs.rows.find((r) => r.text === TEXTO_VIEJO)?.state).toBe("debunked");
+    expect(recs.rows.find((r) => r.text === TEXTO_VIEJO)?.state).toBe("superseded");
     // Una sola consulta por kind (memo), no dos.
     const kinds = decision.calls.map((c) => c.kind);
     expect(kinds.filter((k) => k === "supersede")).toHaveLength(1);

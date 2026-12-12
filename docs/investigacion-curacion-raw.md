@@ -154,6 +154,20 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
 
 #### 2.3 `debunked` hace doble trabajo + falta intervalo de validez (bi-temporalidad)
 
+> **ESTADO: HECHO (dic 2026), primera fase.** Se separó la semántica:
+> **`superseded`** (verdadero-antes, conservado como historial) vs
+> **`debunked`** (falso). Migración `015` (enum) + `016` (backfill: los
+> `debunked` con relación `supersedes` entrante pasan a `superseded` y se
+> registra el cambio). El curador y la resolución humana «keep» ahora usan
+> `superseded`; el retrieve default excluye ambos (`debunked`/`superseded`),
+> consultables con filtro `estados` explícito. **Validado en copia de prod:**
+> 15 records migrados (39 quedan `debunked` legítimos), 0 huérfanos.
+> Pendiente (fase 2): columnas explícitas `t_valid`/`t_invalid` de event-time
+> (hoy el intervalo se deriva de `created_at` + `record_state_changes`) y el
+> modo temporal explícito en el retrieve.
+>
+> Lo que sigue es el análisis original.
+
 - **Hoy (código)**: supersede (alta confianza) transiciona el viejo a
   **`debunked`** (`pipeline.ts:1281-1290`), y el retrieve excluye **solo**
   `debunked` (`repository.ts:519,625`: `state <> 'debunked'`). Los `records`
@@ -358,7 +372,9 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
    atómico subió fidelidad pero no recall y duplicó records; el arnés no es
    neutral en granularidad.
 5. **2.3 Bi-temporalidad / superseded-vs-debunked** (el más invasivo: schema
-   + retrieve; con migración backward-compatible).
+   + retrieve; con migración backward-compatible). **HECHO (dic 2026), fase 1**:
+   estado `superseded` + backfill (ver §2.3). Fase 2 (t_valid/t_invalid y modo
+   temporal) pendiente.
 
 Cada ítem es testeable de forma hermetica (como los 704 actuales) y
 validable contra `pico-agent` real + copia de producción, como en v0.4.3.

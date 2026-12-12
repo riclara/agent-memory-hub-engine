@@ -67,6 +67,7 @@ const ESTADO_UI: Record<RecordState, { kind: TagKind; glyph: string; strike?: bo
   backed: { kind: "info", glyph: "↻" },
   verified: { kind: "ok", glyph: "✓" },
   disputed: { kind: "warn", glyph: "!" },
+  superseded: { kind: "muted", glyph: "⤳", strike: true },
   debunked: { kind: "danger", glyph: "✕", strike: true },
 };
 

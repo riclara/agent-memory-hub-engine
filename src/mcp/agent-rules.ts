@@ -44,6 +44,8 @@ const STATE_HINTS: Record<RecordState, string> = {
   backed: "corroborated by independent uses. Safe to assert.",
   verified: "corroborated by independent uses. Safe to assert.",
   disputed: "two sources disagree. Show both sides and do not pick one.",
+  superseded:
+    "outdated: replaced by a newer record. Do not assert it as current; mention it only as history.",
   debunked: "retracted. Never assert it.",
 };
 

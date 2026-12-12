@@ -215,7 +215,7 @@ export interface SearchParams {
   embedding: Float32Array;
   /** Filtro por tipo (solo capa records). */
   tipos?: RecordType[];
-  /** Filtro por estado; default: todos menos debunked. */
+  /** Filtro por estado; default: todos menos debunked y superseded. */
   estados?: RecordState[];
   limite: number;
   /**
@@ -529,7 +529,7 @@ export class PgMemoryRepository implements MemoryRepository {
     }>(
       `SELECT id, 1 - (embedding <=> $1::vector) AS sim, text, keywords, created_at
        FROM records
-       WHERE state <> 'debunked'
+       WHERE state NOT IN ('debunked', 'superseded')
          AND embedding <=> $1::vector <= $2
        ORDER BY embedding <=> $1::vector
        LIMIT $3`,
@@ -626,7 +626,8 @@ export class PgMemoryRepository implements MemoryRepository {
         `maxVectorOnly inválido en SearchParams: ${String(maxVecOnly)}`,
       );
     }
-    // Filtros dinámicos: estado (default excluye debunked) y tipo.
+    // Filtros dinámicos: estado (default excluye debunked y superseded =
+    // solo vigentes) y tipo.
     // Los valores vienen validados contra los enums fijos del dominio
     // (RECORD_STATES/RECORD_TYPES), así que inlinearlos es seguro; el
     // binding de arrays de enum en PGlite no es confiable.
@@ -635,7 +636,9 @@ export class PgMemoryRepository implements MemoryRepository {
       const list = params.estados.map((e) => `'${e}'`).join(", ");
       conds.push(`state IN (${list})`);
     } else {
-      conds.push(`state <> 'debunked'`);
+      // Gap 2.3: `superseded` no es vigente (como `debunked`), pero se puede
+      // consultar con el filtro explícito `estados`.
+      conds.push(`state NOT IN ('debunked', 'superseded')`);
     }
     if (params.tipos && params.tipos.length > 0) {
       const list = params.tipos.map((t) => `'${t}'`).join(", ");
@@ -1087,9 +1090,10 @@ export class PgMemoryRepository implements MemoryRepository {
       const list = filters.estados.map((e) => `'${e}'`).join(", ");
       conds.push(`state IN (${list})`);
     } else {
-      // ui-spec: `debunked` solo se muestra con filtro explícito. Sin el
-      // filtro de estado, se excluye por defecto (P1 review H7).
-      conds.push(`state <> 'debunked'`);
+      // ui-spec: `debunked`/`superseded` solo se muestran con filtro
+      // explícito (por defecto, vigentes). Sin filtro de estado, se excluyen
+      // ambos (P1 review H7 + gap 2.3).
+      conds.push(`state NOT IN ('debunked', 'superseded')`);
     }
     if (filters.tipos && filters.tipos.length > 0) {
       const list = filters.tipos.map((t) => `'${t}'`).join(", ");

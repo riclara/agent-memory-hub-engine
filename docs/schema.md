@@ -16,7 +16,7 @@ CREATE TYPE record_type AS ENUM
   ('fact', 'event', 'instruction', 'preference', 'decision', 'link');
 
 CREATE TYPE record_state AS ENUM
-  ('learning', 'backed', 'verified', 'disputed', 'debunked');
+  ('learning', 'backed', 'verified', 'disputed', 'superseded', 'debunked');
 
 CREATE TYPE job_kind AS ENUM ('curate', 'reindex', 'validate');
 CREATE TYPE job_status AS ENUM ('queued', 'running', 'done', 'failed');
@@ -255,8 +255,10 @@ CREATE INDEX rec_state_idx ON records (state) WHERE state <> 'debunked';
 ```
 
 Notas:
-- El search default excluye `debunked` (filtro de aplicación + índice
-  parcial).
+- El search default excluye `debunked` y `superseded` (filtro de aplicación
+  + índice parcial). `superseded` (015, gap 2.3) = reemplazado por un record
+  más nuevo; `debunked` = falso/retirado. Se pueden consultar con el filtro
+  explícito `estados`.
 - **006 — FTS sin acentos (P2-10)**: la columna generada `tsv_fold`
   pliega acentos con `amh_unaccent(text)` (wrapper `IMMUTABLE` de
   `unaccent('unaccent'::regdictionary, $1)`; la forma de 2 args del
@@ -477,13 +479,13 @@ RRF en SQL (k=60, como NapMem):
 WITH vec AS (
   SELECT id, row_number() OVER (ORDER BY embedding <=> $1) AS r
   FROM records
-  WHERE state <> 'debunked' /* + filtros tipos/estados */
+  WHERE state NOT IN ('debunked', 'superseded') /* + filtros tipos/estados */
   LIMIT 50
 ),
 kw AS (
   SELECT id, row_number() OVER (ORDER BY tsv_rank DESC) AS r
   FROM records_ts_rank($1)  -- ts_rank sobre tsv_fold + tsquery plegado (006)
-  WHERE state <> 'debunked'
+  WHERE state NOT IN ('debunked', 'superseded')
   LIMIT 50
 )
 SELECT r.id, sum(1.0 / (60 + coalesce(v.r, 999) + coalesce(k.r, 999))) AS score

@@ -204,7 +204,7 @@ const TOOLS: readonly ToolSpec[] = [
   tool({
     name: "set_state",
     description:
-      "Cambia el estado epistémico con justificación obligatoria (auditada). Reactivar desde debunked exige justificación.",
+      "Cambia el estado epistémico con justificación obligatoria (auditada). Reactivar desde debunked/superseded exige justificación.",
     schema: z.object({
       id: z.string(),
       estado: en(RECORD_STATES),
@@ -246,7 +246,7 @@ const TOOLS: readonly ToolSpec[] = [
   tool({
     name: "search",
     description:
-      "Búsqueda híbrida (pgvector + FTS, RRF k=60). Capa records|raw|all (grafo primero). debunked excluido salvo filtro explícito.",
+      "Búsqueda híbrida (pgvector + FTS, RRF k=60). Capa records|raw|all (grafo primero). debunked/superseded excluidos salvo filtro explícito.",
     schema: z.object({
       query: z.string(),
       capa: en(SEARCH_CAPAS).optional(),

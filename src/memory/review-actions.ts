@@ -235,7 +235,7 @@ export interface ResolveContradictionInput {
 async function moveTo(
   repo: MemoryRepository,
   recordId: string,
-  to: "backed" | "disputed" | "debunked",
+  to: "backed" | "disputed" | "superseded" | "debunked",
   actor: string,
   why: string,
 ): Promise<boolean> {
@@ -318,11 +318,11 @@ export async function resolveContradiction(
             note: why,
           });
         }
-        await moveTo(repo, other, "debunked", actor, why);
+        await moveTo(repo, other, "superseded", actor, why);
       }
       resumen = `Elegiste ${label(keepId)}: queda como correcto (backed) y se retiró ${others
         .map(label)
-        .join(", ")} (debunked, relación supersedes).`;
+        .join(", ")} (superseded, relación supersedes).`;
       break;
     }
     case "retire": {

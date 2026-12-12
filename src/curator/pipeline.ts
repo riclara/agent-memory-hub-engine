@@ -1404,7 +1404,10 @@ async function prepareDistilled(
       ops.push({
         op: "transition",
         recordId: top.id,
-        to: "debunked",
+        // Gap 2.3: el record viejo NO es falso; es reemplazado. `superseded`
+        // conserva la historia sin hacerlo pasar por refutado (antes
+        // `debunked` mezclaba «viejo» con «falso»).
+        to: "superseded",
         justification:
           "superseded por el record nuevo (dictamen supersede de confianza alta)",
       });
