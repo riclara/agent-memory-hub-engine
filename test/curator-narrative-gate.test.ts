@@ -225,3 +225,40 @@ describe("ventana narrativa determinista (E2E dic2026)", () => {
     expect(a).toHaveLength(4);
   });
 });
+
+describe("presupuesto de caracteres — evidencia del profile (etapa 8)", () => {
+  // 2ª incidencia de `curador LLM: timeout HTTP` (dic 2026): el payload de
+  // refreshProfile creció sin tope con la memoria (profile + todos los
+  // tracks + 50 records) y el timeout HTTP de 180 s cayó exacto. La
+  // evidencia ahora se recorta por `config.curator.batch_chars`.
+  it("el mock recibe menos records si el presupuesto se agota", async () => {
+    for (let i = 0; i < 5; i += 1) {
+      await insertRecordWithState(`record ${i} ${"x".repeat(800)}`, "learning");
+    }
+    const { resumen } = await runCurator(
+      { ...deps(), batchChars: 2_000 },
+      { tareas: ["profile"] },
+    );
+    expect(resumen.profile_refrescado).toBe(true);
+    const received = llm.profileCalls.at(-1)!;
+    // Piso de 4000 chars (aunque batchChars sea menor): entran ~4 de 5.
+    expect(received.length).toBeGreaterThan(0);
+    expect(received.length).toBeLessThan(5);
+  });
+
+  it("los tracks tienen prioridad sobre los records", async () => {
+    const cur = new CuratorStore(store.pg as unknown as SqlExecutor);
+    await cur.insertTrack({
+      id: crypto.randomUUID(),
+      titulo: "Track largo",
+      resumen: "R".repeat(300),
+      narrativa: "",
+      embedding: null,
+    });
+    // Record que NO entra en lo que queda después del track.
+    await insertRecordWithState("y".repeat(6_000), "learning");
+    await runCurator({ ...deps(), batchChars: 5_000 }, { tareas: ["profile"] });
+    expect(llm.profileTrackCalls.at(-1)).toHaveLength(1);
+    expect(llm.profileCalls.at(-1)).toHaveLength(0);
+  });
+});

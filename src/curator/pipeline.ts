@@ -586,6 +586,33 @@ export function splitByChars<T extends { text: string }>(
   return out;
 }
 
+/**
+ * Recorta una lista por PRESUPUESTO DE CARACTERES acumulando desde el
+ * frente y cortando en el primer ítem que no entre (no se salta ítems
+ * grandes para meter ítems chicos: el orden de la lista es semántico —
+ * en la evidencia del profile es `updated_at DESC`, así que lo que se
+ * descarta es lo más viejo).
+ *
+ * `charsOf` debe medir lo que el ítem cuesta en el JSON del prompt
+ * (incluyendo sus claves), no solo el texto, para que el presupuesto
+ * sea realista.
+ */
+export function recortarPorPresupuesto<T>(
+  items: readonly T[],
+  charsOf: (item: T) => number,
+  presupuesto: number,
+): { kept: T[]; usados: number; descartados: number } {
+  const kept: T[] = [];
+  let usados = 0;
+  for (const item of items) {
+    const n = charsOf(item);
+    if (usados + n > presupuesto) break;
+    kept.push(item);
+    usados += n;
+  }
+  return { kept, usados, descartados: items.length - kept.length };
+}
+
 const DEFAULT_BATCH_CHARS = 24_000;
 
 async function runBatchLoop(
@@ -2048,13 +2075,44 @@ async function runProfile(
   const tracks = await cur.listTracksLite();
   const records = await cur.listRecordsForCurator(50);
 
+  // Presupuesto de caracteres para la evidencia (misma filosofía que los
+  // sub-lotes de destilado, dic 2026): `refreshProfile` era el ÚNICO paso
+  // del curador sin acotar — su payload crecía con la memoria (profile +
+  // TODOS los tracks + 50 records ≈ 40–50 KB) y el timeout HTTP caía
+  // exacto (medido: 180 s de `curator LLM: timeout HTTP`, job c6dd962c).
+  // Prioridad: tracks (el profile se revisa a partir de la capa media),
+  // después records con lo que quede. Ambas listas vienen ordenadas
+  // `updated_at DESC`, así que lo que se descarta es lo más viejo — el
+  // profile_actual conserva ese contexto de largo plazo.
+  const presupuesto = Math.max(
+    (deps.batchChars ?? DEFAULT_BATCH_CHARS) - (current?.content.length ?? 0),
+    4_000, // piso: la evidencia nunca se queda en cero
+  );
+  const tracksRec = recortarPorPresupuesto(
+    tracks,
+    (t) => JSON.stringify({ titulo: t.titulo, resumen: t.resumen }).length,
+    presupuesto,
+  );
+  const recordsRec = recortarPorPresupuesto(
+    records,
+    (r) => JSON.stringify(r).length,
+    presupuesto - tracksRec.usados,
+  );
+  if (tracksRec.descartados > 0 || recordsRec.descartados > 0) {
+    console.warn(
+      `[amh] curador: profile recortado por presupuesto ` +
+        `(${presupuesto} chars): ${tracksRec.descartados} track(s) y ` +
+        `${recordsRec.descartados} record(s) descartados (los más viejos)`,
+    );
+  }
+
   const texto = await llm.refreshProfile(
     current?.content ?? null,
     // Etapa 8 v2: el profile se REVISA a partir de los tracks (capa
     // media), no se regenera desde los records crudos.
-    tracks.map((t) => ({ titulo: t.titulo, resumen: t.resumen })),
+    tracksRec.kept.map((t) => ({ titulo: t.titulo, resumen: t.resumen })),
     // P2-11: el input lleva state (learning = tentativo en el prompt).
-    records.map((r) => ({
+    recordsRec.kept.map((r) => ({
       id: r.id,
       text: r.text,
       type: r.type as RecordType,

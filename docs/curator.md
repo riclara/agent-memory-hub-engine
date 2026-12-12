@@ -319,6 +319,19 @@ chars y la versión se descartó; ahora escribe ~5.8k). Si la salida no
 valida (longitud/formato), se descarta y queda la versión anterior
 (`profile_history.valid=false`, D7/schema §10).
 
+**Presupuesto de la evidencia (dic 2026, 2ª incidencia)**: la latencia del
+LLM crece superlineal con el prompt y `refreshProfile` era el único paso del
+curador **sin acotar** — su payload crecía con la memoria (profile actual +
+TODOS los tracks + 50 records ≈ 40–50 KB) y el timeout HTTP caía exacto
+(medido: `curador LLM: timeout HTTP` a los 180 s justos después del
+checkpoint de tracks). La evidencia ahora se recorta por
+`config.curator.batch_chars` (default 24000, menos el largo del
+`profile_actual`, piso 4000): entran primero los **tracks** (el profile se
+revisa a partir de la capa media) y después los records con lo que quede;
+ambas listas están ordenadas `updated_at DESC`, así que lo que se descarta
+es lo más viejo (el `profile_actual` conserva ese contexto de largo plazo).
+Cuando se recorta se loguea cuántos tracks/records se descartaron.
+
 **Trigger**: se refresca si hay records nuevos desde `last_profile_at` **o**
 si los tracks se movieron después de la última pasada de profile (la capa
 media cambió → el profile conviene revisarla).
