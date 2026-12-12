@@ -171,6 +171,10 @@ erDiagram
         text state
         vector embedding
         text_array keywords
+        timestamptz t_valid
+        timestamptz t_invalid
+        int access_count
+        timestamptz last_accessed_at
     }
     record_sources {
         uuid record_id FK
@@ -318,13 +322,18 @@ Puntos que se rompen si se tocan sin cuidado:
 
 ```mermaid
 flowchart TD
-    Q["search (query, capa, limite)"] --> EMB["embed(query)"]
+    Q["search (query, capa, limite, asOf?)"] --> EMB["embed(query)"]
     EMB --> V["rama vectorial<br/>pgvector, 50 candidatos"]
     Q --> FTS["rama texto<br/>tsvector + unaccent, 50 candidatos"]
     V --> RRF["fusion RRF (k=60)"]
     FTS --> RRF
-    RRF --> FILT["filtro: estado, capa, tipo, origen"]
-    FILT --> HITS["hits con score + rama de origen"]
+    RRF --> FILT["filtro: vigencia (excluye debunked+superseded;<br/>disputed de-priorizado) · capa · tipo · origen"]
+    FILT --> TEMP{"¿asOf?"}
+    TEMP -->|"sí"| WINDOW["ventana event-time:<br/>t_valid <= asOf < t_invalid"]
+    TEMP -->|"no"| HITS["hits con score + rama de origen"]
+    WINDOW --> HITS
+    HITS --> REF["refuerzo: access_count += 1<br/>(best-effort, gap 2.7)"]
+    REF --> HITS
     HITS -->|"si config.search.rerank"| RR["cross-encoder<br/>re-puntua top-N y corta"]
     RR --> HITS
     HITS --> G["get (id)"]
@@ -349,6 +358,14 @@ la narrativa. Ese es el "navegar la pirámide" de NapMem. `search` tiene que
 ser barato (lo llama un agente en cada turno) y los raws no recuperan bien
 (§1.4 de [`proposito.md`](proposito.md)); por eso la búsqueda vive en la capa
 de records y no en la de raws.
+
+Retrieve consciente de validez (v0.5.0): por defecto devuelve **solo
+vigentes** (excluye `debunked` y `superseded`) y de-prioriza `disputed`
+(×0,5 en el orden, sigue visible). Con `asOf` (ISO 8601) consulta el
+**event-time**: lo que regía en ese instante, incluyendo `superseded` de
+entonces (`t_valid <= asOf < t_invalid`). El refuerzo (`access_count`,
+`last_accessed_at`) se actualiza al devolver hits; `config.search.
+recency_weight` (off por defecto) puede de-priorizar lo viejo/nunca accedido.
 
 ---
 
@@ -376,7 +393,8 @@ sequenceDiagram
         P->>LLM: 4a extracción (raws → candidatos, SIN ver la memoria)
         P->>ST: contexto dirigido (top-3 vecinos por candidato, piso 0.5)
         P->>LLM: 4b grounding (candidato vs contexto → store/skip/merge/update)
-        P->>DEC: dictamen Jev para los no cortocircuitados<br/>duplicate + contradiction + corroboration + supersede
+        P->>LLM: verificación de fidelidad (1 por lote) → no-fiel va a revisión
+        P->>DEC: dictamen Jev para los no cortocircuitados<br/>duplicate + contradiction + corroboration + supersede<br/>(el auto-skip consulta contradiction/supersede antes de descartar)
         P->>P: embed candidatos + armar ops
         end
         rect rgb(235,255,235)
@@ -396,8 +414,8 @@ Etapas y cuándo corren:
 
 | etapa | qué hace | puede saltarse si… |
 |---|---|---|
-| `destilar` | destilación progresiva: 4a extracción (raws → candidatos) + 4b grounding (contexto dirigido → store/skip/merge/update) | no hay raws nuevos |
-| `reconciliar` | dictámenes contra el candidato más similar (decisiones) | no hay candidatos similares |
+| `destilar` | destilación progresiva: 4a extracción (raws → candidatos) + 4b grounding (contexto dirigido → store/skip/merge/update) + verificación de fidelidad por lote (no-fiel → revisión) | no hay raws nuevos |
+| `reconciliar` | dictámenes contra el candidato más similar (decisiones); los records sin señal fuerte se enlazan al vecino como `related` | no hay candidatos similares |
 | `estados` | promueve/degradar según corroboración y feedback | no hay cambios |
 | `tracks` | consolidación incremental: los records nuevos desde el checkpoint se juzgan contra su vecindario dirigido de tracks (update/create/skip, ≤20 tracks) | no hay records nuevos desde `last_tracks_at` |
 | `profile` | revisa identidad y preferencias desde los tracks + records frescos (≤8 KB) | no hay records nuevos ni los tracks se movieron |
@@ -405,6 +423,18 @@ Etapas y cuándo corren:
 Detalles que existen por bugs medidos (no tocar sin leer el comentario en el
 código):
 
+- **Verificación de fidelidad (gap 2.2, v0.5.0)**: la provenance valida que los
+  `raw_ids` existan; la fidelidad valida que el **contenido** se siga del raw.
+  Una llamada por lote (`verificarFidelidad`); lo no-fiel entra como
+  `learning` + revisión `low_confidence` (no se descarta). Config
+  `curator.fidelity_check` (ausente = on).
+- **Auto-skip consciente (gap 2.1)**: antes de descartar un duplicado de
+  confianza media por similitud, consulta los dictámenes de
+  `contradiction`/`supersede` del mismo par (ya cacheados con
+  `decideTriplet`). Solo salta si es duplicado **y** no hay conflicto alto.
+- **Links asociativos (gap 2.8)**: un record que entra sin señal fuerte se
+  enlaza al vecino más similar como `related` (no afirma verdad; un link por
+  record). Ver §8 y `schema.md`.
 - **`makeJudge`**: pide los cuatro dictámenes de un par en **una** llamada
   cuando el provider soporta `decideTriplet`, y los cachea. Sin eso, la
   cascada costaba 2,6 llamadas por record.
@@ -495,8 +525,20 @@ stateDiagram-v2
     learning --> debunked: refutado
     backed --> debunked: refutado
     verified --> debunked: refutado
+    learning --> superseded: llega un record más nuevo
+    backed --> superseded: llega un record más nuevo
+    verified --> superseded: llega un record más nuevo
+    disputed --> superseded: llega un record más nuevo
+    superseded --> verified: reactivación (el nuevo era falso)
+    superseded --> debunked: el nuevo era falso
     debunked --> learning: reactivación (con justificación)
     debunked --> disputed: nueva evidencia
+    debunked --> superseded: corrección (no era falso, era viejo)
+    note right of superseded
+        Viejo, NO falso: deja de ser
+        vigente pero se conserva como
+        historial (t_invalid).
+    end note
     note right of debunked
         Nunca se borra: queda visible
         con su historia y su motivo.
@@ -506,8 +548,14 @@ stateDiagram-v2
 Toda transición pasa por `setState`/`resolveReview` con:
 `record_state_changes` (actor, motivo, estado anterior), validación de la
 matriz **dentro** de la transacción, y justificación obligatoria. La
-reactivación desde `debunked` existe a propósito: refutar es una hipótesis,
-no una lápida.
+reactivación desde `debunked`/`superseded` existe a propósito: refutar es una
+hipótesis, no una lápida, y un «viejo» puede volver si el reemplazo resultó
+falso.
+
+`superseded` (gap 2.3, v0.5.0) separa **viejo** de **falso**: el curador lo
+aplica cuando un record es reemplazado por uno más nuevo (relación
+`supersedes`, con `t_invalid` seteado); `debunked` queda para lo refutado.
+Antes ambos compartían `debunked` y se perdía la diferencia.
 
 ---
 

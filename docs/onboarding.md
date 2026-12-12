@@ -371,7 +371,7 @@ instead of inventing it.
 
 Los nombres `search`, `get`, `remember`, `capture`, `feedback`, `list_tracks` y
 `read`, los `tipo` (`fact`/`event`/`instruction`/`preference`/`decision`/`link`)
-y los estados `learning`/`backed`/`verified`/`disputed`/`debunked` son los
+y los estados `learning`/`backed`/`verified`/`disputed`/`superseded`/`debunked` son los
 reales del contrato (`src/mcp/tools.ts` y `src/memory/types.ts`): el bloque
 se **genera** de ahí, así que no se desactualiza cuando cambia el contrato.
 

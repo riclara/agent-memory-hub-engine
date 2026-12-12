@@ -73,7 +73,10 @@ Filtros siempre por querystring (links, sin JS):
    Si hay 0, se muestra "nada pendiente" en una línea.
 2. **Profile**: render MD (colapsable si es largo).
 3. **Topic tracks**: tarjetas con título, resumen, links.
-4. **Records recientes**: últimas N records con badge de estado/tipo.
+4. **Records recientes**: últimas N records con badge de estado/tipo. Los
+   badges cubren los 6 estados (incluye `superseded` ⤳, v0.5.0); el listado
+   por defecto excluye `debunked` y `superseded` (vigentes) y se ven con
+   `?estado=` explícito.
 
 ### Estado / puesta en marcha (`/ui/estado`)
 

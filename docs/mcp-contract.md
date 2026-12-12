@@ -28,17 +28,22 @@
 
 ## Matriz de transiciones de estado (D9)
 
-| desde \ hacia | learning | backed | verified | disputed | debunked |
-|---|---|---|---|---|---|
-| `learning`   | — | ✅ | ✅ | ✅ | ✅ |
-| `backed`     | ✅ | — | ✅ | ✅ | ✅ |
-| `verified`   | ✅ | ✅ | — | ✅ | ✅ |
-| `disputed`   | ✅ | ✅ | ✅ | — | ✅ |
-| `debunked`   | ✅* | ✅* | ✅* | ✅* | — |
+| desde \ hacia | learning | backed | verified | disputed | superseded | debunked |
+|---|---|---|---|---|---|---|
+| `learning`   | — | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `backed`     | ✅ | — | ✅ | ✅ | ✅ | ✅ |
+| `verified`   | ✅ | ✅ | — | ✅ | ✅ | ✅ |
+| `disputed`   | ✅ | ✅ | ✅ | — | ✅ | ✅ |
+| `superseded` | ✅* | ✅* | ✅* | ✅* | — | ✅ |
+| `debunked`   | ✅* | ✅* | ✅* | ✅* | ✅* | — |
 
-\* Reactivación desde `debunked` exige `justificacion` no vacía y queda
-auditada en `record_state_changes`. El resto de transiciones también se
+\* Reactivación desde `debunked`/`superseded` exige `justificacion` no vacía y
+queda auditada en `record_state_changes`. El resto de transiciones también se
 audita (actor + justificación).
+
+`superseded` (v0.5.0, gap 2.3) = **viejo** (reemplazado por un record más
+nuevo), distinto de `debunked` = **falso**. Ambos se excluyen del retrieve por
+defecto y se consultan con el filtro `estados` o con `as_of`.
 
 ---
 
@@ -142,7 +147,7 @@ Cambia el estado epistémico con justificación obligatoria.
 ```json
 {
   "id": "uuid",
-  "estado": "learning|backed|verified|disputed|debunked",
+  "estado": "learning|backed|verified|disputed|superseded|debunked",
   "justificacion": "string, obligatoria, no vacía"
 }
 ```
@@ -216,7 +221,8 @@ Búsqueda híbrida (pgvector + FTS, RRF k=60, D5).
   "query": "string, obligatoria",
   "capa": "records|raw|all",        // default "records"
   "tipos": ["record_type"],          // solo aplica a capa records
-  "estados": ["record_state"],       // default: todos menos debunked
+  "estados": ["record_state"],       // default: todos menos debunked y superseded
+  "as_of": "ISO 8601 opcional",      // v0.5.0: estado válido en ese instante (event-time)
   "limite": 10                       // default 10, máx 50
 }
 ```
@@ -237,7 +243,9 @@ Búsqueda híbrida (pgvector + FTS, RRF k=60, D5).
       "keywords": ["..."],
       "provenance": ["uuid-raw", ...],
       "relaciones": [
-        { "kind": "contradicts", "id": "uuid", "estado": "disputed" }
+        { "kind": "contradicts", "id": "uuid", "estado": "disputed" },
+        // kind ∈ supports | contradicts | supersedes | merged_into | related
+        // `related` (v0.5.0) = link asociativo neutro: NO afirma verdad.
       ]
     }
   ]

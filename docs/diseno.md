@@ -101,19 +101,23 @@ Cada record lleva un **estado** que expresa su nivel de confianza:
 | `backed` | Corroborado por evidencia adicional / múltiples fuentes |
 | `verified` | Validado (por el curador o por un humano) |
 | `disputed` | Evidencia contradictoria detectada; se conservan ambas caras |
-| `debunked` | Refutado; se conserva pero sale del retrieval por defecto |
+| `superseded` | Reemplazado por un record más nuevo (viejo, NO falso); sale del retrieval por defecto (v0.5.0) |
+| `debunked` | Refutado/falso; se conserva pero sale del retrieval por defecto |
 
 - **Transiciones**: las setea el curador (en su corrida de schedule) al
   reconciliar (ej: nueva evidencia contradictoria → `disputed`), y los
   agentes/humanos vía herramienta MCP (`set_state` con justificación +
   provenance).
-- **Nunca borrar**: `debunked` se conserva (provenance e histórico);
-  el retrieval por defecto excluye `debunked` e incluye los demás.
+- **Nunca borrar**: `debunked` y `superseded` se conservan (provenance e
+  histórico); el retrieval por defecto excluye ambos (solo vigentes) y
+  de-prioriza `disputed` (sigue visible). El intervalo de validez
+  (`t_valid`/`t_invalid`) permite consultar `as_of`.
 - **Disputed es visible**: si un search devuelve records `disputed`, se
   retornan ambas versiones marcadas, para que el agente sepa del gap en
   vez de elegir un bando en silencio (idea central de Hex KE).
-- Opcional fase 2: tracking de uso (cuándo/cuánto se retrievió cada record)
-  como señal de confianza, igual que Hex.
+- Tracking de uso (v0.5.0, gap 2.7): `access_count`/`last_accessed_at`
+  refuerzan lo recuperado; `config.search.recency_weight` (off por defecto)
+  de-prioriza lo viejo/nunca accedido, sin borrar.
 
 ### D10. Superficie de herramientas MCP (resuelve P5)
 Síntesis: **NapMem** aporta la navegación granular con provenance;
@@ -135,8 +139,9 @@ Síntesis: **NapMem** aporta la navegación granular con provenance;
 
 **Lectura — navegación descendente:**
 - `search(query, {tipos, estados, layer: records|raw|all, limit})` →
-  híbrido RRF; excluye `debunked` por defecto; `disputed` retorna ambas
-  caras marcadas. Cada hit trae `id, tipo, estado, texto, keywords,
+  híbrido RRF; excluye `debunked` y `superseded` por defecto; `disputed`
+  retorna ambas caras marcadas (de-priorizado en el orden); `as_of` consulta
+  el estado vigente en un instante. Cada hit trae `id, tipo, estado, texto, keywords,
   refs_provenance`.
 - `get(id)` → record completo + evidencia raw enlazada (provenance).
 - `read(track_id | "profile")` → capa narrativa alta.

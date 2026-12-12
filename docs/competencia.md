@@ -299,7 +299,7 @@ Ningún competidor tiene esto. Es gobernanza epistémica, no enterprise RBAC.
 ### 4.4 Estados de verdad con auditoría obligatoria
 
 `learning → backed → verified` (solo con ≥2 corroboraciones independientes),
-más `disputed` y `debunked`. La matriz de transiciones se valida **dentro** de
+más `disputed`, `superseded` y `debunked`. La matriz de transiciones se valida **dentro** de
 la transacción y cada cambio exige justificación y deja actor + motivo en
 `record_state_changes`. Desrefutar es posible y queda auditado.
 

@@ -123,7 +123,7 @@ Secciones con layout propio.
 
 | Archivo | Estado |
 |---|---|
-| `src/ui/css.ts` (`UI_CSS`) | ✅ Port del `styles.css` del prototipo: tokens + secciones 2–20 adaptadas (sin muestrario). Los `badge-estado-*` se reconvirtieron en `.tag--*` (learning→muted, backed→info, verified→ok, disputed→warn, debunked→danger+strike). |
+| `src/ui/css.ts` (`UI_CSS`) | ✅ Port del `styles.css` del prototipo: tokens + secciones 2–20 adaptadas (sin muestrario). Los `badge-estado-*` se reconvirtieron en `.tag--*` (learning→muted, backed→info, verified→ok, disputed→warn, superseded→muted+strike, debunked→danger+strike). |
 | `src/ui/components.tsx` | ✅ Componentes del atomic design (Hono JSX) que devuelven strings escapados: átomos (`btn`, `tag`/`estadoTag`, `chip`/`tipoChip`, `field`, `check`, `checksGroup`, `glyph`, `brand`), moléculas (`note`, `flash`, `help`, `fold`, `facts`, `stats`, `kvList`, `empty`, `codeBlock`), organismos (`form`, `formRow`, `section`, `panel`, `tableStack`, `td`). |
 | `src/ui/render.ts` | ✅ `layout()` con `.topbar` + `.page`; `layoutAuth()` para fuera de sesión; `errorPage()`/`loginPage()` con `.note`/`.auth__card`. |
 | `src/ui/views.ts` | ✅ Todas las vistas recompuestas con los componentes (banners→`.note`, count-pill→`section__count`/`stats`, filtros→`.form--row`, revisión→paneles+`btn`, config→`field`/`check`/`fold`, estado→`step` con tags). |

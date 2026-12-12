@@ -239,8 +239,8 @@ antes de insertarse.
 
 - **Gate narrativo (P2-11)**: la capa narrativa usa
   `learning|backed|verified` (`CURATOR_NARRATIVE_STATES` en
-  `CuratorStore.listRecordsForCurator`); **`disputed` y `debunked`
-  quedan fuera** — un record en disputa no se afirma. `learning` sigue
+  `CuratorStore.listRecordsForCurator`); **`disputed`, `superseded` y
+  `debunked` quedan fuera** — un record en disputa o viejo no se afirma. `learning` sigue
   incluido (es el estado normal de alta) pero se manda al LLM con su
   `state` y el prompt lo instruye como **tentativo**: no presentarlo
   como hecho verificado; ante conflicto entre records, reflejar la
