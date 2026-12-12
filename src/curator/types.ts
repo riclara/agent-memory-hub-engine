@@ -161,13 +161,33 @@ export interface GroundDecision {
   target_id: string | null;
 }
 
-export interface TrackProposal {
-  /** Id de track existente a actualizar; null = crear uno nuevo. */
-  id: string | null;
+/**
+ * Track con texto completo: unidad del contexto dirigido de la consolidación
+ * incremental de tracks (etapa 7 v2, dic 2026). El mismo patrón que
+ * `DistillContextRecord` en 4b: el LLM juzga cada record nuevo contra SU
+ * vecindario de tracks (top-K por embedding), no contra los 20 completos.
+ */
+export interface TrackContextRecord {
+  id: string;
   titulo: string;
   resumen: string;
   narrativa: string;
-  record_ids: string[];
+}
+
+/**
+ * Dictamen por record de la consolidación incremental de tracks (etapa 7
+ * v2): `indice` 0-based sobre el array de records que se pasó a
+ * `groundTracks`. `track_id` debe ser un id del contexto cuando la acción
+ * es "update"; el pipeline lo valida y degrada a "skip" si no lo es
+ * (prohibido inventar ids — misma regla que 4b).
+ */
+export interface TrackDictamen {
+  indice: number;
+  accion: "update" | "create" | "skip";
+  track_id: string | null;
+  titulo: string;
+  resumen: string;
+  narrativa: string;
 }
 
 /**
@@ -216,17 +236,36 @@ export interface CuratorLLMProvider {
     context: DistillContextRecord[],
     opts?: ProviderCallOptions,
   ): Promise<GroundDecision[]>;
-  /** Etapa 7: consolidar records en topic tracks (≤20). */
-  consolidateTracks(
-    records: CuratorRecordInput[],
-    existing: { id: string; titulo: string; resumen: string }[],
+  /**
+   * Etapa 7 v2 (consolidación incremental de tracks, dic 2026): para cada
+   * record NUEVO desde el último checkpoint, decidir update/create/skip
+   * contra los tracks YA curados relacionados (`context`: el vecindario
+   * dirigido por embedding, top-K con texto completo). Reemplaza a
+   * `consolidateTracks` (monolítico: 100 records + los 20 tracks en una
+   * sola llamada — payloads de 50–85 KB que con un reasoning model
+   * superaban el timeout HTTP). Mismo patrón que `ground` (4b).
+   */
+  groundTracks(
+    candidates: {
+      texto: string;
+      tipo: RecordType | null;
+      state: string;
+    }[],
+    context: TrackContextRecord[],
     opts?: ProviderCallOptions,
-  ): Promise<TrackProposal[]>;
-  /** Etapa 8: refrescar profile bajo budget. */
+  ): Promise<TrackDictamen[]>;
+  /**
+   * Etapa 8 v2 (profile a partir de tracks, dic 2026): REVISA el profile
+   * existente a la luz de los tracks (capa media) + records frescos, bajo
+   * presupuesto de largo. No regenera desde cero (NapMem: "each refresh
+   * revises the existing profile under a length budget").
+   */
   refreshProfile(
     current: string | null,
+    tracks: { titulo: string; resumen: string }[],
     records: CuratorRecordInput[],
     opts?: ProviderCallOptions,
+    maxChars?: number,
   ): Promise<string>;
 }
 

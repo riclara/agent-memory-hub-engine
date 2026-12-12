@@ -7,7 +7,6 @@ export {
   type CuratorDecisionKind,
   type CuratorDecisionRow,
   type DistilledRecord,
-  type TrackProposal,
   type DecisionThresholds,
   type CuratorSummary,
   type CuratorTask,

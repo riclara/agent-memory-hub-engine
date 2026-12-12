@@ -9,7 +9,8 @@ import type {
   DistilledRecord,
   GroundDecision,
   ProviderCallOptions,
-  TrackProposal,
+  TrackContextRecord,
+  TrackDictamen,
 } from "../../src/curator/types.js";
 import type { RecordType } from "../../src/memory/types.js";
 
@@ -46,14 +47,26 @@ export class MockDecisionProvider implements DecisionProvider {
 export class MockCuratorLLM implements CuratorLLMProvider {
   readonly id = "mock-llm";
   distilled: DistilledRecord[] = [];
-  trackProposals: TrackProposal[] = [];
   profileText = "profile mock";
   /** Si se define, distill() lanza (simula provider caído). */
   failDistill = false;
   distillCalls = 0;
-  /** P2-11: input recibido en cada corrida de las etapas 7–8. */
-  trackCalls: CuratorRecordInput[][] = [];
+  /**
+   * Etapa 7 v2 (consolidación incremental): input recibido en cada llamada
+   * a groundTracks() — los records del grupo + su contexto dirigido.
+   */
+  trackCalls: {
+    candidatos: { texto: string; tipo: RecordType | null; state: string }[];
+    contexto: TrackContextRecord[];
+  }[] = [];
+  /** Dictámenes programados; si está vacío, todo "skip". */
+  trackDictamenes: TrackDictamen[] = [];
+  /** Si se define, groundTracks() lanza (simula grupo que no se recupera). */
+  failTrackGroup = false;
+  /** P2-11: records recibidos en cada corrida de las etapas 7–8. */
   profileCalls: CuratorRecordInput[][] = [];
+  /** Etapa 8 v2: tracks recibidos en cada refreshProfile. */
+  profileTrackCalls: { titulo: string; resumen: string }[][] = [];
   /**
    * Grounding progresivo (etapa 4b): input recibido en cada llamada a
    * ground() — los candidatos del grupo + el contexto dirigido.
@@ -109,24 +122,42 @@ export class MockCuratorLLM implements CuratorLLMProvider {
     }));
   }
 
-  async consolidateTracks(
-    records: CuratorRecordInput[],
-    _existing?: unknown,
+  async groundTracks(
+    candidates: {
+      texto: string;
+      tipo: RecordType | null;
+      state: string;
+    }[],
+    context: TrackContextRecord[],
     opts?: ProviderCallOptions,
-  ): Promise<TrackProposal[]> {
-    void _existing;
+  ): Promise<TrackDictamen[]> {
     void opts;
-    this.trackCalls.push(records);
-    return this.trackProposals;
+    this.trackCalls.push({ candidatos: candidates, contexto: context });
+    if (this.failTrackGroup) {
+      throw new Error("provider caído (mock)");
+    }
+    if (this.trackDictamenes.length > 0) return this.trackDictamenes;
+    return candidates.map((_, i) => ({
+      indice: i,
+      accion: "skip" as const,
+      track_id: null,
+      titulo: "",
+      resumen: "",
+      narrativa: "",
+    }));
   }
 
   async refreshProfile(
     _current?: string | null,
+    tracks: { titulo: string; resumen: string }[] = [],
     records: CuratorRecordInput[] = [],
     opts?: ProviderCallOptions,
+    _maxChars?: number,
   ): Promise<string> {
     void _current;
     void opts;
+    void _maxChars;
+    this.profileTrackCalls.push(tracks);
     this.profileCalls.push(records);
     return this.profileText;
   }

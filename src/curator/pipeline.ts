@@ -42,7 +42,7 @@ import {
   type ReviewPayload,
 } from "../memory/types.js";
 import { isUuid } from "../memory/uuid.js";
-import { CuratorStore } from "./store.js";
+import { CuratorStore, type RecordLiteRow } from "./store.js";
 import {
   CURATOR_MAX_TIMEOUT_MS,
   CURATOR_TASKS,
@@ -55,7 +55,8 @@ import {
   type DecisionThresholds,
   type DistillContextRecord,
   type DistilledRecord,
-  type TrackProposal,
+  type TrackContextRecord,
+  type TrackDictamen,
 } from "./types.js";
 
 const DEFAULT_BATCH_SIZE = 20;
@@ -75,6 +76,18 @@ const GROUND_K_POR_CANDIDATO = 3;
 const GROUND_TOPE = 12;
 const DEFAULT_GROUNDING_MIN_SIMILARITY = 0.5;
 const DEFAULT_GROUNDING_CHARS = 12_000;
+
+// Consolidación incremental de tracks (etapa 7 v2, dic 2026): mismo patrón
+// que el 4b — cada record NUEVO desde el último checkpoint se juzga contra
+// su vecindario dirigido de tracks (top-K por embedding), no contra los 20
+// en una llamada monolítica. El monolito (100 records + 20 tracks, payloads
+// de 50–85 KB) superaba el timeout HTTP de 180 s con un reasoning model
+// (medido con pico-agent: 56–86 s típico, >180 s en la corrida real).
+const TRACKS_BATCH = 60;
+const TRACKS_COLD_START = 100;
+const TRACK_K = 2;
+const TRACK_TOPE = 8;
+const TRACK_NARRATIVA_MAX = 4000;
 
 export interface CuratorDeps {
   /** Instancia raíz (abre transacciones). */
@@ -1512,6 +1525,69 @@ async function runEstados(
 
 // --- Etapa 7: tracks ---
 
+/**
+ * Contexto dirigido por record para la consolidación incremental (etapa 7
+ * v2): sus tracks relacionados (top-K por embedding, texto completo), con
+ * el mismo piso de similitud que el 4b. Tracks no tienen rama FTS: el piso
+ * es el único filtro (los ajenos quedan fuera por distancia).
+ * Best-effort: una búsqueda que falla deja al record sin contexto (el LLM
+ * solo podrá create/skip) sin tumbar la corrida.
+ */
+async function contextoTracks(
+  cur: CuratorStore,
+  deps: CuratorDeps,
+  candidatos: { id: string; text: string }[],
+  signal: AbortSignal,
+): Promise<Map<string, TrackContextRecord[]>> {
+  const piso =
+    deps.groundingMinSimilarity ?? DEFAULT_GROUNDING_MIN_SIMILARITY;
+  const vecs = await deps.embeddings.embed(candidatos.map((c) => c.text));
+  const out = new Map<string, TrackContextRecord[]>();
+  for (let i = 0; i < candidatos.length; i++) {
+    throwIfAborted(signal);
+    try {
+      out.set(
+        candidatos[i].id,
+        await cur.searchTracks({
+          embedding: vecs[i],
+          limite: TRACK_K,
+          minSimilarity: piso,
+        }),
+      );
+    } catch {
+      out.set(candidatos[i].id, []);
+    }
+  }
+  return out;
+}
+
+/**
+ * Unión de contextos de un grupo (records que comparten vecindario de
+ * tracks), acotada por TRACK_TOPE y por el presupuesto de caracteres como
+ * red de seguridad ante narrativas patológicas.
+ */
+function unirContextoTracks(
+  grupo: { id: string }[],
+  contextoPorRecord: Map<string, TrackContextRecord[]>,
+  presupuesto: number,
+): TrackContextRecord[] {
+  const out: TrackContextRecord[] = [];
+  const vistos = new Set<string>();
+  let usados = 0;
+  for (const r of grupo) {
+    for (const t of contextoPorRecord.get(r.id) ?? []) {
+      if (out.length >= TRACK_TOPE) return out;
+      if (vistos.has(t.id)) continue;
+      const largo = t.titulo.length + t.resumen.length + t.narrativa.length;
+      if (out.length > 0 && usados + largo > presupuesto) continue;
+      vistos.add(t.id);
+      usados += largo;
+      out.push(t);
+    }
+  }
+  return out;
+}
+
 async function runTracks(
   deps: CuratorDeps,
   resumen: CuratorSummary,
@@ -1521,51 +1597,162 @@ async function runTracks(
   const llm = requireLLM(deps);
   const cur = new CuratorStore(deps.pg as unknown as SqlExecutor);
   const last = await cur.getCuratorState<string>(LAST_TRACKS_KEY);
-  // Trigger estilo NapMem evaluado en batch: solo si hay records
-  // nuevos/actualizados desde la última corrida de tracks.
-  if (last) {
+
+  // Entrada: cold start vs incremental (etapa 7 v2). El checkpoint es el
+  // `updated_at` del último record procesado (no now()): si el cap cortó
+  // la tanda, la próxima corrida retoma exactamente donde quedó (mismo
+  // principio que el watermark de la destilación).
+  let records: (RecordLiteRow & { updatedAt: Date })[];
+  let checkpoint: Date;
+  if (last === null) {
+    // Cold start: bootstrap con los más recientes (como el monolito viejo);
+    // el checkpoint es el más viejo de la ventana, así los records creados
+    // DURANTE la llamada al LLM no se pierden para siempre.
+    records = await cur.listRecordsMostRecent(TRACKS_COLD_START);
+    if (records.length === 0) return;
+    if (records.length === TRACKS_COLD_START) {
+      // Expansión de empates en el borde más viejo de la ventana.
+      const borde = records[records.length - 1].updatedAt;
+      records.push(
+        ...(await cur.listRecordsAt(borde, records.map((r) => r.id))),
+      );
+    }
+    checkpoint = records[records.length - 1].updatedAt;
+  } else {
+    // Trigger estilo NapMem evaluado en batch: solo si hay records
+    // nuevos/actualizados desde la última corrida de tracks.
     const nuevos = await cur.countRecordsSince(last);
     if (nuevos === 0) return;
+    records = await cur.listRecordsSince(last, TRACKS_BATCH);
+    if (records.length === TRACKS_BATCH) {
+      // Expansión de empates: la ingesta y las transiciones en masa comparten
+      // updated_at; si el cap corta en MEDIO de un grupo, el checkpoint
+      // (consultado con `>`) se saltaría el resto para siempre.
+      const borde = records[records.length - 1].updatedAt;
+      records.push(
+        ...(await cur.listRecordsAt(borde, records.map((r) => r.id))),
+      );
+    }
+    if (records.length === 0) return;
+    checkpoint = records[records.length - 1].updatedAt;
   }
-  const records = await cur.listRecordsForCurator(100);
 
-  // La ventana narrativa: lo ÚNICO que el LLM ve. Sirve para no borrar
-  // evidencia de records que no tuvo a la vista (ver update de tracks).
+  // La ventana narrativa: lo ÚNICO que el LLM ve en esta corrida. Sirve
+  // para no borrar evidencia de records que no juzgó (la fusión conserva
+  // lo que quedó fuera de la ventana).
   const ventana = new Set(records.map((r) => r.id));
-  const existing = await cur.listTracksLite();
-  const proposals = await llm.consolidateTracks(
-    // P2-11: el input lleva state (learning = tentativo en el prompt).
-    records.map((r) => ({
-      id: r.id,
-      text: r.text,
-      type: r.type as RecordType,
-      state: r.state as RecordState,
-    })),
-    existing,
-    { signal },
-  );
-  throwIfAborted(signal);
+
+  // Contexto dirigido + agrupación por vecindario de tracks (espejo del
+  // 4b: los records que comparten vecindario van a la misma llamada).
+  const contextoPorRecord = await contextoTracks(cur, deps, records, signal);
+  const grupos = new Map<string, typeof records>();
+  for (const r of records) {
+    const ctx = contextoPorRecord.get(r.id) ?? [];
+    const clave = ctx.map((t) => t.id).sort().join(",");
+    const g = grupos.get(clave);
+    if (g === undefined) grupos.set(clave, [r]);
+    else g.push(r);
+  }
+
+  // Dictámenes localizados por grupo (update/create/skip), no reescritura
+  // global. Un grupo que falla de forma persistente (chatJson agotó los
+  // reintentos) se saltea y se loguea: la corrida sigue drenando el resto
+  // (NapMem: las escrituras inválidas se revierten, no detienen al builder).
+  const presupuesto = deps.groundingChars ?? DEFAULT_GROUNDING_CHARS;
+  const updates = new Map<
+    string,
+    { titulo: string; resumen: string; narrativa: string; evidencias: string[] }
+  >();
+  const creates: {
+    titulo: string;
+    resumen: string;
+    narrativa: string;
+    evidencias: string[];
+  }[] = [];
+  for (const grupo of grupos.values()) {
+    throwIfAborted(signal);
+    const contexto = unirContextoTracks(grupo, contextoPorRecord, presupuesto);
+    let dictamenes: TrackDictamen[];
+    try {
+      dictamenes = await llm.groundTracks(
+        // P2-11: el input lleva state (learning = tentativo en el prompt).
+        grupo.map((r) => ({
+          texto: r.text,
+          tipo: r.type as RecordType,
+          state: r.state,
+        })),
+        contexto,
+        { signal },
+      );
+    } catch (err) {
+      throwIfAborted(signal); // la cancelación se propaga, no se saltea
+      console.warn(
+        `[amh] tracks: grupo salteado (${grupo.length} records): ` +
+          String(err).replace(/\s+/g, " ").slice(0, 140),
+      );
+      continue;
+    }
+    const idsContexto = new Set(contexto.map((t) => t.id));
+    for (let i = 0; i < grupo.length; i++) {
+      const dec = dictamenes.find((d) => d.indice === i);
+      if (dec === undefined) continue;
+      const r = grupo[i];
+      if (dec.accion === "update") {
+        // Prohibido inventar ids: el track_id debe figure en el contexto
+        // (misma regla que 4b); narrativa inválida → se conserva la previa.
+        if (
+          dec.track_id === null ||
+          !idsContexto.has(dec.track_id) ||
+          !dec.narrativa.trim() ||
+          dec.narrativa.length > TRACK_NARRATIVA_MAX
+        ) {
+          continue;
+        }
+        const prev = updates.get(dec.track_id);
+        updates.set(dec.track_id, {
+          titulo: dec.titulo.trim() || prev?.titulo || "",
+          resumen: dec.resumen.trim() || prev?.resumen || "",
+          narrativa: dec.narrativa,
+          evidencias: [...(prev?.evidencias ?? []), r.id],
+        });
+      } else if (dec.accion === "create") {
+        if (
+          !dec.narrativa.trim() ||
+          dec.narrativa.length > TRACK_NARRATIVA_MAX
+        ) {
+          continue;
+        }
+        creates.push({
+          titulo: dec.titulo,
+          resumen: dec.resumen,
+          narrativa: dec.narrativa,
+          evidencias: [r.id],
+        });
+      }
+      // "skip": no toca nada.
+    }
+  }
 
   // Budget duro: ≤ MAX_TRACKS en total (existentes + nuevos).
   const slots = Math.max(0, MAX_TRACKS - (await cur.countTracks()));
-  const nuevas = proposals.filter((p) => p.id === null).slice(0, slots);
-  // P2-1: dedupe por id — el LLM puede repetir el mismo track en varias
-  // propuestas; gana la última (la evidencia queda consistente con la
-  // propuesta ganadora y `tracks_actualizados` no se infla).
-  const byId = new Map<string, TrackProposal>();
-  for (const p of proposals) if (p.id !== null) byId.set(p.id, p);
-  const actualizaciones = [...byId.values()];
+  const nuevas = creates.slice(0, slots);
 
-  // Embeddings de los tracks nuevos FUERA de la tx (mismo motivo que en el
-  // lote: PGlite serializa todo con un mutex y un embed en frío son
-  // segundos de hub bloqueado).
-  const nuevasConVec: { p: TrackProposal; vec: Float32Array }[] = [];
-  for (const p of nuevas) {
-    throwIfAborted(signal);
-    const [vec] = await deps.embeddings.embed([p.narrativa]);
-    nuevasConVec.push({ p, vec });
-  }
+  // Embeddings de tracks nuevos/ACTUALIZADOS fuera de la tx (mismo motivo
+  // que en el lote: PGlite serializa todo con un mutex y un embed en frío
+  // son segundos de hub bloqueado). Los updates re-embedean: cambiar la
+  // narrativa sin re-embedear deja la búsqueda del track vieja.
+  const textos = [
+    ...nuevas.map((c) => c.narrativa),
+    ...[...updates.values()].map((u) => u.narrativa),
+  ];
+  const vecs = textos.length > 0 ? await deps.embeddings.embed(textos) : [];
   throwIfAborted(signal);
+  const nuevasConVec = nuevas.map((c, i) => ({ c, vec: vecs[i] }));
+  const updatesConVec = [...updates.entries()].map(([id, u], i) => ({
+    id,
+    u,
+    vec: vecs[nuevas.length + i],
+  }));
 
   await deps.pg.transaction(async (tx) => {
     const exec = tx as unknown as SqlExecutor;
@@ -1574,47 +1761,49 @@ async function runTracks(
     const existentes = new Set(
       (await c.listTracksLite()).map((t) => t.id),
     );
-    for (const p of actualizaciones) {
-      if (!existentes.has(p.id as string)) continue;
+    for (const { id, u, vec } of updatesConVec) {
+      if (!existentes.has(id)) continue;
       throwIfAborted(signal);
       await c.updateTrack({
-        id: p.id as string,
-        titulo: p.titulo,
-        resumen: p.resumen,
-        narrativa: p.narrativa,
+        id,
+        titulo: u.titulo,
+        resumen: u.resumen,
+        narrativa: u.narrativa,
+        embedding: vec,
       });
-      // P1-7: validar uuids del LLM antes de la query (un id no-UUID
-      // tumbaría la transacción entera) y reemplazar la evidencia.
-      const validos = await c.filterExistingRecordIds(p.record_ids ?? []);
-      // E2E dic2026: el LLM solo vio la ventana (100 records). Reemplazar
-      // la evidencia a secas borraba los links a records viejos que nunca
-      // estuvieron en el prompt: en un hub grande la evidencia se erosionaba
-      // en cada corrida. Se conserva lo que el LLM no pudo juzgar y se
-      // reemplaza el resto (su dictamen sobre lo que SÍ vio se respeta).
-      const previos = await c.listTrackEvidenceIds(p.id as string);
-      const fueraDeVentana = previos.filter((id) => !ventana.has(id));
+      // P1-7: validar uuids antes de la query (un id no-UUID tumbaría la
+      // transacción entera) y reemplazar la evidencia.
+      const validos = await c.filterExistingRecordIds(u.evidencias);
+      // E2E dic2026: el LLM solo vio la ventana (los records de esta
+      // corrida). Reemplazar la evidencia a secas borraba los links a
+      // records viejos que nunca estuvieron en el prompt: en un hub grande
+      // la evidencia se erosionaba en cada corrida. Se conserva lo que el
+      // LLM no pudo juzgar y se reemplaza el resto (su dictamen sobre lo
+      // que SÍ vio se respeta).
+      const previos = await c.listTrackEvidenceIds(id);
+      const fueraDeVentana = previos.filter((rid) => !ventana.has(rid));
       const fusion = [...new Set([...fueraDeVentana, ...validos])];
-      await c.replaceTrackEvidence(p.id as string, fusion);
+      await c.replaceTrackEvidence(id, fusion);
       resumen.tracks_actualizados += 1;
     }
-    for (const { p, vec } of nuevasConVec) {
+    for (const { c: propuesta, vec } of nuevasConVec) {
       const id = crypto.randomUUID();
       throwIfAborted(signal);
       await c.insertTrack({
         id,
-        titulo: p.titulo,
-        resumen: p.resumen,
-        narrativa: p.narrativa,
+        titulo: propuesta.titulo,
+        resumen: propuesta.resumen,
+        narrativa: propuesta.narrativa,
         embedding: vec,
       });
-      const validos = await c.filterExistingRecordIds(p.record_ids ?? []);
+      const validos = await c.filterExistingRecordIds(propuesta.evidencias);
       await c.replaceTrackEvidence(id, validos);
       resumen.tracks_actualizados += 1;
     }
     throwIfAborted(signal);
     // P0-2 (D4): los tracks también llevan embedding; sellar el índice.
     await sealIndexMeta(tx as unknown as EmbeddingPg, deps.embeddings);
-    await c.setCuratorState(LAST_TRACKS_KEY, new Date().toISOString());
+    await c.setCuratorState(LAST_TRACKS_KEY, checkpoint.toISOString());
   });
 }
 
@@ -1629,15 +1818,26 @@ async function runProfile(
   const llm = requireLLM(deps);
   const cur = new CuratorStore(deps.pg as unknown as SqlExecutor);
   const last = await cur.getCuratorState<string>(LAST_PROFILE_KEY);
-  if (last) {
+  const lastTracks = await cur.getCuratorState<string>(LAST_TRACKS_KEY);
+  // Trigger: records nuevos desde el último profile O tracks más recientes
+  // que él (etapa 8 v2: el profile sigue a la capa media — si los tracks
+  // se movieron y el profile no, se refresca aunque no haya records
+  // nuevos).
+  const tracksCambiaron =
+    lastTracks !== null && (last === null || lastTracks > last);
+  if (last !== null && !tracksCambiaron) {
     const nuevos = await cur.countRecordsSince(last);
     if (nuevos === 0) return;
   }
   const current = await cur.getProfileContent();
+  const tracks = await cur.listTracksLite();
   const records = await cur.listRecordsForCurator(50);
 
   const texto = await llm.refreshProfile(
     current?.content ?? null,
+    // Etapa 8 v2: el profile se REVISA a partir de los tracks (capa
+    // media), no se regenera desde los records crudos.
+    tracks.map((t) => ({ titulo: t.titulo, resumen: t.resumen })),
     // P2-11: el input lleva state (learning = tentativo en el prompt).
     records.map((r) => ({
       id: r.id,
@@ -1646,6 +1846,7 @@ async function runProfile(
       state: r.state as RecordState,
     })),
     { signal },
+    PROFILE_MAX_CHARS,
   );
   throwIfAborted(signal);
 

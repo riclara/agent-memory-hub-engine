@@ -28,7 +28,7 @@ import {
 } from "../src/curator/index.js";
 import { ToolError } from "../src/memory/errors.js";
 import type { SqlExecutor } from "../src/memory/repository.js";
-import type { RecordType } from "../src/memory/types.js";
+import { vecToSql, type RecordType } from "../src/memory/types.js";
 import { FakeEmbeddingProvider } from "./helpers/fake-embedding.js";
 import {
   MockCuratorLLM,
@@ -75,6 +75,25 @@ afterEach(async () => {
   await store.close();
   await rm(dataDir, { recursive: true, force: true });
 });
+
+/**
+ * Inserta un track CON embedding (la etapa 7 v2 busca el contexto dirigido
+ * por vector: un track sin embedding nunca entra en ningún contexto).
+ * `textoFuente` define el vector: usar un texto casi idéntico al de los
+ * records del test garantiza que pasen el piso de similitud.
+ */
+async function insertTrackConVec(
+  id: string,
+  narrativa: string,
+  textoFuente: string,
+): Promise<void> {
+  const [vec] = await embeddings.embed([textoFuente]);
+  await store.pg.query(
+    `INSERT INTO topic_tracks (id, title, summary, narrative, embedding)
+     VALUES ($1, 't', 's', $2, $3::vector)`,
+    [id, narrativa, vecToSql(vec)],
+  );
+}
 
 async function count(sql: string): Promise<number> {
   const res = await store.pg.query<{ n: number }>(sql);
@@ -385,15 +404,20 @@ describe("H6: estados, tracks y profile", () => {
   });
 
   it("tracks: budget duro ≤ MAX_TRACKS aunque el LLM proponga más", async () => {
-    for (let i = 0; i < 3; i++) {
+    // Etapa 7 v2: cada record nuevo dictamina create/update/skip contra su
+    // contexto dirigido; el budget de creación sigue siendo ≤ MAX_TRACKS.
+    for (let i = 0; i < MAX_TRACKS + 5; i++) {
       await service.remember({ texto: `hecho ${i}`, tipo: "fact" });
     }
-    llm.trackProposals = Array.from({ length: MAX_TRACKS + 5 }, (_, i) => ({
-      id: null,
+    // Sin tracks previos, todos los records caen en el grupo de contexto
+    // vacío → UNA llamada con MAX_TRACKS+5 dictamenes "create".
+    llm.trackDictamenes = Array.from({ length: MAX_TRACKS + 5 }, (_, i) => ({
+      indice: i,
+      accion: "create" as const,
+      track_id: null,
       titulo: `track ${i}`,
       resumen: `resumen ${i}`,
       narrativa: `narrativa ${i}`,
-      record_ids: [],
     }));
     const { resumen } = await runCurator(deps(), { tareas: ["tracks"] });
     expect(resumen.tracks_actualizados).toBe(MAX_TRACKS);
@@ -811,29 +835,30 @@ describe("H6 review: P1-6 corroboración → verified", () => {
   });
 });
 
-describe("H6 review: P1-7 tracks — evidencia y uuids del LLM", () => {
-  it("actualizar un track REEMPLAZA su evidencia (no acumula la vieja)", async () => {
+describe("Etapa 7 v2: evidencia y guardas de los dictamenes de tracks", () => {
+  it("actualizar un track REEMPLAZA la evidencia de la ventana (no acumula la vieja)", async () => {
     const rA = await service.remember({ texto: "hecho A", tipo: "fact" });
     const rB = await service.remember({ texto: "hecho B", tipo: "fact" });
     const trackId = crypto.randomUUID();
-    await store.pg.query(
-      "INSERT INTO topic_tracks (id, title, summary, narrative) VALUES ($1, 't', 's', 'n')",
-      [trackId],
-    );
+    await insertTrackConVec(trackId, "n", "hecho A");
     await store.pg.query(
       "INSERT INTO track_evidence (track_id, record_id) VALUES ($1, $2), ($1, $3)",
       [trackId, rA.id, rB.id],
     );
-    // El LLM propone actualizar el track con SOLO [A]: la evidencia de B
-    // debe desaparecer (antes replaceTrackEvidence solo insertaba).
-    llm.trackProposals = [
+    // El LLM juzga al grupo [B, A] (orden DESC del cold start): B → update,
+    // A → skip. La evidencia queda con lo que el LLM SÍ juzgó: [B]. Lo que
+    // estaba en la ventana y no fue dictaminado como evidencia se va (antes
+    // replaceTrackEvidence solo insertaba).
+    llm.trackDictamenes = [
       {
-        id: trackId,
+        indice: 0,
+        accion: "update",
+        track_id: trackId,
         titulo: "t2",
         resumen: "s2",
         narrativa: "n2",
-        record_ids: [rA.id],
       },
+      { indice: 1, accion: "skip", track_id: null, titulo: "", resumen: "", narrativa: "" },
     ];
     await runCurator(deps(), { tareas: ["tracks"] });
     const ev = await store.pg.query<{ record_id: string }>(
@@ -841,46 +866,64 @@ describe("H6 review: P1-7 tracks — evidencia y uuids del LLM", () => {
       [trackId],
     );
     expect(ev.rows).toHaveLength(1);
-    expect(ev.rows[0].record_id).toBe(rA.id);
+    expect(ev.rows[0].record_id).toBe(rB.id);
   });
 
-  it("record_ids no-uuid del LLM no tumban la corrida", async () => {
-    const r = await service.remember({ texto: "hecho", tipo: "fact" });
-    llm.trackProposals = [
+  it("track_id inventado (fuera del contexto) degrada a skip y no tumba la corrida", async () => {
+    await service.remember({ texto: "hecho", tipo: "fact" });
+    // Sin tracks previos → contexto vacío → cualquier track_id es inventado
+    // (misma regla anti-alucinación que el 4b: prohibido inventar ids).
+    llm.trackDictamenes = [
       {
-        id: null,
-        titulo: "nuevo",
-        resumen: "r",
-        narrativa: "n",
-        record_ids: ["no-es-uuid", r.id], // 1 basura + 1 válido
+        indice: 0,
+        accion: "update",
+        track_id: crypto.randomUUID(),
+        titulo: "x",
+        resumen: "x",
+        narrativa: "x",
       },
     ];
     const { resumen } = await runCurator(deps(), { tareas: ["tracks"] });
-    expect(resumen.tracks_actualizados).toBe(1);
-    const ev = await store.pg.query<{ n: number }>(
-      "SELECT count(*)::int AS n FROM track_evidence",
+    expect(resumen.tracks_actualizados).toBe(0);
+    expect(await count("SELECT count(*)::int AS n FROM topic_tracks")).toBe(0);
+  });
+
+  it("narrativa inválida (vacía o sobre el tope) conserva la versión previa", async () => {
+    await service.remember({ texto: "hecho A", tipo: "fact" });
+    const trackId = crypto.randomUUID();
+    await insertTrackConVec(trackId, "narrativa original", "hecho A");
+    llm.trackDictamenes = [
+      {
+        indice: 0,
+        accion: "update",
+        track_id: trackId,
+        titulo: "",
+        resumen: "",
+        narrativa: "", // inválida → degrada a skip
+      },
+    ];
+    const { resumen } = await runCurator(deps(), { tareas: ["tracks"] });
+    expect(resumen.tracks_actualizados).toBe(0);
+    const t = await store.pg.query<{ narrative: string }>(
+      "SELECT narrative FROM topic_tracks WHERE id = $1",
+      [trackId],
     );
-    // Solo el uuid válido sobrevive (la basura se descarta, no falla).
-    expect(Number(ev.rows[0].n)).toBe(1);
+    expect(t.rows[0].narrative).toBe("narrativa original");
   });
 });
 
-describe("H6 fix QA dic2026: P2-1 dedupe de propuestas de tracks", () => {
-  it("3 propuestas con el mismo id existente → tracks_actualizados === 1 y gana la última", async () => {
+describe("Etapa 7 v2: dedupe de dictamenes sobre el mismo track", () => {
+  it("2 records del mismo grupo actualizan el MISMO track → gana el último y cuenta 1", async () => {
     await service.remember({ texto: "hecho A", tipo: "fact" });
     await service.remember({ texto: "hecho B", tipo: "fact" });
     const trackId = crypto.randomUUID();
-    await store.pg.query(
-      "INSERT INTO topic_tracks (id, title, summary, narrative) VALUES ($1, 't', 's', 'n')",
-      [trackId],
-    );
-    // El LLM devuelve 3 propuestas para el MISMO track existente (el bug
-    // inflaba `tracks_actualizados` y dejaba la evidencia según cuál
-    // corrida ganara; debe deduplicarse por id y ganar la última).
-    llm.trackProposals = [
-      { id: trackId, titulo: "v1", resumen: "s1", narrativa: "n1", record_ids: [] },
-      { id: trackId, titulo: "v2", resumen: "s2", narrativa: "n2", record_ids: [] },
-      { id: trackId, titulo: "v3", resumen: "s3", narrativa: "n3", record_ids: [] },
+    await insertTrackConVec(trackId, "n", "hecho A");
+    // El LLM devuelve 2 dictamenes para el MISMO track existente (el bug
+    // inflaba `tracks_actualizados`; debe consolidarse por track y ganar
+    // el último, con la evidencia acumulada del grupo).
+    llm.trackDictamenes = [
+      { indice: 0, accion: "update", track_id: trackId, titulo: "v1", resumen: "s1", narrativa: "n1" },
+      { indice: 1, accion: "update", track_id: trackId, titulo: "v3", resumen: "s3", narrativa: "n3" },
     ];
     const { resumen } = await runCurator(deps(), { tareas: ["tracks"] });
     expect(resumen.tracks_actualizados).toBe(1);
@@ -888,23 +931,59 @@ describe("H6 fix QA dic2026: P2-1 dedupe de propuestas de tracks", () => {
       "SELECT narrative FROM topic_tracks WHERE id = $1",
       [trackId],
     );
-    // track_evidence consistente con la ÚLTIMA propuesta.
+    // track_evidence consistente con los dos records del grupo.
     expect(t.rows[0].narrative).toBe("n3");
+    const ev = await store.pg.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM track_evidence WHERE track_id = $1",
+      [trackId],
+    );
+    expect(Number(ev.rows[0].n)).toBe(2);
   });
 
-  it("ids que no existen no cuentan ni fallan (comportamiento actual, mantener)", async () => {
-    await service.remember({ texto: "hecho", tipo: "fact" });
-    llm.trackProposals = [
-      {
-        id: crypto.randomUUID(),
-        titulo: "fantasma",
-        resumen: "r",
-        narrativa: "n",
-        record_ids: [],
+  it("grupo que falla de forma persistente se saltea: la corrida sigue y commitea el resto", async () => {
+    await service.remember({ texto: "hecho A", tipo: "fact" });
+    // Texto MUY distinto: no hit de vector → grupo de contexto vacío aparte.
+    await service.remember({
+      texto: "contenido ajeno al track alpha zzzqqq",
+      tipo: "fact",
+    });
+    // Un grupo con contexto (track presente) falla siempre; el grupo de
+    // contexto vacío tiene éxito. El run no se cae.
+    const trackId = crypto.randomUUID();
+    await insertTrackConVec(trackId, "n", "hecho A");
+    let llamadas = 0;
+    const llmParcial = {
+      ...llm,
+      async groundTracks(
+        candidatos: { texto: string; tipo: RecordType | null; state: string }[],
+        contexto: { id: string }[],
+      ) {
+        llamadas += 1;
+        if (contexto.length > 0) {
+          throw new Error("provider caído (mock) para el grupo con contexto");
+        }
+        return candidatos.map((_, i) => ({
+          indice: i,
+          accion: "skip" as const,
+          track_id: null,
+          titulo: "",
+          resumen: "",
+          narrativa: "",
+        }));
       },
-    ];
-    const { resumen } = await runCurator(deps(), { tareas: ["tracks"] });
+    };
+    const { resumen } = await runCurator(
+      { ...deps(), llm: llmParcial as unknown as typeof llm },
+      { tareas: ["tracks"] },
+    );
+    // El grupo con contexto falló (logueado + salteado); la corrida terminó.
+    expect(llamadas).toBe(2); // un grupo por vecindario distinto
     expect(resumen.tracks_actualizados).toBe(0);
+    // El checkpoint avanzó: una segunda corrida sin novedades no re-procesa.
+    const last = await store.pg.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM curator_state WHERE key = 'last_tracks_at'",
+    );
+    expect(Number(last.rows[0].n)).toBe(1);
   });
 });
 
@@ -1457,7 +1536,7 @@ describe("H8 deuda cerrada: timeout cooperativo de run_curator", () => {
           target_id: null,
         }));
       },
-      async consolidateTracks() {
+      async groundTracks() {
         return [];
       },
       async refreshProfile() {
@@ -1862,7 +1941,7 @@ describe("escala: el I/O de red del curador corre FUERA de la transacción", () 
           target_id: null,
         }));
       },
-      async consolidateTracks() {
+      async groundTracks() {
         return [];
       },
       async refreshProfile() {
@@ -2122,24 +2201,23 @@ describe("curador: decideTriplet (una llamada para los tres dictámenes)", () =>
 
 describe("E2E dic2026: la ventana narrativa no borra evidencia que el LLM no vio", () => {
   it("con >100 records, el link a un record fuera de la ventana sobrevive", async () => {
-    // 101 records: el más viejo queda FUERA de la ventana de tracks (100).
+    // 102 records: los 2 más viejos quedan FUERA de la tanda de tracks
+    // (cold start = los 100 más recientes; la tanda es la ventana).
     const viejo = await service.remember({ texto: "hecho viejo fuera de ventana", tipo: "fact" });
     for (let i = 0; i < 100; i += 1) {
       await service.remember({ texto: `hecho reciente ${i}`, tipo: "fact" });
     }
     const trackId = crypto.randomUUID();
-    await store.pg.query(
-      "INSERT INTO topic_tracks (id, title, summary, narrative) VALUES ($1, 't', 's', 'n')",
-      [trackId],
-    );
+    await insertTrackConVec(trackId, "n", "hecho reciente 0");
     await store.pg.query(
       "INSERT INTO track_evidence (track_id, record_id) VALUES ($1, $2)",
       [trackId, viejo.id],
     );
-    // El LLM ve solo la ventana y propone el track con un record reciente.
+    // El LLM ve solo la tanda y dictamina update sobre el record más nuevo
+    // (idx 0 del grupo, orden DESC); el resto del grupo → skip (sin dictamen).
     const reciente = await service.remember({ texto: "hecho reciente extra", tipo: "fact" });
-    llm.trackProposals = [
-      { id: trackId, titulo: "t", resumen: "s", narrativa: "n", record_ids: [reciente.id] },
+    llm.trackDictamenes = [
+      { indice: 0, accion: "update", track_id: trackId, titulo: "t", resumen: "s", narrativa: "n" },
     ];
     await runCurator(deps(), { tareas: ["tracks"] });
     const ev = await store.pg.query<{ record_id: string }>(

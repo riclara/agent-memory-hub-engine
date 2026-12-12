@@ -15,7 +15,8 @@ import type {
   DistilledRecord,
   GroundDecision,
   ProviderCallOptions,
-  TrackProposal,
+  TrackContextRecord,
+  TrackDictamen,
 } from "./types.js";
 import type { RecordType } from "../memory/types.js";
 
@@ -473,56 +474,99 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
     });
   }
 
-  async consolidateTracks(
-    records: CuratorRecordInput[],
-    existing: { id: string; titulo: string; resumen: string }[],
+  /**
+   * Etapa 7 v2 (dic 2026): consolidación INCREMENTAL de tracks. Reemplaza
+   * a `consolidateTracks` (monolítico: 100 records + los 20 tracks en una
+   * sola llamada; payloads de 50–85 KB que con pico-agent superaban el
+   * timeout HTTP de 180 s). Mismo patrón que `ground` (4b): cada record
+   * nuevo se juzga contra SU vecindario dirigido de tracks (top-K por
+   * embedding, texto completo) y el dictamen es una edición localizada
+   * (update/create/skip), no una reescritura global.
+   */
+  async groundTracks(
+    candidates: {
+      texto: string;
+      tipo: RecordType | null;
+      state: string;
+    }[],
+    context: TrackContextRecord[],
     opts?: ProviderCallOptions,
-  ): Promise<TrackProposal[]> {
-    // Mismas guardas anti-desborde que `distill` (dic 2026).
+  ): Promise<TrackDictamen[]> {
+    // Mismas guardas anti-desborde que `distill`/`ground` (dic 2026).
     const system =
-      `Consolidás records en topic tracks (máximo 20 en total). ` +
-      `Tu ÚNICA salida debe ser el objeto JSON pedido, nada más: sin razonamiento, ` +
-      `comentarios ni justificaciones alrededor (el análisis va interno; decidí SOLO ` +
+      `Grounding de memoria (capa narrativa): recibís records NUEVOS extraídos de un transcript ` +
+      `y topic tracks YA curados relacionados con esos records. Para CADA record decidí qué hacer ` +
+      `con él en la capa narrativa. Tu ÚNICA salida debe ser el objeto JSON pedido, nada más: sin ` +
+      `razonamiento, comentarios ni justificaciones alrededor (el análisis va interno; decidí SOLO ` +
       `sobre el contenido, jamás sobre el formato de tu respuesta). ` +
-      `Formato: {"tracks":[{"id":null,"titulo":"...","resumen":"...","narrativa":"...","record_ids":["uuid"]}]} ` +
-      `id=null crea uno nuevo; reutilizá el id de un track existente para actualizarlo. ` +
-      `record_ids debe referir solo records del listado. ` +
+      `Formato: {"dictamenes":[{"indice":0,"accion":"update|create|skip","track_id":null,"titulo":"...","resumen":"...","narrativa":"..."}]} ` +
+      `Reglas: un dictamen por record (índice 0-based, en orden); ` +
+      `"update": el record AMPLÍA o MODIFICA un track existente → track_id debe ser uno de los ` +
+      `tracks del contexto y devolvés el track COMPLETO revisado (titulo, resumen, narrativa); ` +
+      `"create": el record abre un tema NUEVO que ningún track cubre → completá titulo/resumen/narrativa (track_id null); ` +
+      `"skip": el record ya está reflejado en un track o no alcanza relevancia narrativa → dejá el resto en null. ` +
+      `Concisión: resumen como máx ~300 caracteres; narrativa como máx ~1500 caracteres. ` +
+      `Si el contexto de un record viene vacío, solo podés "create" o "skip". ` +
       // P2-11: gate narrativo — no afirmar datos no verificados.
-      `Cada record trae "state": "learning" es TENTATIVO (no lo presentes ` +
-      `como hecho verificado; si lo mencionás, marcá la incertidumbre); ` +
-      `"backed"/"verified" son confirmados. Si dos records se contradicen, ` +
-      `reflejá la duda y no elijas un bando. No inventes estados.`;
-    const user = JSON.stringify({ records, existing_tracks: existing });
-    const out = await this.chatJson(system, user, "consolidar tracks", opts);
-    const tracks = (out as { tracks?: unknown[] }).tracks ?? [];
-    return tracks.map((t) => {
-      const tr = t as Record<string, unknown>;
+      `Un record con state "learning" es TENTATIVO (no lo presentes como hecho verificado; ` +
+      `si lo mencionás, marcá la incertidumbre); "backed"/"verified" son confirmados. ` +
+      `Si dos records se contradicen, reflejá la duda y no elijas un bando. No inventes estados.`;
+    const user = JSON.stringify({ records: candidates, tracks: context });
+    const out = await this.chatJson(system, user, "grounding de tracks", opts);
+    const dictamenes = (out as { dictamenes?: unknown[] }).dictamenes ?? [];
+    const ACCIONES = new Set<string>(["update", "create", "skip"]);
+    return dictamenes.map((d, i) => {
+      const dec = d as Record<string, unknown>;
+      const accion = ACCIONES.has(String(dec.accion))
+        ? (String(dec.accion) as TrackDictamen["accion"])
+        : "skip";
+      const indice = Number.isInteger(dec.indice)
+        ? (dec.indice as number)
+        : i;
       return {
-        id: typeof tr.id === "string" ? tr.id : null,
-        titulo: String(tr.titulo ?? ""),
-        resumen: String(tr.resumen ?? ""),
-        narrativa: String(tr.narrativa ?? ""),
-        record_ids: Array.isArray(tr.record_ids)
-          ? tr.record_ids.map(String)
-          : [],
+        indice,
+        accion,
+        track_id: typeof dec.track_id === "string" ? dec.track_id : null,
+        titulo: String(dec.titulo ?? ""),
+        resumen: String(dec.resumen ?? ""),
+        narrativa: String(dec.narrativa ?? ""),
       };
     });
   }
 
+  /**
+   * Etapa 8 v2 (dic 2026): el profile se REVISA a partir de la capa media
+   * (tracks) + records frescos, bajo presupuesto de largo — no se regenera
+   * desde los records crudos (NapMem: "each refresh revises the existing
+   * profile under a length budget"; Letta: block_summarize al acercarse al
+   * tope). La salida es texto plano (no JSON), por eso va por `chat`.
+   */
   async refreshProfile(
     current: string | null,
+    tracks: { titulo: string; resumen: string }[],
     records: CuratorRecordInput[],
     opts?: ProviderCallOptions,
+    maxChars = 8000,
   ): Promise<string> {
     const system =
-      `Refrescás el profile de usuario del hub. Responde SOLO el nuevo texto ` +
-      `del profile (markdown, máx 8000 caracteres), sin cercas ni JSON. ` +
+      `Mantenés el profile de usuario del hub: un retrato estable (preferencias ` +
+      `de largo plazo, patrones de interacción, contexto de alto nivel). ` +
+      `Recibís: el profile ACTUAL (si existe), los topic tracks (titulo+resumen) ` +
+      `y records frescos aún no agregados. REVISÁ el profile existente a la luz ` +
+      `de la evidencia nueva: conservá lo que sigue vigente, integrá lo nuevo y ` +
+      `descartá lo desactualizado o contradicho. NO lo regeneres desde cero. ` +
+      `Respondé SOLO el texto del profile revisado (markdown, máx ${maxChars} ` +
+      `caracteres), sin cercas ni JSON ni comentarios sobre el proceso. ` +
       // P2-11: gate narrativo — no afirmar datos no verificados.
-      `Cada record trae "state": "learning" es TENTATIVO (no lo presentes ` +
+      `Un record o track con state "learning" es TENTATIVO (no lo presentes ` +
       `como hecho verificado; si lo mencionás, marcá la incertidumbre); ` +
-      `"backed"/"verified" son confirmados. Si dos records se contradicen, ` +
+      `"backed"/"verified" son confirmados. Si dos fuentes se contradicen, ` +
       `reflejá la duda y no elijas un bando. No inventes estados.`;
-    const user = JSON.stringify({ profile_actual: current, records });
+    const user = JSON.stringify({
+      profile_actual: current,
+      tracks,
+      records_frescos: records,
+    });
     return (await this.chat(system, user, opts)).trim();
   }
 }

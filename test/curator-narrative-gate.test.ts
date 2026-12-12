@@ -134,18 +134,18 @@ describe("P2-11: pipeline — el input del LLM lleva state y sin disputed", () =
   });
 
   it("tracks: el mock recibe los records con state; disputed afuera", async () => {
-    const learning = await insertRecordWithState("tema alpha en curso", "learning");
-    const disputed = await insertRecordWithState("tema alpha en duda", "disputed");
-    llm.trackProposals = [];
+    await insertRecordWithState("tema alpha en curso", "learning");
+    await insertRecordWithState("tema alpha en duda", "disputed");
 
     const { resumen } = await runCurator(deps(), { tareas: ["tracks"] });
     expect(resumen.tracks_actualizados).toBe(0);
 
+    // Etapa 7 v2: groundTracks recibe los candidatos del grupo con state
+    // (los ids no viajan: la evidencia la arma el pipeline desde el grupo).
     const received = llm.trackCalls.at(-1)!;
-    const gotIds = received.map((r) => r.id);
-    expect(gotIds).toContain(learning);
-    expect(gotIds).not.toContain(disputed);
-    expect(received.find((r) => r.id === learning)?.state).toBe("learning");
+    expect(received.candidatos).toHaveLength(1); // solo learning; disputed afuera
+    expect(received.candidatos[0].state).toBe("learning");
+    expect(received.candidatos[0].texto).toContain("tema alpha en curso");
   });
 });
 
@@ -159,7 +159,8 @@ describe("P2-11: prompt real (fetch stub) — state en el JSON y tentativa en sy
     );
     vi.stubGlobal("fetch", fetchMock);
     const llmReal = new OpenAICompatibleLLM("http://llm.local/v1", "m");
-    await llmReal.refreshProfile(null, [
+    // Etapa 8 v2: refreshProfile(current, tracks, records_frescos, …).
+    await llmReal.refreshProfile(null, [], [
       { id: "a", text: "tentativo", type: "fact", state: "learning" },
     ]);
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
@@ -169,22 +170,22 @@ describe("P2-11: prompt real (fetch stub) — state en el JSON y tentativa en sy
     expect(system).toMatch(/tentativo/i);
     expect(system).toMatch(/learning/);
     const user = JSON.parse(messages.find((m) => m.role === "user")!.content);
-    expect(user.records[0]).toMatchObject({ state: "learning" });
+    expect(user.records_frescos[0]).toMatchObject({ state: "learning" });
   });
 
-  it("consolidateTracks manda state en los records e instruye no afirmar learning", async () => {
+  it("groundTracks manda state en los records e instruye no afirmar learning", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(
         JSON.stringify({
-          choices: [{ message: { content: '{"tracks":[]}' } }],
+          choices: [{ message: { content: '{"dictamenes":[]}' } }],
         }),
         { status: 200, headers: { "content-type": "application/json" } },
       ),
     );
     vi.stubGlobal("fetch", fetchMock);
     const llmReal = new OpenAICompatibleLLM("http://llm.local/v1", "m");
-    await llmReal.consolidateTracks(
-      [{ id: "a", text: "tentativo", type: "fact", state: "learning" }],
+    await llmReal.groundTracks(
+      [{ texto: "tentativo", tipo: "fact", state: "learning" }],
       [],
     );
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];

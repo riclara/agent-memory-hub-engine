@@ -210,12 +210,29 @@ export class CuratorStore {
     );
   }
 
+  /**
+   * `embedding`: al cambiar la narrativa, el embedding del track queda
+   * VIEJO y su búsqueda futura degrada (bug latente del consolidateTracks
+   * monolítico, que nunca re-embedeaba). La consolidación incremental
+   * re-embedea en cada update; si se omite, se conserva el embedding
+   * previo (comportamiento histórico).
+   */
   async updateTrack(row: {
     id: string;
     titulo: string;
     resumen: string;
     narrativa: string;
+    embedding?: Float32Array | null;
   }): Promise<void> {
+    if (row.embedding) {
+      await this.exec.query(
+        `UPDATE topic_tracks
+         SET title = $2, summary = $3, narrative = $4, embedding = $5::vector, updated_at = now()
+         WHERE id = $1`,
+        [row.id, row.titulo, row.resumen, row.narrativa, vecToSql(row.embedding)],
+      );
+      return;
+    }
     await this.exec.query(
       `UPDATE topic_tracks
        SET title = $2, summary = $3, narrative = $4, updated_at = now()
@@ -308,6 +325,140 @@ export class CuratorStore {
        WHERE state IN (${list})
        ORDER BY updated_at DESC, id DESC LIMIT $1`,
       [limit],
+    );
+    return res.rows;
+  }
+
+  /**
+   * Los N records MÁS RECIENTES (con `updatedAt`): bootstrap del cold start
+   * de la consolidación incremental (etapa 7 v2). A diferencia de
+   * `listRecordsForCurator`, expone el timestamp para que el checkpoint de
+   * la corrida sea el más viejo de la ventana (no `now()`): los records
+   * creados DURANTE la llamada al LLM no se pierden para siempre.
+   */
+  async listRecordsMostRecent(
+    limit: number,
+    estados: readonly RecordState[] = CURATOR_NARRATIVE_STATES,
+  ): Promise<(RecordLiteRow & { updatedAt: Date })[]> {
+    for (const e of estados) {
+      if (!RECORD_STATES.includes(e)) {
+        throw new Error(`estado inválido para la capa narrativa: ${e}`);
+      }
+    }
+    const list = estados.map((e) => `'${e}'`).join(", ");
+    const res = await this.exec.query<RecordLiteRow & { updatedAt: Date }>(
+      `SELECT id, text, type, state, updated_at AS "updatedAt" FROM records
+       WHERE state IN (${list})
+       ORDER BY updated_at DESC, id DESC
+       LIMIT $1`,
+      [limit],
+    );
+    return res.rows;
+  }
+
+  /**
+   * Records NUEVO/ACTUALIZADOS desde un checkpoint (etapa 7 v2: la
+   * consolidación incremental de tracks procesa solo lo nuevo, patrón
+   * NapMem). Orden cronológico ASC + tie-break por id: el checkpoint de la
+   * corrida es el `updated_at` del último record procesado, así la próxima
+   * corrida retoma exactamente donde quedó (mismo principio que el
+   * watermark de la destilación).
+   */
+  async listRecordsSince(
+    ts: string,
+    limit: number,
+    estados: readonly RecordState[] = CURATOR_NARRATIVE_STATES,
+  ): Promise<(RecordLiteRow & { updatedAt: Date })[]> {
+    for (const e of estados) {
+      if (!RECORD_STATES.includes(e)) {
+        throw new Error(`estado inválido para la capa narrativa: ${e}`);
+      }
+    }
+    const list = estados.map((e) => `'${e}'`).join(", ");
+    const res = await this.exec.query<RecordLiteRow & { updatedAt: Date }>(
+      `SELECT id, text, type, state, updated_at AS "updatedAt" FROM records
+       WHERE state IN (${list})
+         AND (created_at > $1::timestamptz OR updated_at > $1::timestamptz)
+       ORDER BY updated_at ASC, id ASC
+       LIMIT $2`,
+      [ts, limit],
+    );
+    return res.rows;
+  }
+
+  /**
+   * Expansión de empates: records con EXACTAMENTE el mismo `updated_at`
+   * que no estén en `excludeIds`. La ingesta y las transiciones en masa
+   * comparten `updated_at` (now() = inicio de la tx); si el cap de la
+   * corrida corta en MEDIO de un grupo de empates, el checkpoint (un solo
+   * timestamptz, consultado con `>`) se saltaría el resto para siempre.
+   * Este método consume el grupo completo.
+   */
+  async listRecordsAt(
+    updatedAt: Date,
+    excludeIds: string[],
+    estados: readonly RecordState[] = CURATOR_NARRATIVE_STATES,
+  ): Promise<(RecordLiteRow & { updatedAt: Date })[]> {
+    for (const e of estados) {
+      if (!RECORD_STATES.includes(e)) {
+        throw new Error(`estado inválido para la capa narrativa: ${e}`);
+      }
+    }
+    for (const id of excludeIds) {
+      if (!isUuid(id)) {
+        throw new Error(`id inválido en listRecordsAt: ${id}`);
+      }
+    }
+    const list = estados.map((e) => `'${e}'`).join(", ");
+    // Los ids vienen de la DB (validados contra el enum de UUID); inline-ar
+    // el NOT IN es seguro con el mismo criterio que los estados.
+    const excl =
+      excludeIds.length > 0
+        ? `AND id NOT IN (${excludeIds.map((id) => `'${id}'`).join(", ")})`
+        : "";
+    const res = await this.exec.query<RecordLiteRow & { updatedAt: Date }>(
+      `SELECT id, text, type, state, updated_at AS "updatedAt" FROM records
+       WHERE state IN (${list})
+         AND updated_at = $1::timestamptz
+         ${excl}
+       ORDER BY id ASC`,
+      [updatedAt.toISOString()],
+    );
+    return res.rows;
+  }
+
+  /**
+   * Búsqueda vectorial de tracks (etapa 7 v2): el vecindario dirigido que
+   * juzga a cada record nuevo. Solo-vector (no hay rama FTS en tracks):
+   * el piso de similitud descarta los ajenos, como en `searchRecords`.
+   */
+  async searchTracks(params: {
+    embedding: Float32Array;
+    limite: number;
+    minSimilarity: number;
+  }): Promise<
+    { id: string; titulo: string; resumen: string; narrativa: string }[]
+  > {
+    const { embedding, limite, minSimilarity } = params;
+    if (!Number.isFinite(minSimilarity) || !(minSimilarity > 0 && minSimilarity <= 1)) {
+      throw new Error(`minSimilarity inválido en searchTracks: ${String(minSimilarity)}`);
+    }
+    if (!Number.isInteger(limite) || limite < 1) {
+      throw new Error(`limite inválido en searchTracks: ${String(limite)}`);
+    }
+    const res = await this.exec.query<{
+      id: string;
+      titulo: string;
+      resumen: string;
+      narrativa: string;
+    }>(
+      `SELECT id, title AS titulo, summary AS resumen, narrative AS narrativa
+       FROM topic_tracks
+       WHERE embedding IS NOT NULL
+         AND embedding <=> $1::vector <= $2
+       ORDER BY embedding <=> $1
+       LIMIT $3`,
+      [vecToSql(embedding), 1 - minSimilarity, limite],
     );
     return res.rows;
   }
