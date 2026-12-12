@@ -370,6 +370,20 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
     throw ultimoError;
   }
 
+  /**
+   * Consulta JSON con el mismo contrato que usan las etapas internas
+   * (público para el arnés de evaluación de extracción, gap 2.4: medir
+   * recall/integridad y precisión/fidelidad con el `raw` como gold).
+   */
+  askJson(
+    system: string,
+    user: string,
+    what: string,
+    opts?: ProviderCallOptions,
+  ): Promise<unknown> {
+    return this.chatJson(system, user, what, opts);
+  }
+
   async distill(
     batch: { id: string; text: string }[],
     opts?: ProviderCallOptions,

@@ -54,3 +54,11 @@ export {
   type RunCuratorInput,
   type RunCuratorOutput,
 } from "./service.js";
+export {
+  extraerHechos,
+  juzgarExtraccion,
+  medirExtraccion,
+  agregarMetricas,
+  type JsonAsker,
+  type ExtractionSample,
+} from "./eval.js";

@@ -1,0 +1,113 @@
+# Medición de la extracción (destilación 4a) — línea de base 2026-12
+
+> **Qué mide**: la calidad de la etapa 4a (`distill`) con el `raw` como gold,
+> separando dos fallas (marco de HaluMem, `arXiv:2511.03506`):
+> **integrity** (recall: ¿qué se perdió?) y **accuracy** (precisión: ¿qué se
+> inventó?). Es la **guarda de regresión** del gap 2.4 de
+> [`investigacion-curacion-raw.md`](./investigacion-curacion-raw.md): antes de
+> cambiar el prompt o la granularidad (2.5) hay que saber de dónde se parte.
+
+## Metodología
+
+- **Arnés**: `src/curator/eval.ts` (`medirExtraccion`). Por cada muestra:
+  1. un extractor (mismo modelo) propone los **hechos memorables atómicos** del
+     raw → gold de recall;
+  2. el pipeline real **destila** el raw (`distill`, batch de 1);
+  3. un juez, con el raw a la vista, devuelve dos arreglos booleanos:
+     **cobertura** (por hecho: ¿algún record lo conserva?) y **fidelidad**
+     (por record: ¿se sigue del raw, sin inventar?).
+- **Muestra**: 9 raws de producción, estratificados por longitud (3 cortos
+  ≤900, 3 medios 900–2500, 3 largos >2500 chars). 8 válidos (1 descartado por
+  formato del juez).
+- **Modelo**: `pico-agent` real vía LiteLLM (el mismo de producción).
+- **Resultados crudos**: [`qa/bench-extraccion-2026-12.json`](./qa/bench-extraccion-2026-12.json).
+
+### Límites honestos
+
+- **LLM-as-judge sobreestima**: FActScore (`arXiv:2305.14251`) muestra que el
+  juez tiende a dar por bueno lo plausible. El número sirve como **comparación
+  antes/después**, no como verdad absoluta.
+- **Juez y destilador son el mismo modelo** (`pico-agent`): puede haber sesgo
+  de auto-preferencia. Un juez de otro modelo sería más limpio.
+- **Muestra chica (8)**: el intervalo de confianza es ancho; las tendencias por
+  longitud son indicativas.
+- **Destilado en batch de 1** (para atribuir hechos al raw); en producción se
+  destila en lotes, donde el modelo además **fusiona** raws (ver
+  §«Compresión»), lo que puede empeorar el recall real.
+- **El error del caso 9** (`cobertura` 36 vs 37): el juez devolvió un elemento
+  de menos. El arnés lo trata como muestra inválida (no inventa el dato).
+
+## Resultados
+
+| Raw (chars) | integrity (recall) | accuracy (fidelidad) |
+|---|---|---|
+| 679 | 0,89 (8/9) | 1,00 (4/4) |
+| 786 | 1,00 (10/10) | 1,00 (4/4) |
+| 482 | 0,83 (5/6) | 0,67 (2/3) |
+| 1 954 | 0,94 (16/17) | 1,00 (5/5) |
+| 2 005 | 0,86 (19/22) | 0,83 (5/6) |
+| 1 356 | 0,86 (12/14) | 1,00 (3/3) |
+| 6 000 | 0,84 (21/25) | 1,00 (6/6) |
+| 6 000 | **0,74 (37/50)** | 1,00 (7/7) |
+| **Agregado** | **0,87** (133/153) | **0,94** (36/38) |
+
+- **Recall ~87 %** → se pierden **~1 de cada 8** hechos memorables.
+- **Fidelidad ~94 %** → **~1 de cada 16** records agrega o distorsiona algo.
+- El recall **cae con la longitud** (0,74 en un raw de 6 000 chars con 50
+  hechos): más material → más pérdida por compresión.
+
+Estos números están **alineados con la literatura**: «Rethinking How to
+Remember» (`arXiv:2605.19952`) mide ~14,5 % de pérdida de información en la
+extracción; acá es ~13 %.
+
+## Patrones de pérdida (lo que el destilador tira)
+
+Los 25 hechos perdidos se agrupan en tres patrones claros:
+
+1. **Identificadores y valores concretos** (lo más grave: son irrecuperables):
+   - «El dispatch ID del worker es `ctx_85160b6b1a44`…»
+   - «El handle del terminal del coordinador es `term_f10513f8-…`»
+   - «Subir de 3600 a 4800 MT/s recuperaría ~33 % de ancho de banda.»
+2. **Requisitos y verificaciones de tareas** (en raws largos de orquestación):
+   - «La tarea 7.3 exige verificar en `test/console-pages.test.ts` el caso con
+     un `updated_at` viejo.»
+   - «El rol de revisión prohíbe editar archivos, hacer commit o push.»
+3. **Detalles operativos secundarios**:
+   - «El arranque de las 23:38 fue el tercer arranque de esa noche.»
+   - «Se planteó pasar a DeepSeek con la memoria en el estado actual.»
+
+**Causa directa**: el prompt de `distill`(`providers.ts`) instruye *«preferir
+POCOS records (3 a 8 como máximo)… NO destiles cada fragmento… agrupá y
+resumí»*. Esa guarda (necesaria para no desbordar el JSON) **comprime** y
+pierde lo granular. Es exactamente el trade-off que ataca el gap 2.5.
+
+## Patrones de infidelidad (lo que el destilador agrega)
+
+Solo 2 casos, ambos del tipo «plan/acción inferida»:
+
+- «Tras correr `orca orchestration check`… **y confirmar todas las suites**…»
+  (el raw no dice que se confirmaron todas).
+- «Plan acordado para la BIOS, probando un paso y arrancando cada vez: …»
+  (sintetiza un plan que el raw describe como propuesta, no como acuerdo).
+
+Son **distorsiones de estado epistémico** (propuesta → acuerdo, ejecutado →
+confirmado), no invenciones de hechos. Aun así, son el insumo del gap 2.2
+(verificación de fidelidad record↔raw).
+
+## Uso como guarda de regresión
+
+`medirExtraccion` es hermético-testeable (`test/curator-eval.test.ts`, 8 tests)
+y re-ejecutable sobre una copia de producción:
+
+```
+# copia del data dir (sin models/, los embeddings son HTTP)
+PROBE_DIR=~/.local/share/amh-eval-24 npx tsx scripts/eval-extraccion.mts
+```
+
+El script está versionado en [`scripts/eval-extraccion.mts`](../scripts/eval-extraccion.mts)
+(muestreo estratificado, escribe el crudo a `docs/qa/bench-extraccion-2026-12.json`).
+
+Cualquier cambio de prompt/granularidad (2.5) se compara contra esta línea
+base: **el recall no debe bajar de 0,87** y la fidelidad no debe bajar de 0,94.
+La meta razonable de 2.5 es subir el recall de los raws largos sin degradar la
+fidelidad ni disparar el desborde del JSON.

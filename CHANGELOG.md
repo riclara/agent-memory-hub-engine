@@ -2,6 +2,24 @@
 
 ## Sin publicar (en curso)
 
+### Curación de raws — línea de base de la extracción (gap 2.4)
+
+Antes de tocar prompts/granularidad se midió la calidad de la etapa 4a
+(`distill`) con el `raw` como gold, separando recall (integrity) de
+fidelidad (accuracy) — marco de HaluMem (`arXiv:2511.03506`).
+
+- `src/curator/eval.ts`: `extraerHechos`, `juzgarExtraccion`,
+  `medirExtraccion`, `agregarMetricas` (juez en una sola llamada;
+  valida largos; hermético vía `JsonAsker`). 8 tests en
+  `test/curator-eval.test.ts`. `OpenAICompatibleLLM.askJson` público.
+- **Línea base** (9 raws de producción, 8 válidos, `pico-agent` real):
+  **integrity 0,87** (133/153 hechos) y **accuracy 0,94** (36/38 records);
+  el recall cae con la longitud (0,74 en un raw de 6 000 chars). Alineado
+  con la literatura (~14,5 % de pérdida).
+- Documento: `docs/medicion-extraccion.md`; crudo en
+  `docs/qa/bench-extraccion-2026-12.json`. Es la guarda de regresión para
+  el próximo cambio de granularidad (2.5): recall ≥ 0,87, fidelidad ≥ 0,94.
+
 ### Curación de raws — gate de auto-skip consciente de conflicto (gap 2.1)
 
 El auto-skip por similitud (duplicado de confianza media con similitud ≥

@@ -180,6 +180,23 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
 
 #### 2.4 Medir la calidad de extracción ANTES de tocarla (línea de base)
 
+> **ESTADO: HECHO (dic 2026).** Arnés en `src/curator/eval.ts`
+> (`medirExtraccion`), 8 tests herméticos en `test/curator-eval.test.ts`, y
+> método público `OpenAICompatibleLLM.askJson` para el juez. Metodología y
+> resultados en [`medicion-extraccion.md`](./medicion-extraccion.md) +
+> [`qa/bench-extraccion-2026-12.json`](./qa/bench-extraccion-2026-12.json).
+>
+> **Línea base (9 raws de producción, 8 válidos, `pico-agent` real):**
+> **integrity 0,87** (recall: 133/153 hechos) y **accuracy 0,94**
+> (fidelidad: 36/38 records). El recall **cae con la longitud** (0,74 en un
+> raw de 6 000 chars). Patrones de pérdida: identificadores/valores
+> concretos, requisitos de tareas y detalles operativos — la compresión del
+> prompt («POCOS records, agrupá y resumí») los tira. Coincide con la
+> literatura (~14,5 % de pérdida).
+>
+> **Guarda de regresión:** cualquier cambio de 2.5 debe mantener
+> recall ≥ 0,87 y fidelidad ≥ 0,94. Lo que sigue es el planteo original.
+
 - **Hoy**: no existe métrica de *integrity* (recall) ni *accuracy*
   (anti-fabricación) de `distill`. No se puede mejorar lo que no se mide.
 - **Evidencia**: HaluMem (`arXiv:2511.03506`) da el marco: **Memory
@@ -289,7 +306,9 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
 ## 3. Orden de arranque recomendado (disciplina medir→cambiar→verificar)
 
 1. **2.4 Medir** la calidad de extracción actual → línea de base de
-   recall/precisión sobre una muestra. (Hermético + muestra real.)
+   recall/precisión sobre una muestra. **HECHO (dic 2026)**: ver §2.4;
+   línea base integrity 0,87 / accuracy 0,94 en
+   [`medicion-extraccion.md`](./medicion-extraccion.md).
 2. **2.1 Arreglar el gate de auto-skip** → costo ~cero, pérdida de datos
    silenciosa. **HECHO (dic 2026)**: ver §2.1. La medición real mostró que
    Jev casi no solapa duplicate-mid con supersede-high, así que el impacto
