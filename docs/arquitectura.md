@@ -118,7 +118,7 @@ Una fila por módulo. "Es dueño de" es lo que nadie más debería escribir.
 | **Presenters** | `src/memory/presenters.ts` | traducir dominio (camelCase/Date) al contrato (snake_case/ISO) | la forma de la respuesta MCP | — |
 | **Curador** | `src/curator/pipeline.ts` | orquestar las etapas; dos fases (preparar / aplicar) | el watermark en `curator_state` | el LLM o el decision provider no responden |
 | **Curador: store** | `src/curator/store.ts` | lecturas/escrituras del pipeline (lotes, tracks, profile) | las queries del curador | — |
-| **Curador: providers** | `src/curator/providers.ts` | cliente OpenAI-compatible (`destilar`, `consolidateTracks`, `refreshProfile`) y provider de dictámenes (`decide`, `decideTriplet`) | nada persistente | timeout HTTP, respuesta con forma inesperada |
+| **Curador: providers** | `src/curator/providers.ts` | cliente OpenAI-compatible (`destilar`, `groundTracks`, `refreshProfile`) y provider de dictámenes (`decide`, `decideTriplet`) | nada persistente | timeout HTTP, respuesta con forma inesperada |
 | **Curador: schedule** | `src/curator/schedule.ts` | cron de 5 campos, tick, disparo de corridas; dos schedulers (principal + `schedule.narrative` para estados/tracks/profile), fuente dinámica re-leída cada 30 s | el timer | cron inválido |
 | **Ingesta** | `src/ingest/` | detectar fuentes, escanear (con cache), planificar, redactar secretos, backfill idempotente, automatización (`runAutoIngest`); `progress.ts` publica el progreso de la pasada para los banners de `/ui/estado` | `ingest_state` y `raw_entries` | un harness cambió el formato (se reporta, no falla) |
 | **Ingesta: adapters** | `src/ingest/adapters/` | formato de pi, Claude, Codex y genérico → turnos | la interpretación de cada `.jsonl` | — |
@@ -362,7 +362,7 @@ sequenceDiagram
     participant SCH as Scheduler / amh curate
     participant P as pipeline.ts
     participant ST as CuratorStore
-    participant LLM as CuratorLLM (destilar)
+    participant LLM as CuratorLLM (destilar/tracks/profile)
     participant DEC as Decision provider (Jev)
     participant DB as PGlite
 
@@ -386,8 +386,8 @@ sequenceDiagram
         Note over P: si se acaba el tiempo de lote: corta ordenado (queda para la próxima)
     end
     P->>P: estados (promociones por corroboración)
-    P->>P: tracks (consolida ≤20 hilos)
-    P->>P: profile (dentro de 8 KB)
+    P->>LLM: tracks (consolidación incremental: records nuevos vs<br/>su vecindario dirigido → update/create/skip)
+    P->>LLM: profile (revisa el profile actual desde los tracks + records frescos)
     P->>ST: markJobDone
     P->>P: afterRun (retención/archivo)
 ```
@@ -399,8 +399,8 @@ Etapas y cuándo corren:
 | `destilar` | destilación progresiva: 4a extracción (raws → candidatos) + 4b grounding (contexto dirigido → store/skip/merge/update) | no hay raws nuevos |
 | `reconciliar` | dictámenes contra el candidato más similar (decisiones) | no hay candidatos similares |
 | `estados` | promueve/degradar según corroboración y feedback | no hay cambios |
-| `tracks` | consolida records en hilos temáticos | no hay records nuevos desde la última vez |
-| `profile` | refresca identidad y preferencias | no hay records nuevos |
+| `tracks` | consolidación incremental: los records nuevos desde el checkpoint se juzgan contra su vecindario dirigido de tracks (update/create/skip, ≤20 tracks) | no hay records nuevos desde `last_tracks_at` |
+| `profile` | revisa identidad y preferencias desde los tracks + records frescos (≤8 KB) | no hay records nuevos ni los tracks se movieron |
 
 Detalles que existen por bugs medidos (no tocar sin leer el comentario en el
 código):
@@ -418,6 +418,15 @@ código):
 - **Reserva de tiempo** (`batchReserveMs`): el bucle de lotes se corta al
   80% del presupuesto para que `estados`/`tracks`/`profile` **lleguen a
   correr**. Antes, con backlog, nunca corrían.
+- **Consolidación incremental de tracks (dic 2026, v0.4.3)**: el monolito
+  (100 records + 20 tracks en una llamada, 50–85 KB) superaba el timeout
+  HTTP de 180 s con un reasoning model (medido: >180 s en la corrida real).
+  Ahora cada record nuevo se juzga contra sus 2 tracks más relevantes
+  (contexto dirigido, tope 8), agrupados por vecindario, con dictamen
+  localizado update/create/skip; el checkpoint (`last_tracks_at`) es el
+  `updated_at` del último record procesado, así que el cap de 60/corrida es
+  retomable. `updateTrack` re-embedea la narrativa. Un grupo que agota los
+  reintentos se saltea y se loguea; la corrida sigue.
 - **Ventana narrativa determinista**: tracks ordena por
   `(updated_at DESC, id DESC)`; sin el desempate, la ingesta en lotes (mismo
   timestamp) hacía que cada corrida viera un conjunto distinto.

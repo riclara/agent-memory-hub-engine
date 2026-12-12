@@ -29,13 +29,20 @@ Bucle por lote de raws (≤ batch_chars), hasta el watermark o el deadline:
   5. aplicar       → FASE 1 preparar (sin tx) + FASE 2 tx corta (insert/link/estado/watermark)
 Post-corrida (solo si hay records nuevos desde la última vez):
   6. estados       → promover backed/verified por corroboración
-  7. tracks        → CuratorLLM: consolidar records en topic tracks (≤20)
-  8. profile       → CuratorLLM: refrescar profile (budget + validación)
+  7. tracks        → CuratorLLM: consolidación INCREMENTAL de los records
+                    nuevos contra su vecindario dirigido (update/create/skip)
+  8. profile       → CuratorLLM: revisa el profile desde los tracks + records
+                    frescos (budget + validación)
 ```
 
 Las etapas 7 y 8 solo corren si hay records nuevos desde la última
 corrida de tracks/profile (triggers estilo NapMem, pero evaluados en
-batch, no en vivo).
+batch, no en vivo). La etapa 7 es **incremental**: procesa solo los records
+posteriores al checkpoint (`last_tracks_at`), con el mismo patrón de contexto
+dirigido que el 4b (dic 2026, v0.4.3): cada record se juzga contra sus tracks
+más relevantes y el dictamen es una edición localizada, no una reescritura
+monolítica. El profile (etapa 8) se revisa a partir de la **capa de tracks**
+(no de los records crudos), acotado por presupuesto de largo.
 
 ---
 
@@ -239,7 +246,7 @@ antes de insertarse.
   como hecho verificado; ante conflicto entre records, reflejar la
   duda sin elegir bando. Un gate estricto (`backed|verified`) queda
   para cuando haya datos promovidos (el parámetro `estados` de
-  `listRecordsForCurator` ya lo habilita; sin config nueva en 5c).
+  `CuratorStore.listRecordsForCurator` ya lo habilita; sin config nueva).
   **Limitación conocida**: un profile generado *antes* del gate puede
   conservar contenido derivado de `disputed` (se pasa como
   `profile_actual` al refresh y el LLM lo conserva, ahora marcado
@@ -248,16 +255,61 @@ antes de insertarse.
   (regenerar solo no basta: el `profile_actual` viejo se pasa al
   refresh y el LLM conserva el contenido; evidencia: el rebuild de
   dic 2026 en el data dir real).
-- **Tracks**: consolida records relacionados en ≤20 topic tracks
-  (titulo, resumen, narrativa MD). Evidencia vía `track_evidence`.
-  Actualiza existentes o crea; no borra tracks (archivo = fase 2).
-  Ventana de trabajo: los **100 records más recientes** (`updated_at DESC, id
-  DESC`, determinista). Lo que queda fuera se conserva vía la evidencia
-  previa del track: si el LLM no lo vio, no puede haber decidido quitarlo.
-- **Profile**: revisa el contenido actual bajo budget de largo; si la
-  salida no valida (longitud/formato), se descarta y queda la versión
-  anterior (`profile_history.valid=false`, D7/schema §10). Ventana de
-  trabajo: los **50 records más recientes**.
+
+### Tracks — consolidación incremental (v0.4.3)
+
+Dic 2026: la consolidación monolítica (hasta 100 records + los 20 tracks en
+una sola llamada; payloads medidos de 50–85 KB) superaba el timeout HTTP de
+180 s con un reasoning model (medido: 56–86 s típico, >180 s en la corrida
+real de narrativas) y, además, reescribía toda la capa narrativa en cada
+corruida. Ahora sigue el mismo patrón que la destilación 4a/4b, basado en
+NapMem (checkpoint incremental + ediciones localizadas), Letta/MemGPT
+(revisión de bloques acotada), AWS Bedrock AgentCore (plegar al recap
+existente sin reescribir lo viejo) y Mem0 (dictamen ADD/UPDATE/NOOP):
+
+- **Tanda**: solo los records **posteriores al checkpoint**
+  (`last_tracks_at` = `updated_at` del último record procesado), cap **60**
+  por corrida (`TRACKS_BATCH`). Sin checkpoint (cold start) entran los 100
+  más recientes y el checkpoint queda en el borde de la ventana. El cap se
+  mide sobre `updated_at`: si cortó, la próxima corrida retoma exacto
+  (expansión de empates en el borde, determinista).
+- **Contexto dirigido por record**: cada record busca sus **2 tracks** más
+  relevantes (`searchTracks`, top-K por embedding con piso
+  `grounding_min_similarity` = 0.5), unión deduplicada con tope **8 tracks**
+  y presupuesto de caracteres. Un track sin embedding nunca entra en un
+  contexto (la búsqueda es solo-vector).
+- **Agrupación por vecindario**: los records que comparten tracks se juzgan
+  en una sola llamada (mismo vecindario = mismo tema); el resto agrupa por
+  contexto vacío (solo `create`/`skip`).
+- **Dictamen localizado** (`groundTracks`): por record, `update` (extiende la
+  narrativa de un track del contexto), `create` (tema nuevo) o `skip`.
+  El pipeline valida: `track_id` fuera del contexto degrada a `skip`
+  (prohibido inventar ids, igual que 4b); narrativa inválida o sobre 4000
+  caracteres conserva la versión previa.
+- **Budget duro**: ≤20 topic tracks (`MAX_TRACKS`); los `create` excedentes
+  se descartan (no se borran tracks; archivo = fase 2).
+- **Evidencia**: la evidencia de un track actualizado queda con lo que el LLM
+  **sí juzgó** (los records del grupo dictaminados como evidencia de ese
+  update), fusionada con la evidencia previa de records **fuera de la tanda**
+  (lo que el LLM no vio no se puede quitar). `updateTrack` **re-embedea** la
+  narrativa actualizada (antes dejaba el embedding viejo: bug latente que la
+  búsqueda dirigida habría degradado tras cada actualización).
+- **Resiliencia**: un grupo que agota los reintentos de `chatJson` se saltea
+  y se loguea (`tracks: grupo salteado`); la corrida sigue con el resto y el
+  checkpoint no avanza sobre grupos fallidos (se reintenta en la próxima).
+
+### Profile — revisión desde la capa de tracks (v0.4.3)
+
+El profile se revisa a partir de los **tracks existentes** (la capa media de
+consolidación) + los 50 records más recientes, bajo presupuesto de largo
+(`PROFILE_MAX_CHARS` = 8000). El prompt instruye **revisar, no regenerar**:
+el contenido vigente se conserva y se integra lo nuevo. Si la salida no
+valida (longitud/formato), se descarta y queda la versión anterior
+(`profile_history.valid=false`, D7/schema §10).
+
+**Trigger**: se refresca si hay records nuevos desde `last_profile_at` **o**
+si los tracks se movieron después de la última pasada de profile (la capa
+media cambió → el profile conviene revisarla).
 
 ## Jobs y operación
 
@@ -309,9 +361,10 @@ antes de insertarse.
   (`NARRATIVE_TASKS`: estados/tracks/profile). Sirve para que el profile se
   refresque aunque el backlog de destilado tarde varias corridas en
   drenar: esas tareas están gateadas por novedad
-  (`last_tracks_at`/`last_profile_at` + `countRecordsSince`), así que una
-  corrida narrativa sin records nuevos no gasta LLM. El lanzador manual de
-  la UI y `run_curator` aceptan elegir el conjunto de tareas.
+  (`last_tracks_at`/`last_profile_at` + `countRecordsSince`; el profile se
+  refresca también si los tracks se movieron), así que una corrida
+  narrativa sin records nuevos no gasta LLM. El lanzador manual de la UI y
+  `run_curator` aceptan elegir el conjunto de tareas.
 - **Lote por tamaño, no por cantidad (medido en E2E):** la latencia del LLM
   crece superlineal con el prompt (2 raws/1 KB → 12 s; 5/3 KB → 20 s;
   10/6 KB → 30 s; **20/19 KB → 120 s**). El lote de destilado se corta por
@@ -320,7 +373,11 @@ antes de insertarse.
   commitea por separado (el watermark avanza por sub-lote).
 - **Timeout HTTP del provider** (`config.curator.http_timeout_ms`, default
   180 s): con los 60 s fijos, un `distill` de 20 raws reales fallaba siempre.
-  Es distinto del timeout de la corrida (`timeout_ms`).
+  Es distinto del timeout de la corrida (`timeout_ms`). El monolito de tracks
+  (100 records + 20 tracks en una llamada) lo superaba con un reasoning
+  model (medido: >180 s en la corrida real de dic 2026); la consolidación
+  incremental lo resolvió por diseño (llamadas de 13–21 s medidas con el
+  payload real), no subiendo el timeout.
 - **Cuatro dictámenes, una llamada (`decideTriplet`)**: el curador pregunta
   duplicado → contradicción → supersede → corroboración sobre el mismo par.
   En un hub personal el corpus es homogéneo (medido: 380 de 440 records
@@ -388,12 +445,12 @@ antes de insertarse.
   con tope 25) y se los pasa al destilador (`existing`). El destilador puede
   responder `accion: "skip"` + `target_id` cuando el hecho ya está cubierto
   por un record existente: no se inserta nada y el dictamen queda auditado
-  (trazabilidad). Motivo: el destilador era **ciego a la memoria** (a
-  diferencia de `consolidateTracks`, que sí recibe `existing`), así que
+  (trazabilidad). Motivo: el destilador era **ciego a la memoria**, así que
   re-destilaba conocimiento ya almacenado sesión tras sesión — la causa
-  raíz de los duplicados masivos en la cola. Con esto se ataca el origen;
-  el auto-skip de abajo queda como red de seguridad para los casi-idénticos
-  que igual se colaran.
+  raíz de los duplicados masivos en la cola. (Este fix histórico fue
+  reemplazado por la destilación 4a/4b con contexto dirigido, ver Etapa 4.)
+  Con esto se ataca el origen; el auto-skip de abajo queda como red de
+  seguridad para los casi-idénticos que igual se colaran.
 - **Auto-skip por similitud (fix dic 2026):** antes de encolar un duplicado
   de confianza media, si la similitud vectorial con el candidato top es
   ≥ `dedupe.auto_skip_similarity` (default **0,85**) y Jev confirmó
@@ -454,12 +511,13 @@ residuales, ahora atendidos:
 - **P2-7 (export público):** `src/index.ts` exporta el namespace
   `curator`.
 
-Menores aceptados/pospuestos (no bloquean): `updateTrack` no re-embedded
-(H4 no busca en tracks), `CORROBORATION_MIN` fijo en 2, el `kind` de los
-ítems de provenance inválida (`duplicate`, no hay un kind perfecto en el
-enum actual). La recuperación de jobs `running` colgados y el timeout de
-`run_curator` **ya están cerrados** (ver "Jobs y operación" y la sección
-"Timeout cooperativo").
+Menores aceptados/pospuestos (no bloquean): `CORROBORATION_MIN` fijo en 2,
+el `kind` de los ítems de provenance inválida (`duplicate`, no hay un kind
+perfecto en el enum actual). `updateTrack` **ya re-embedea** (cerrado con la
+consolidación incremental v0.4.3: `searchTracks` busca sobre el embedding del
+track, así que quedaría obsoleto tras cada actualización). La recuperación de
+jobs `running` colgados y el timeout de `run_curator` **ya están cerrados**
+(ver "Jobs y operación" y la sección "Timeout cooperativo").
 
 ## Mapeo con `run_curator` (D10)
 

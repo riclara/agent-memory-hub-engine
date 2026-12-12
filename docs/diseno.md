@@ -191,14 +191,22 @@ Patrón "System One" (typesafe.ai/Jev) aplicado a la curaduría (D6):
    OpenAI-compatible): destilación **progresiva** en dos etapas (dic 2026,
    v0.4.0) — 4a extracción (raw → records candidatos, sin ver la memoria) y
    4b grounding (cada candidato vs su vecindario dirigido → hint
-   store/skip/merge/update) — más escribir topic tracks y refrescar profile.
+   store/skip/merge/update) — más la consolidación **incremental** de topic
+   tracks y la revisión del profile (dic 2026, v0.4.3): cada record nuevo se
+   juzga contra sus tracks más relevantes (update/create/skip) y el profile
+   se revisa desde la capa de tracks, no desde los records crudos.
 
 Trade-off aceptado: el dictamen epistémico (¿duplica?/¿contradice?/¿corrobora?/
 ¿reemplaza?) pasa por API externa (Jev); el texto de las memorias no sale de
 la máquina (embedding y LLM generativo son locales/in-process). Desde la
 destilación progresiva (dic 2026), el grounding 4b suma una decisión local de
 acción (store/skip/merge/update) contra un contexto dirigido acotado —
-abarata el prompt y descarta casi-duplicados antes de llegar a Jev.
+abarata el prompt y descarta casi-duplicados antes de llegar a Jev. El mismo
+patrón de contexto dirigido + edición localizada se aplicó a tracks/profile
+(v0.4.3): el monolito de tracks (100 records + 20 tracks en una llamada)
+superaba el timeout HTTP de 180 s con un reasoning model (medido: >180 s en
+la corrida real); la consolidación incremental hace llamadas de 13–21 s y es
+retomable por checkpoint.
 
 Regla anti-dependencia: ambos providers detrás de interfaces
 (`DecisionProvider`, `CuratorLLMProvider`) y configurables en `config`

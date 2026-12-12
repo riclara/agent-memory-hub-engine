@@ -98,8 +98,8 @@ Claves actuales (escritas por `src/curator/pipeline.ts`):
 | key | valor | para qué |
 |---|---|---|
 | `watermark` | `{ at, id }` (compuesto) | último `raw_entries` procesado; el id desempata timestamps empatados |
-| `last_tracks_at` | ISO 8601 | trigger de la etapa 7 (tracks) |
-| `last_profile_at` | ISO 8601 | trigger de la etapa 8 (profile) |
+| `last_tracks_at` | ISO 8601 | checkpoint de la etapa 7 (tracks): `updated_at` del último record procesado (retoma exacta de la consolidación incremental) y trigger de novedad |
+| `last_profile_at` | ISO 8601 | trigger de la etapa 8 (profile); el profile también se refresca si los tracks se movieron después de esta marca |
 
 El watermark es **compuesto** `(created_at, id)` y se avanza **dentro de
 la misma transacción** que consolida el lote: si un provider cae, el lote
@@ -411,7 +411,7 @@ CREATE TABLE topic_tracks (
   title      text NOT NULL,
   summary    text NOT NULL,
   narrative  text NOT NULL,
-  embedding  vector(384),               -- nullable: se vectoriza en fase 2
+  embedding  vector(384),               -- usado por la consolidación incremental (searchTracks) y re-embedeado en cada update
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
