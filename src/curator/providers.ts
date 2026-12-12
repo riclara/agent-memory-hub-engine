@@ -45,6 +45,11 @@ function authHeaders(apiKey?: string): Record<string, string> {
 // commiteadas (reintentar un distill/ground fallido no duplica nada). Solo
 // se reintentan cortes de red transitorios y 502/503/504 (gateway/upstream);
 // el resto (4xx, 500, timeout HTTP, abort de la corrida) falla inmediato.
+//
+// El JSON *inválido del contenido* que devuelve el LLM se reintenta aparte
+// (ver `chatJson`), con este mismo tope: el modelo es no-determinista y un
+// segundo intento con el mismo prompt suele resolverlo. Sin eso, un JSON
+// sucio puntual tumaba la corrida entera (DIC 2026, corrida de destilar).
 const RETRY_ATTEMPTS = 3;
 const RETRY_BASE_DELAY_MS = 500;
 const RETRYABLE_NET_CODES = new Set([
@@ -318,6 +323,52 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
     return chatContent(res);
   }
 
+  /**
+   * Llama al LLM + parsea la respuesta como JSON, reintentando ante JSON
+   * inválido (dic 2026). El modelo es no-determinista y a veces devuelve
+   * prosa alrededor del JSON, cercas sucias o un truncateo puntual: un
+   * reintento con el mismo prompt suele resolverlo. Solo se reintenta el
+   * FALLO DE PARSEO — los cortes de red / 5xx los gestiona `postJson` con
+   * sus propios reintentos. Mismo tope (RETRY_ATTEMPTS) + backoff + abort de
+   * la corrida. Reintentar es seguro: el lote no escribe hasta el commit.
+   */
+  private async chatJson(
+    system: string,
+    user: string,
+    what: string,
+    opts?: ProviderCallOptions,
+  ): Promise<unknown> {
+    let ultimoError: unknown;
+    for (let intento = 1; intento <= RETRY_ATTEMPTS; intento++) {
+      // Abort externo previo (p.ej. durante el backoff): no se lanza un
+      // intento nuevo sobre una corrida ya abortada/cancelada.
+      const signal = opts?.signal;
+      if (signal?.aborted) {
+        const reason = signal.reason;
+        throw reason instanceof ToolError
+          ? reason
+          : new ToolError("curator_timeout", `${what}: timeout de run_curator`);
+      }
+      const texto = await this.chat(system, user, opts);
+      try {
+        return parseJsonBlock(texto, what);
+      } catch (err) {
+        ultimoError = err;
+        // Loguea un fragmento para poder diagnosticar (¿truncateo? ¿prosa?
+        // ¿cercas?): sin esto «JSON inválido» no dice nada del porqué.
+        const fragmento = texto.replace(/\s+/g, " ").trim().slice(0, 120);
+        console.warn(
+          `[amh] ${what}: el LLM devolvió JSON inválido ` +
+            `(intento ${intento}/${RETRY_ATTEMPTS}): «${fragmento}»`,
+        );
+        if (intento < RETRY_ATTEMPTS) {
+          await esperar(RETRY_BASE_DELAY_MS * 2 ** (intento - 1));
+        }
+      }
+    }
+    throw ultimoError;
+  }
+
   async distill(
     batch: { id: string; text: string }[],
     opts?: ProviderCallOptions,
@@ -334,10 +385,7 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
       `preferir menos records mejores (lista vacía si nada es memorable); ` +
       `texto en el idioma original del material.`;
     const user = JSON.stringify({ raw_entries: batch });
-    const out = parseJsonBlock(
-      await this.chat(system, user, opts),
-      "destilar",
-    );
+    const out = await this.chatJson(system, user, "destilar", opts);
     const records = (out as { records?: unknown[] }).records ?? [];
     return records.map((r) => {
       const rec = r as Record<string, unknown>;
@@ -380,10 +428,7 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
       `En cambio, hechos relacionados pero DISTINTOS (otro dispositivo, versión o decisión) sí son nuevos → "store". ` +
       `target_id siempre debe ser un id que figura en el contexto (nunca lo inventes).`;
     const user = JSON.stringify({ candidatos: candidates, contexto: context });
-    const out = parseJsonBlock(
-      await this.chat(system, user, opts),
-      "grounding",
-    );
+    const out = await this.chatJson(system, user, "grounding", opts);
     const decisiones = (out as { decisiones?: unknown[] }).decisiones ?? [];
     const ACCIONES = new Set<string>(["store", "skip", "merge", "update"]);
     return decisiones.map((d, i) => {
@@ -423,10 +468,7 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
       `"backed"/"verified" son confirmados. Si dos records se contradicen, ` +
       `reflejá la duda y no elijas un bando. No inventes estados.`;
     const user = JSON.stringify({ records, existing_tracks: existing });
-    const out = parseJsonBlock(
-      await this.chat(system, user, opts),
-      "consolidar tracks",
-    );
+    const out = await this.chatJson(system, user, "consolidar tracks", opts);
     const tracks = (out as { tracks?: unknown[] }).tracks ?? [];
     return tracks.map((t) => {
       const tr = t as Record<string, unknown>;

@@ -115,3 +115,72 @@ describe("reintentos de errores transitorios (postJson)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("reintentos de JSON inválido del LLM (chatJson)", () => {
+  // Dic 2026: «destilar: el LLM no devolvió JSON válido» tumaba la corrida
+  // entera. El modelo es no-determinista: un segundo intento con el mismo
+  // prompt suele devolver JSON válido. chatJson reintenta SOLO el fallo de
+  // parseo (red/5xx los gestiona postJson), con el mismo tope + backoff.
+  it("JSON inválido intermitente: reintenta y la llamada termina bien", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(okLlm("esto no es json {sucio"))
+      .mockResolvedValueOnce(okLlm('{"records":[]}'));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await llm().distill(lote);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(out).toEqual([]); // {"records":[]} parseado en el 2º intento
+  });
+
+  it("JSON inválido persistente: agota los intentos y falla", async () => {
+    // mockImplementation (no mockResolvedValue): cada intento necesita un
+    // Response FRESCO — el body de un Response ya se consumió una vez.
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() =>
+        Promise.resolve(okLlm("basura que nunca parsea")),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(llm().distill(lote)).rejects.toThrow(/no devolvió JSON válido/);
+    expect(fetchMock).toHaveBeenCalledTimes(3); // RETRY_ATTEMPTS, no más
+  });
+
+  it("ground (4b) también reintenta el JSON inválido", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(okLlm("no es json"))
+      .mockResolvedValueOnce(okLlm('{"decisiones":[]}'));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await llm().ground(
+      [{ texto: "hecho", tipo: "fact", keywords: [] }],
+      [],
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(out).toEqual([]);
+  });
+
+  it("cancelación durante el backoff de JSON: propaga el reason sin nuevos intentos", async () => {
+    const ac = new AbortController();
+    const motivo = new ToolError(
+      "curator_cancelled",
+      "cancelada por el usuario",
+    );
+    const fetchMock = vi.fn().mockResolvedValue(okLlm("no es json")); // siempre inválido
+    vi.stubGlobal("fetch", fetchMock);
+
+    const promesa = llm().distill(lote, { signal: ac.signal });
+    // Falla el parseo del 1er intento; se cancela durante el backoff de
+    // 500 ms: no debe lanzarse un intento nuevo sobre la corrida abortada.
+    setTimeout(() => ac.abort(motivo), 100);
+
+    const err = await promesa.catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolError);
+    expect((err as ToolError).code).toBe("curator_cancelled");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
