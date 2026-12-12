@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.4.3 (dic 2026)
+
+### Consolidación incremental de tracks y profile (etapas 7/8 v2)
+
+La corrida de narrativas cayó con `curador LLM: timeout HTTP` (exactamente
+180 s): el monolito de tracks mandaba hasta 100 records + los 20 tracks en
+UNA sola llamada (payloads medidos de 50–85 KB) y con un reasoning model la
+llamada real superó el timeout. Mismo patrón que la destilación 4a/4b,
+basado en NapMem (checkpoint incremental + ediciones localizadas),
+Letta/MemGPT, AWS Bedrock AgentCore y Mem0:
+
+- **Etapa 7 v2**: solo los records nuevos desde el checkpoint
+  (`last_tracks_at` = `updated_at` del último record procesado, cap 60,
+  cold start 100); contexto dirigido por record (top-2 tracks por embedding,
+  piso `grounding_min_similarity`, tope 8); agrupación por vecindario;
+  nuevo provider `groundTracks()` dictamina `update`/`create`/`skip` por
+  record (ediciones localizadas). Guardas: `track_id` inventado degrada a
+  skip; narrativa inválida conserva la versión previa; evidencia fusionada
+  con la protección de ventana E2E. Un grupo que agota los reintentos se
+  saltea y se loguea: la corrida sigue drenando.
+- **Bug latente corregido**: `updateTrack` ahora **re-embedea** la narrativa
+  (antes la búsqueda del track degradaba tras cada actualización).
+- **Etapa 8 v2**: el profile se revisa desde la capa de tracks (no de los
+  records crudos) + 50 records frescos, bajo `PROFILE_MAX_CHARS`; se
+  refresca también si los tracks se movieron aunque no haya records nuevos.
+- **Fuera** `consolidateTracks` y `TrackProposal` (código muerto, sin flag).
+- Validado contra `pico-agent` real: `groundTracks` 5/5 OK, 13–21 s por
+  llamada (vs >180 s del monolito). 704 tests verdes.
+
 ## v0.4.2 (dic 2026)
 
 ### Prompts endurecidos: el modelo ya no se desborda destilando cada fragmento
