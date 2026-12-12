@@ -1,6 +1,6 @@
 {
   "name": "agent-memory-hub-engine",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Hub de memoria a largo plazo para agentes (MCP + PGlite + interfaz MD)",
   "type": "module",
   "license": "MIT",
