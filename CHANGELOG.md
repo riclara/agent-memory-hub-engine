@@ -12,22 +12,42 @@ basado en NapMem (checkpoint incremental + ediciones localizadas),
 Letta/MemGPT, AWS Bedrock AgentCore y Mem0:
 
 - **Etapa 7 v2**: solo los records nuevos desde el checkpoint
-  (`last_tracks_at` = `updated_at` del último record procesado, cap 60,
+  (`last_tracks_at` = el `updated_at` MÁS NUEVO del lote procesado, cap 60,
   cold start 100); contexto dirigido por record (top-2 tracks por embedding,
   piso `grounding_min_similarity`, tope 8); agrupación por vecindario;
   nuevo provider `groundTracks()` dictamina `update`/`create`/`skip` por
   record (ediciones localizadas). Guardas: `track_id` inventado degrada a
   skip; narrativa inválida conserva la versión previa; evidencia fusionada
-  con la protección de ventana E2E. Un grupo que agota los reintentos se
-  saltea y se loguea: la corrida sigue drenando.
+  con la protección de ventana E2E.
+- **Trozado de grupos** (`TRACKS_GRUPO_MAX` = 25): un grupo gigante
+  (medido en la prueba sobre datos reales: cold start sin tracks —103
+  records en el grupo de contexto vacío—) produce una sola llamada que
+  supera el timeout HTTP. Chunks de ≤25 records (~10 KB) → llamadas de
+  15-60 s.
+- **Checkpoint honesto**: si un chunk falla de forma persistente, la etapa
+  se detiene ahí (se loguea), el checkpoint retrocede a 1 ms debajo del
+  chunk fallido y la corrida sigue (profile/jobs). El checkpoint NUNCA
+  avanza sobre trabajo no hecho (la primera versión lo guardaba
+  incondicionalmente y perdía para siempre la tanda de un grupo fallido —
+  detectado en la prueba sobre copia de producción). El reintento es
+  seguro: los updates fusionan evidencia y los tracks creados entran al
+  contexto de la próxima tanda (no se duplican).
+- **Disciplina de creación**: el prompt exige ≤2-3 tracks por lote (un
+  track por tema, no uno por record) — medido: 14 tracks temáticos de 100
+  records, sin redundancias.
 - **Bug latente corregido**: `updateTrack` ahora **re-embedea** la narrativa
   (antes la búsqueda del track degradaba tras cada actualización).
 - **Etapa 8 v2**: el profile se revisa desde la capa de tracks (no de los
   records crudos) + 50 records frescos, bajo `PROFILE_MAX_CHARS`; se
   refresca también si los tracks se movieron aunque no haya records nuevos.
+  El prompt ahora impone el límite como DURO (medido: el modelo escribió
+  8889/8000 chars y la validación descartó la versión; ahora escribe ~5.8k).
 - **Fuera** `consolidateTracks` y `TrackProposal` (código muerto, sin flag).
 - Validado contra `pico-agent` real: `groundTracks` 5/5 OK, 13–21 s por
-  llamada (vs >180 s del monolito). 704 tests verdes.
+  llamada (vs >180 s del monolito); corrida completa sobre copia de
+  producción: 14 tracks (todos vectorizados) + evidencia + profile válido
+  en ~7 min; segunda corrida = no-op (gates incrementales). 704 tests
+  verdes.
 
 ## v0.4.2 (dic 2026)
 

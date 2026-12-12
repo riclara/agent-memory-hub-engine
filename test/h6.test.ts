@@ -1,7 +1,7 @@
 // H6 hermético (mocks, sin red): pipeline del curador, watermark,
 // jobs, umbrales de dictamen, tracks/profile y ejecución de
 // accion_sugerida al resolver review items.
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -845,10 +845,10 @@ describe("Etapa 7 v2: evidencia y guardas de los dictamenes de tracks", () => {
       "INSERT INTO track_evidence (track_id, record_id) VALUES ($1, $2), ($1, $3)",
       [trackId, rA.id, rB.id],
     );
-    // El LLM juzga al grupo [B, A] (orden DESC del cold start): B → update,
-    // A → skip. La evidencia queda con lo que el LLM SÍ juzgó: [B]. Lo que
-    // estaba en la ventana y no fue dictaminado como evidencia se va (antes
-    // replaceTrackEvidence solo insertaba).
+    // El LLM juzga al grupo en orden ASC [A, B]: A (idx 0) → update, B
+    // (idx 1) → skip. La evidencia queda con lo que el LLM SÍ juzgó: [A]. Lo
+    // que estaba en la ventana y no fue dictaminado como evidencia se va
+    // (antes replaceTrackEvidence solo insertaba).
     llm.trackDictamenes = [
       {
         indice: 0,
@@ -866,7 +866,7 @@ describe("Etapa 7 v2: evidencia y guardas de los dictamenes de tracks", () => {
       [trackId],
     );
     expect(ev.rows).toHaveLength(1);
-    expect(ev.rows[0].record_id).toBe(rB.id);
+    expect(ev.rows[0].record_id).toBe(rA.id);
   });
 
   it("track_id inventado (fuera del contexto) degrada a skip y no tumba la corrida", async () => {
@@ -940,17 +940,20 @@ describe("Etapa 7 v2: dedupe de dictamenes sobre el mismo track", () => {
     expect(Number(ev.rows[0].n)).toBe(2);
   });
 
-  it("grupo que falla de forma persistente se saltea: la corrida sigue y commitea el resto", async () => {
-    await service.remember({ texto: "hecho A", tipo: "fact" });
+  it("chunk que falla de forma persistente detiene la etapa y el checkpoint no avanza sobre el fallo", async () => {
+    const rA = await service.remember({ texto: "hecho A", tipo: "fact" });
     // Texto MUY distinto: no hit de vector → grupo de contexto vacío aparte.
-    await service.remember({
+    const rB = await service.remember({
       texto: "contenido ajeno al track alpha zzzqqq",
       tipo: "fact",
     });
-    // Un grupo con contexto (track presente) falla siempre; el grupo de
-    // contexto vacío tiene éxito. El run no se cae.
     const trackId = crypto.randomUUID();
     await insertTrackConVec(trackId, "n", "hecho A");
+
+    // El grupo de A (más viejo → se procesa primero) falla siempre. Con el
+    // checkpoint de timestamp único, saltear y seguir sería inseguro: los
+    // records de los grupos posteriores no se distinguirían de los no
+    // procesados. La etapa se detiene en el fallo.
     let llamadas = 0;
     const llmParcial = {
       ...llm,
@@ -972,18 +975,48 @@ describe("Etapa 7 v2: dedupe de dictamenes sobre el mismo track", () => {
         }));
       },
     };
-    const { resumen } = await runCurator(
-      { ...deps(), llm: llmParcial as unknown as typeof llm },
-      { tareas: ["tracks"] },
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { resumen } = await runCurator(
+        { ...deps(), llm: llmParcial as unknown as typeof llm },
+        { tareas: ["tracks"] },
+      );
+      // La corrida NO se cae: el grupo de B nunca se procesó (la etapa se
+      // detuvo en el primer chunk fallido) y el job terminó.
+      expect(llamadas).toBe(1);
+      expect(resumen.tracks_actualizados).toBe(0);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("etapa detenida"),
+      );
+      // El checkpoint quedó 1 ms debajo del record más viejo del chunk
+      // fallido (A): la próxima corrida reintenta A (+ lo que venga después).
+      const ck = await store.pg.query<{ v: string }>(
+        "SELECT value AS v FROM curator_state WHERE key = 'last_tracks_at'",
+      );
+      const ra = await store.pg.query<{ updated_at: Date }>(
+        "SELECT updated_at FROM records WHERE id = $1",
+        [rA.id],
+      );
+      expect(new Date(ck.rows[0].v).getTime()).toBe(
+        ra.rows[0].updated_at.getTime() - 1,
+      );
+    } finally {
+      warn.mockRestore();
+    }
+
+    // Retry con un provider sano: el tramo fallido se reprocesa (todo skip,
+    // sin escrituras) y el checkpoint avanza al lote completo (más nuevo).
+    await runCurator(deps(), { tareas: ["tracks"] });
+    const ck2 = await store.pg.query<{ v: string }>(
+      "SELECT value AS v FROM curator_state WHERE key = 'last_tracks_at'",
     );
-    // El grupo con contexto falló (logueado + salteado); la corrida terminó.
-    expect(llamadas).toBe(2); // un grupo por vecindario distinto
-    expect(resumen.tracks_actualizados).toBe(0);
-    // El checkpoint avanzó: una segunda corrida sin novedades no re-procesa.
-    const last = await store.pg.query<{ n: number }>(
-      "SELECT count(*)::int AS n FROM curator_state WHERE key = 'last_tracks_at'",
+    const rb = await store.pg.query<{ updated_at: Date }>(
+      "SELECT updated_at FROM records WHERE id = $1",
+      [rB.id],
     );
-    expect(Number(last.rows[0].n)).toBe(1);
+    expect(new Date(ck2.rows[0].v).getTime()).toBe(
+      rb.rows[0].updated_at.getTime(),
+    );
   });
 });
 
@@ -2200,12 +2233,15 @@ describe("curador: decideTriplet (una llamada para los tres dictámenes)", () =>
 });
 
 describe("E2E dic2026: la ventana narrativa no borra evidencia que el LLM no vio", () => {
-  it("con >100 records, el link a un record fuera de la ventana sobrevive", async () => {
+  it("con >100 records, la tanda se trocea y el link fuera de ventana sobrevive", async () => {
     // 102 records: los 2 más viejos quedan FUERA de la tanda de tracks
-    // (cold start = los 100 más recientes; la tanda es la ventana).
+    // (cold start = los 100 más recientes; la tanda es la ventana). La tanda
+    // se trocea en chunks de ≤25 (medido: un grupo gigante superaba el
+    // timeout HTTP) y cada chunk llama al LLM una vez.
     const viejo = await service.remember({ texto: "hecho viejo fuera de ventana", tipo: "fact" });
+    const recientes: { id: string }[] = [];
     for (let i = 0; i < 100; i += 1) {
-      await service.remember({ texto: `hecho reciente ${i}`, tipo: "fact" });
+      recientes.push(await service.remember({ texto: `hecho reciente ${i}`, tipo: "fact" }));
     }
     const trackId = crypto.randomUUID();
     await insertTrackConVec(trackId, "n", "hecho reciente 0");
@@ -2213,19 +2249,24 @@ describe("E2E dic2026: la ventana narrativa no borra evidencia que el LLM no vio
       "INSERT INTO track_evidence (track_id, record_id) VALUES ($1, $2)",
       [trackId, viejo.id],
     );
-    // El LLM ve solo la tanda y dictamina update sobre el record más nuevo
-    // (idx 0 del grupo, orden DESC); el resto del grupo → skip (sin dictamen).
-    const reciente = await service.remember({ texto: "hecho reciente extra", tipo: "fact" });
+    // Todos los records de la tanda hit-ean el track → 1 grupo → 4 chunks
+    // (ASC: reciente 1..25 | 26..50 | 51..75 | 76..99+extra). El mock
+    // dictamina update en el idx 0 de cada chunk.
+    await service.remember({ texto: "hecho reciente extra", tipo: "fact" });
     llm.trackDictamenes = [
       { indice: 0, accion: "update", track_id: trackId, titulo: "t", resumen: "s", narrativa: "n" },
     ];
     await runCurator(deps(), { tareas: ["tracks"] });
+    expect(llm.trackCalls.length).toBe(4); // trozado, no una llamada gigante
     const ev = await store.pg.query<{ record_id: string }>(
       "SELECT record_id FROM track_evidence WHERE track_id = $1 ORDER BY record_id",
       [trackId],
     );
     const ids = ev.rows.map((r) => r.record_id);
-    expect(ids).toContain(reciente.id); // lo que vio, sí
-    expect(ids).toContain(viejo.id); // lo que no vio, se conserva
+    // El idx 0 del chunk 1 es "hecho reciente 1" (la tanda ASC excluye los
+    // 2 más viejos): lo que el LLM juzgó, sí.
+    expect(ids).toContain(recientes[1].id);
+    // Lo que quedó fuera de la ventana (no lo vio) se conserva.
+    expect(ids).toContain(viejo.id);
   });
 });

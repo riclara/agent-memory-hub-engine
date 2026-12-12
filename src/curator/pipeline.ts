@@ -88,6 +88,12 @@ const TRACKS_COLD_START = 100;
 const TRACK_K = 2;
 const TRACK_TOPE = 8;
 const TRACK_NARRATIVA_MAX = 4000;
+// Trozo máximo de records por llamada a `groundTracks`. Medido en la prueba
+// de dic 2026: un grupo gigante (cold start sin tracks —los 103 records
+// caen en el grupo de contexto vacío—) produce UNA llamada que supera el
+// timeout HTTP de 180 s. Con chunks de ≤25 records (~10 KB de payload) las
+// llamadas bajan a 15-30 s.
+const TRACKS_GRUPO_MAX = 25;
 
 export interface CuratorDeps {
   /** Instancia raíz (abre transacciones). */
@@ -1599,15 +1605,12 @@ async function runTracks(
   const last = await cur.getCuratorState<string>(LAST_TRACKS_KEY);
 
   // Entrada: cold start vs incremental (etapa 7 v2). El checkpoint es el
-  // `updated_at` del último record procesado (no now()): si el cap cortó
-  // la tanda, la próxima corrida retoma exactamente donde quedó (mismo
-  // principio que el watermark de la destilación).
+  // `updated_at` del lote (no now()): si el cap cortó la tanda, la próxima
+  // corrida retoma exactamente donde quedó (mismo principio que el
+  // watermark de la destilación).
   let records: (RecordLiteRow & { updatedAt: Date })[];
-  let checkpoint: Date;
   if (last === null) {
-    // Cold start: bootstrap con los más recientes (como el monolito viejo);
-    // el checkpoint es el más viejo de la ventana, así los records creados
-    // DURANTE la llamada al LLM no se pierden para siempre.
+    // Cold start: bootstrap con los más recientes (como el monolito viejo).
     records = await cur.listRecordsMostRecent(TRACKS_COLD_START);
     if (records.length === 0) return;
     if (records.length === TRACKS_COLD_START) {
@@ -1617,7 +1620,6 @@ async function runTracks(
         ...(await cur.listRecordsAt(borde, records.map((r) => r.id))),
       );
     }
-    checkpoint = records[records.length - 1].updatedAt;
   } else {
     // Trigger estilo NapMem evaluado en batch: solo si hay records
     // nuevos/actualizados desde la última corrida de tracks.
@@ -1634,8 +1636,18 @@ async function runTracks(
       );
     }
     if (records.length === 0) return;
-    checkpoint = records[records.length - 1].updatedAt;
   }
+
+  // Checkpoint de la tanda: el `updated_at` MÁS NUEVO del lote. Los records
+  // creados DURANTE la corrida son más nuevos que este checkpoint → los
+  // toma la próxima. Si un chunk falla, `checkpointEfectivo` (abajo)
+  // retrocede a 1 ms debajo del chunk fallido: el checkpoint NUNCA avanza
+  // sobre trabajo no hecho (medido en la prueba de dic 2026: guardarlo
+  // incondicionalmente perdía para siempre la tanda de un grupo fallido).
+  const checkpointTanda = records.reduce(
+    (max, r) => (r.updatedAt > max ? r.updatedAt : max),
+    records[0].updatedAt,
+  );
 
   // La ventana narrativa: lo ÚNICO que el LLM ve en esta corrida. Sirve
   // para no borrar evidencia de records que no juzgó (la fusión conserva
@@ -1654,10 +1666,50 @@ async function runTracks(
     else g.push(r);
   }
 
-  // Dictámenes localizados por grupo (update/create/skip), no reescritura
-  // global. Un grupo que falla de forma persistente (chatJson agotó los
-  // reintentos) se saltea y se loguea: la corrida sigue drenando el resto
-  // (NapMem: las escrituras inválidas se revierten, no detienen al builder).
+  // Orden de trabajo: los grupos ASC por su record más viejo y, dentro de
+  // cada grupo, los records también ASC. Motivo: el checkpoint es un único
+  // timestamp — si un chunk falla la etapa se DETIENE ahí (no se saltea y
+  // sigue: los records de los grupos posteriores no se pueden distinguir de
+  // los no procesados) y el checkpoint queda 1 ms debajo del chunk fallido,
+  // así la próxima corrida reintenta exacto.
+  const cmpAsc = (
+    a: { updatedAt: Date; id: string },
+    b: { updatedAt: Date; id: string },
+  ): number =>
+    a.updatedAt < b.updatedAt
+      ? -1
+      : a.updatedAt > b.updatedAt
+        ? 1
+        : a.id < b.id
+          ? -1
+          : a.id > b.id
+            ? 1
+            : 0;
+  const gruposAsc = [...grupos.values()]
+    .map((g) => [...g].sort(cmpAsc))
+    .sort((a, b) => cmpAsc(a[0], b[0]));
+  // Trozado: los grupos gigantes (medido: cold start sin tracks, 103
+  // records en el grupo de contexto vacío) producen una sola llamada que
+  // supera el timeout HTTP. Chunks de ≤ TRACKS_GRUPO_MAX records con el
+  // mismo contexto dirigido.
+  const trabajos: { chunk: typeof records; n: number }[] = [];
+  for (const g of gruposAsc) {
+    for (let i = 0; i < g.length; i += TRACKS_GRUPO_MAX) {
+      trabajos.push({
+        chunk: g.slice(i, i + TRACKS_GRUPO_MAX),
+        n: trabajos.length,
+      });
+    }
+  }
+
+  // Dictámenes localizados por chunk (update/create/skip), no reescritura
+  // global. Un chunk que falla de forma persistente (chatJson agotó los
+  // reintentos) detiene la etapa: se loguea, el checkpoint no avanza más
+  // allá y la corrida SIGUE (profile/jobs); el tramo fallido se reintenta
+  // en la próxima. Los chunks ya dictaminados se aplican igual: sus
+  // escrituras son seguras de re-procesar (los updates fusionan evidencia y
+  // los tracks creados entran al contexto de la próxima tanda → el LLM los
+  // ve y no los duplica).
   const presupuesto = deps.groundingChars ?? DEFAULT_GROUNDING_CHARS;
   const updates = new Map<
     string,
@@ -1669,14 +1721,15 @@ async function runTracks(
     narrativa: string;
     evidencias: string[];
   }[] = [];
-  for (const grupo of grupos.values()) {
+  let checkpointEfectivo = checkpointTanda;
+  for (const { chunk, n } of trabajos) {
     throwIfAborted(signal);
-    const contexto = unirContextoTracks(grupo, contextoPorRecord, presupuesto);
+    const contexto = unirContextoTracks(chunk, contextoPorRecord, presupuesto);
     let dictamenes: TrackDictamen[];
     try {
       dictamenes = await llm.groundTracks(
         // P2-11: el input lleva state (learning = tentativo en el prompt).
-        grupo.map((r) => ({
+        chunk.map((r) => ({
           texto: r.text,
           tipo: r.type as RecordType,
           state: r.state,
@@ -1687,16 +1740,19 @@ async function runTracks(
     } catch (err) {
       throwIfAborted(signal); // la cancelación se propaga, no se saltea
       console.warn(
-        `[amh] tracks: grupo salteado (${grupo.length} records): ` +
-          String(err).replace(/\s+/g, " ").slice(0, 140),
+        `[amh] tracks: chunk ${n + 1}/${trabajos.length} falló ` +
+          `(${chunk.length} records) — etapa detenida, checkpoint sin ` +
+          `avanzar sobre el fallo: ` +
+          String(err).replace(/\s+/g, " ").slice(0, 120),
       );
-      continue;
+      checkpointEfectivo = new Date(chunk[0].updatedAt.getTime() - 1);
+      break;
     }
     const idsContexto = new Set(contexto.map((t) => t.id));
-    for (let i = 0; i < grupo.length; i++) {
+    for (let i = 0; i < chunk.length; i++) {
       const dec = dictamenes.find((d) => d.indice === i);
       if (dec === undefined) continue;
-      const r = grupo[i];
+      const r = chunk[i];
       if (dec.accion === "update") {
         // Prohibido inventar ids: el track_id debe figure en el contexto
         // (misma regla que 4b); narrativa inválida → se conserva la previa.
@@ -1803,7 +1859,7 @@ async function runTracks(
     throwIfAborted(signal);
     // P0-2 (D4): los tracks también llevan embedding; sellar el índice.
     await sealIndexMeta(tx as unknown as EmbeddingPg, deps.embeddings);
-    await c.setCuratorState(LAST_TRACKS_KEY, checkpoint.toISOString());
+    await c.setCuratorState(LAST_TRACKS_KEY, checkpointEfectivo.toISOString());
   });
 }
 

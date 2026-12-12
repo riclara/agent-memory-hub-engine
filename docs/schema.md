@@ -98,7 +98,7 @@ Claves actuales (escritas por `src/curator/pipeline.ts`):
 | key | valor | para qué |
 |---|---|---|
 | `watermark` | `{ at, id }` (compuesto) | último `raw_entries` procesado; el id desempata timestamps empatados |
-| `last_tracks_at` | ISO 8601 | checkpoint de la etapa 7 (tracks): `updated_at` del último record procesado (retoma exacta de la consolidación incremental) y trigger de novedad |
+| `last_tracks_at` | ISO 8601 | checkpoint de la etapa 7 (tracks): el `updated_at` más nuevo del lote procesado (retoma exacta de la consolidación incremental); si un chunk falla retrocede a 1 ms debajo del fallo. También trigger de novedad |
 | `last_profile_at` | ISO 8601 | trigger de la etapa 8 (profile); el profile también se refresca si los tracks se movieron después de esta marca |
 
 El watermark es **compuesto** `(created_at, id)` y se avanza **dentro de

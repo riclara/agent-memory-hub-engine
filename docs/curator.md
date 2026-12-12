@@ -268,11 +268,12 @@ NapMem (checkpoint incremental + ediciones localizadas), Letta/MemGPT
 existente sin reescribir lo viejo) y Mem0 (dictamen ADD/UPDATE/NOOP):
 
 - **Tanda**: solo los records **posteriores al checkpoint**
-  (`last_tracks_at` = `updated_at` del último record procesado), cap **60**
-  por corrida (`TRACKS_BATCH`). Sin checkpoint (cold start) entran los 100
-  más recientes y el checkpoint queda en el borde de la ventana. El cap se
-  mide sobre `updated_at`: si cortó, la próxima corrida retoma exacto
-  (expansión de empates en el borde, determinista).
+  (`last_tracks_at` = el `updated_at` MÁS NUEVO del lote procesado, no
+  `now()`), cap **60** por corrida (`TRACKS_BATCH`). Sin checkpoint
+  (cold start) entran los 100 más recientes. El cap se mide sobre
+  `updated_at`: si cortó, la próxima corrida retoma exacto (expansión de
+  empates en el borde, determinista). Los records creados DURANTE la
+  corrida son más nuevos que el checkpoint → los toma la próxima.
 - **Contexto dirigido por record**: cada record busca sus **2 tracks** más
   relevantes (`searchTracks`, top-K por embedding con piso
   `grounding_min_similarity` = 0.5), unión deduplicada con tope **8 tracks**
@@ -281,6 +282,12 @@ existente sin reescribir lo viejo) y Mem0 (dictamen ADD/UPDATE/NOOP):
 - **Agrupación por vecindario**: los records que comparten tracks se juzgan
   en una sola llamada (mismo vecindario = mismo tema); el resto agrupa por
   contexto vacío (solo `create`/`skip`).
+- **Trozado** (`TRACKS_GRUPO_MAX` = 25): un grupo gigante (medido: cold
+  start sin tracks —103 records en el grupo de contexto vacío—) produce una
+  sola llamada que supera el timeout HTTP. Los grupos se trocean en chunks
+  de ≤25 records (~10 KB de payload → llamadas de 15-60 s), procesados en
+  orden ASC por record (el checkpoint es un timestamp único y necesita
+  contigüidad).
 - **Dictamen localizado** (`groundTracks`): por record, `update` (extiende la
   narrativa de un track del contexto), `create` (tema nuevo) o `skip`.
   El pipeline valida: `track_id` fuera del contexto degrada a `skip`
@@ -294,16 +301,21 @@ existente sin reescribir lo viejo) y Mem0 (dictamen ADD/UPDATE/NOOP):
   (lo que el LLM no vio no se puede quitar). `updateTrack` **re-embedea** la
   narrativa actualizada (antes dejaba el embedding viejo: bug latente que la
   búsqueda dirigida habría degradado tras cada actualización).
-- **Resiliencia**: un grupo que agota los reintentos de `chatJson` se saltea
-  y se loguea (`tracks: grupo salteado`); la corrida sigue con el resto y el
-  checkpoint no avanza sobre grupos fallidos (se reintenta en la próxima).
+- **Resiliencia**: un chunk que agota los reintentos de `chatJson` detiene
+  la etapa: se loguea (`tracks: chunk N/M falló`), el checkpoint retrocede
+  a 1 ms debajo del chunk fallido y la corrida sigue (profile/jobs). El
+  checkpoint NUNCA avanza sobre trabajo no hecho; el reintento es seguro
+  (los updates fusionan evidencia y los tracks creados entran al contexto
+  de la próxima tanda → no se duplican).
 
 ### Profile — revisión desde la capa de tracks (v0.4.3)
 
 El profile se revisa a partir de los **tracks existentes** (la capa media de
 consolidación) + los 50 records más recientes, bajo presupuesto de largo
 (`PROFILE_MAX_CHARS` = 8000). El prompt instruye **revisar, no regenerar**:
-el contenido vigente se conserva y se integra lo nuevo. Si la salida no
+el contenido vigente se conserva y se integra lo nuevo, e impone el límite de
+largo como DURO (medido: sin el límite duro el modelo escribió 8889/8000
+chars y la versión se descartó; ahora escribe ~5.8k). Si la salida no
 valida (longitud/formato), se descarta y queda la versión anterior
 (`profile_history.valid=false`, D7/schema §10).
 

@@ -505,6 +505,8 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
       `tracks del contexto y devolvés el track COMPLETO revisado (titulo, resumen, narrativa); ` +
       `"create": el record abre un tema NUEVO que ningún track cubre → completá titulo/resumen/narrativa (track_id null); ` +
       `"skip": el record ya está reflejado en un track o no alcanza relevancia narrativa → dejá el resto en null. ` +
+      `Creá POCOS tracks por lote (máximo 2-3): los records del MISMO tema van a UN solo track ` +
+      `(un track por tema, no uno por record); ante la duda entre crear y actualizar, actualizá. ` +
       `Concisión: resumen como máx ~300 caracteres; narrativa como máx ~1500 caracteres. ` +
       `Si el contexto de un record viene vacío, solo podés "create" o "skip". ` +
       // P2-11: gate narrativo — no afirmar datos no verificados.
@@ -555,8 +557,14 @@ export class OpenAICompatibleLLM implements CuratorLLMProvider {
       `y records frescos aún no agregados. REVISÁ el profile existente a la luz ` +
       `de la evidencia nueva: conservá lo que sigue vigente, integrá lo nuevo y ` +
       `descartá lo desactualizado o contradicho. NO lo regeneres desde cero. ` +
-      `Respondé SOLO el texto del profile revisado (markdown, máx ${maxChars} ` +
-      `caracteres), sin cercas ni JSON ni comentarios sobre el proceso. ` +
+      `Respondé SOLO el texto del profile revisado (markdown), sin cercas ni JSON ` +
+      `ni comentarios sobre el proceso. ` +
+      // Límite duro medido (dic 2026): el modelo escribió 8889/8000 chars y
+      // la validación descartó la versión Entera. Planificar el largo.
+      `LIMITE DURO: ${maxChars} caracteres — si te pasás, la versión se ` +
+      `DESCARTA ENTERA y se conserva la anterior. Escribí como máx ` +
+      `${Math.floor(maxChars * 0.875)} caracteres: planificá el largo ANTES ` +
+      `de escribir y sé selectivo (lo esencial del retrato, no exhaustivo). ` +
       // P2-11: gate narrativo — no afirmar datos no verificados.
       `Un record o track con state "learning" es TENTATIVO (no lo presentes ` +
       `como hecho verificado; si lo mencionás, marcá la incertidumbre); ` +

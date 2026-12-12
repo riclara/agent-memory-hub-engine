@@ -422,11 +422,14 @@ código):
   (100 records + 20 tracks en una llamada, 50–85 KB) superaba el timeout
   HTTP de 180 s con un reasoning model (medido: >180 s en la corrida real).
   Ahora cada record nuevo se juzga contra sus 2 tracks más relevantes
-  (contexto dirigido, tope 8), agrupados por vecindario, con dictamen
-  localizado update/create/skip; el checkpoint (`last_tracks_at`) es el
-  `updated_at` del último record procesado, así que el cap de 60/corrida es
-  retomable. `updateTrack` re-embedea la narrativa. Un grupo que agota los
-  reintentos se saltea y se loguea; la corrida sigue.
+  (contexto dirigido, tope 8), agrupados por vecindario y trozados en
+  chunks de ≤25 (un grupo gigante —cold start sin tracks— medido: 103
+  records en una sola llamada, timeout), con dictamen localizado
+  update/create/skip. El checkpoint (`last_tracks_at`) es el `updated_at`
+  más nuevo del lote; si un chunk falla la etapa se detiene y el checkpoint
+  retrocede (nunca avanza sobre trabajo no hecho). `updateTrack`
+  re-embedea la narrativa. Validado sobre copia de producción: 14 tracks
+  temáticos + profile válido en ~7 min.
 - **Ventana narrativa determinista**: tracks ordena por
   `(updated_at DESC, id DESC)`; sin el desempate, la ingesta en lotes (mismo
   timestamp) hacía que cada corrida viera un conjunto distinto.
