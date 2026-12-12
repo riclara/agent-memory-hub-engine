@@ -1,6 +1,14 @@
 # Changelog
 
-## Sin publicar (en curso)
+## v0.5.0 (dic 2026)
+
+### Mejora integral de la curación de raws
+
+Cierra los 9 frentes de `docs/investigacion-curacion-raw.md` (2.1–2.9):
+estados bi-temporales, verificación de fidelidad, medición de extracción,
+retrieve consciente de validez, refuerzo/olvido suave y links asociativos.
+Migraciones nuevas: `015`–`019` (todas backward-compatible; backfill validado
+en copia de producción).
 
 ### Curación de raws — links asociativos record→record (2.8)
 
