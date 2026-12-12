@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.4.1 (dic 2026)
+
+### Resiliencia: el JSON inválido del LLM ya no tumba la corrida
+
+En una corrida de destilar+reconciliar, «destilar: el LLM no devolvió JSON
+válido» propagaba un ToolError que mataba la corrida entera. El modelo es
+no-determinista: un segundo intento con el mismo prompt suele devolver JSON
+válido (truncateo, prosa alrededor o cercas sucias son puntuales).
+
+- Nuevo `chatJson()` en `OpenAICompatibleLLM`: `distill` (4a), `ground` (4b)
+  y `consolidar tracks` pasan por él y reintenta SOLO el fallo de parseo, con
+  el mismo tope (3 intentos) + backoff 500/1000 ms + abort que `postJson`.
+  Los cortes de red / 5xx siguen manejándolos en `postJson` (sin cambios).
+- Loguea un fragmento (120 chars) de la respuesta rechazada para poder
+  diagnosticar — antes «JSON inválido» no decía nada del porqué.
+- Reintentar es seguro: el lote no escribe hasta el commit y el watermark
+  solo avanza en tx commiteadas.
+- El provider de decisiones (TypeSafe/Jev) no tiene este hueco: es una API
+  estructurada (`{answers:{…}}`) vía `postJson`, que ya reintenta red.
+
++4 tests (JSON inválido intermitente / persistente / en `ground` / cancelación
+durante el backoff). Hermetico completo: 703 verdes.
+
 ## v0.4.0 (dic 2026)
 
 ### Reintentos de errores transitorios en las llamadas a providers
