@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.5.2 (dic 2026)
+
+### Fixes
+
+- **`curador LLM: timeout HTTP` en la corrida de profile (2ª incidencia)**:
+  `refreshProfile` era el único paso del curador sin acotar — su payload
+  crecía con la memoria (profile actual + todos los tracks + 50 records
+  ≈ 40–50 KB) y el timeout HTTP caía exacto (medido: 180 s justos después
+  del checkpoint de tracks, job `c6dd962c`). La evidencia del profile se
+  recorta ahora por `config.curator.batch_chars` (menos el largo del
+  `profile_actual`, piso 4000): tracks primero, records después, cortando
+  en el primer ítem que no entra (ambas listas van `updated_at DESC`, así
+  que se descarta lo más viejo). Se loguea cuando recorta.
+  Nuevo helper `recortarPorPresupuesto` + tests de unidad e integración.
+
 ## v0.5.1 (dic 2026)
 
 ### Fixes
