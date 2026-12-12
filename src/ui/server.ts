@@ -121,7 +121,17 @@ export interface HealthDeps {
 export interface EstadoDeps {
   dataDir: string;
   version: string;
-  bind: { host: string; port: number; hasToken: boolean };
+  bind: {
+    host: string;
+    port: number;
+    /**
+     * Hay token (maestro `server.token` o MCP por agente). Admite una
+     * función: en ese caso se relee en cada request, así que el alta/baja
+     * de tokens desde /ui/config → Acceso se refleja en los snippets de
+     * conexión sin reiniciar el hub (igual que la auth de /mcp).
+     */
+    hasToken: boolean | (() => boolean | Promise<boolean>);
+  };
   model: { id: string; cached: boolean };
   migrationsApplied: number;
   mcpStats: () => McpStats;
@@ -1253,6 +1263,12 @@ export function createUiApp(
           vecState === null
             ? null
             : { ...getVectorProgress(), ...vecState };
+        // hasToken puede venir como thunk: se relee por request para que el
+        // alta/baja de tokens en /ui/config → Acceso aplique sin reiniciar.
+        const hasToken =
+          typeof estado.bind.hasToken === "function"
+            ? await estado.bind.hasToken()
+            : estado.bind.hasToken;
         return {
           status,
           html: estadoView({
@@ -1263,7 +1279,7 @@ export function createUiApp(
             providers,
             stats: await service.stats(),
             lastJob,
-            bind: estado.bind,
+            bind: { host: estado.bind.host, port: estado.bind.port, hasToken },
             mcp: estado.mcpStats(),
             // Progreso vivo de la ingesta (banner + polling en la vista).
             ingestProgress: getIngestProgress(),

@@ -513,7 +513,12 @@ program
             // Cuenta también los tokens MCP por agente (server.mcp_tokens):
             // si /mcp los acepta, los snippets de conexión deben avisar que
             // se necesita un bearer token, aunque no haya token maestro.
-            hasToken: bind.token !== null || listMcpTokens(serverRaw).length > 0,
+            // Thunk: se relee por request (igual que la auth de /mcp), así el
+            // alta/baja de tokens desde /ui/config → Acceso se refleja en
+            // /ui/estado sin reiniciar el hub.
+            hasToken: async () =>
+              bind.token !== null ||
+              listMcpTokens(await getConfig(store.pg, "server")).length > 0,
           },
           model: { id: embedding.model_id, cached: modelCached },
           migrationsApplied: Number(migRes.rows[0]?.n ?? 0),

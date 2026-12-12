@@ -96,6 +96,7 @@ function makeApp(opts: {
   mcp?: { everConnected: boolean; activeSessions: number; lastActivity: number | null };
   planFn?: () => Promise<IngestPlan>;
   hasToken?: boolean;
+  hasTokenFn?: () => boolean | Promise<boolean>;
   withEstado?: boolean;
   token?: string | null;
 } = {}) {
@@ -108,7 +109,11 @@ function makeApp(opts: {
     options.estado = {
       dataDir,
       version: "0.2.1",
-      bind: { host: "127.0.0.1", port: 8787, hasToken: Boolean(opts.hasToken) },
+      bind: {
+        host: "127.0.0.1",
+        port: 8787,
+        hasToken: opts.hasTokenFn ?? Boolean(opts.hasToken),
+      },
       model: { id: "fake-model", cached: true },
       migrationsApplied: 7,
       mcpStats: () =>
@@ -162,6 +167,23 @@ describe("estado: hub recién instalado", () => {
     expect(html).toContain("config.server.token");
     expect(html).toContain("/ui/config?tab=acceso");
     expect(html).not.toMatch(/Authorization: Bearer [A-Za-z0-9_-]{16,}/);
+  });
+
+  it("hasToken como función se relee por request (alta/baja de tokens sin reiniciar)", async () => {
+    let hayToken = false;
+    const app = makeApp({ hasTokenFn: () => hayToken });
+
+    // Sin token: los snippets van sin bearer y sin el hint.
+    const antes = await (await get(app, "/ui/estado")).text();
+    expect(antes).not.toContain("--bearer-token-env-var");
+    expect(antes).not.toContain("El endpoint exige un bearer token");
+
+    // El token se da de alta desde /ui/config → Acceso: la siguiente carga
+    // de /ui/estado debe reflejarlo SIN reiniciar el hub.
+    hayToken = true;
+    const despues = await (await get(app, "/ui/estado")).text();
+    expect(despues).toContain("--bearer-token-env-var AMH_TOKEN");
+    expect(despues).toContain("El endpoint exige un bearer token");
   });
 
   it("el paso 3 incluye las reglas de uso + el comando memory-file", async () => {
