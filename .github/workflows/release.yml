@@ -1,0 +1,91 @@
+name: Release
+
+# El tag es el disparador del release: un push de un tag `v*` valida el
+# tag, corre los mismos gates que ci.yml, publica en npm vía **Trusted
+# Publishing (OIDC)** — sin NPM_TOKEN ni secretos — y crea el GitHub
+# Release con las notas extraídas del CHANGELOG.
+#
+# Setup único (npmjs.com → paquete → Settings → Trusted Publisher):
+#   Provider: GitHub Actions
+#   Organization or user: riclara
+#   Repository: agent-memory-hub-engine
+#   Workflow filename: release.yml
+#   Environment: (vacío)
+#   Allowed actions: npm publish
+#
+# Requisitos de npm: repo público, GitHub-hosted runner, npm CLI >= 11.5.1
+# (Node 24 los trae) y la cuenta npm con 2FA activada.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # crear el GitHub Release
+      id-token: write # OIDC para el Trusted Publishing de npm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24" # npm >= 11.5.1 (requisito de trusted publishing)
+          cache: npm
+
+      - name: Versiones del toolchain
+        run: |
+          node -v
+          npm -v
+
+      - run: npm ci
+
+      - name: El tag debe coincidir con la versión de package.json
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG="$(node -p "require('./package.json').version")"
+          if [ "$TAG" != "$PKG" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} != versión de package.json (${PKG})"
+            exit 1
+          fi
+
+      - name: La versión no debe estar ya publicada
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          if npm view "agent-memory-hub-engine@$V" version >/dev/null 2>&1; then
+            echo "::error::agent-memory-hub-engine@$V ya está publicada en npm"
+            exit 1
+          fi
+
+      - run: npm run lint
+      - run: npm run typecheck
+      # Mismo gate que ci.yml (suite hermética). Los tests con modelo real
+      # y el de empaquetado (`npm test`) se corren local antes de teaguar.
+      - run: npm run test:hermetic
+      - run: npm run build
+      - name: Verificar empaquetado
+        run: npm pack --dry-run
+
+      - name: Publicar en npm (Trusted Publishing / OIDC)
+        run: npm publish --access public --provenance
+
+      - name: Crear GitHub Release con las notas del CHANGELOG
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          awk -v hdr="## v$V" '
+            index($0, hdr) == 1 { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > /tmp/notes.md
+          if [ ! -s /tmp/notes.md ]; then
+            gh release create "$GITHUB_REF_NAME" \
+              --title "$GITHUB_REF_NAME" --generate-notes
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --title "$GITHUB_REF_NAME" --notes-file /tmp/notes.md
+          fi

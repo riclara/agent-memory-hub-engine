@@ -38,8 +38,11 @@ Consecuencias:
   `bin` de `package.json`, no del nombre del paquete.
 - El nombre ya está decidido y hay consumidores potenciales: una versión
   publicada es inmutable, así que nunca se republica ni se cambia el nombre.
-- Queda pendiente el pipeline de publicación en CI (hoy `npm publish` es
-  manual): un step con `NPM_TOKEN` que publique al crearse el tag.
+- El pipeline de publicación vive en CI: `.github/workflows/release.yml`
+  se dispara con un push de tag `v*`, valida tag↔versión, corre los gates
+  de `ci.yml`, publica en npm con **Trusted Publishing (OIDC)** —sin
+  `NPM_TOKEN`— y crea el GitHub Release desde el CHANGELOG. Setup único:
+  npmjs.com → paquete → Settings → Trusted Publisher (workflow `release.yml`).
 
 ---
 
