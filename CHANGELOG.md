@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.5.1 (dic 2026)
 
 ### Fixes
 
