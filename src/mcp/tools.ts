@@ -253,6 +253,8 @@ const TOOLS: readonly ToolSpec[] = [
       tipos: z.array(en(RECORD_TYPES)).optional(),
       estados: z.array(en(RECORD_STATES)).optional(),
       limite: z.number().int().min(1).max(SEARCH_MAX_LIMITE).optional(),
+      // Gap 2.3 fase 2: consulta temporal (ISO 8601).
+      as_of: z.string().optional(),
     }),
     handle: (a, { service }) =>
       service.search({
@@ -261,6 +263,7 @@ const TOOLS: readonly ToolSpec[] = [
         tipos: a.tipos as RecordType[] | undefined,
         estados: a.estados as RecordState[] | undefined,
         limite: a.limite,
+        asOf: a.as_of,
       }),
   }),
 

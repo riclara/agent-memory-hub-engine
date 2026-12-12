@@ -523,6 +523,8 @@ type PreparedOp =
       record: DistilledRecord;
       vec: Float32Array;
       rawIds: string[];
+      /** Gap 2.3 fase 2: event-time de inicio (fecha del raw más reciente). */
+      tValid?: Date | null;
     }
   | {
       op: "update";
@@ -530,6 +532,8 @@ type PreparedOp =
       record: DistilledRecord;
       vec: Float32Array;
       rawIds: string[];
+      /** Gap 2.3 fase 2: nuevo event-time de inicio del hecho. */
+      tValid?: Date | null;
     }
   | { op: "mergedInto"; fromId: string; toId: string; note: string }
   | {
@@ -544,6 +548,8 @@ type PreparedOp =
       recordId: string;
       to: RecordState;
       justification: string;
+      /** Gap 2.3 fase 2: event-time de fin (solo al pasar a `superseded`). */
+      tInvalid?: Date | null;
     }
   | ({ op: "review" } & QueueReviewArgs);
 
@@ -1048,6 +1054,21 @@ async function prepareDistilled(
 
   const ops: PreparedOp[] = [];
 
+  // Gap 2.3 fase 2: todo insert/update nace con event-time = fecha del raw
+  // más reciente que lo respalda (aproximación del momento en que el hecho
+  // empezó a ser verdadero). `fin` lo rellena en TODAS las ramas de salida.
+  const fin = (o: PreparedOp[]): PreparedOp[] => {
+    for (const op of o) {
+      if (
+        (op.op === "insert" || op.op === "update") &&
+        op.tValid === undefined
+      ) {
+        op.tValid = ultimoRaw ?? null;
+      }
+    }
+    return o;
+  };
+
   // Tipo (P1-6): se resuelve/valida ANTES del hint de accion/target para
   // que un tipo inválido nunca llegue a insertRecord (review H6: el hint
   // de merge salteaba la validación de tipo y reventaba el enum con un
@@ -1077,7 +1098,7 @@ async function prepareDistilled(
           confidence: q.confidence ?? null,
         }),
       );
-      return ops;
+      return fin(ops);
     }
   }
   const dValido: DistilledRecord = { ...d, tipo };
@@ -1101,7 +1122,7 @@ async function prepareDistilled(
         confidence: null,
       }),
     );
-    return ops;
+    return fin(ops);
   }
 
   // P1-1: `accion`/`target_id` de la destilación como hint validado.
@@ -1140,7 +1161,7 @@ async function prepareDistilled(
           note: "merge guiado por la destilación (accion=merge)",
         });
       }
-      return ops;
+      return fin(ops);
     }
     // target inexistente → cae al dictamen por similitud (más abajo).
   }
@@ -1171,7 +1192,7 @@ async function prepareDistilled(
           deps.llm?.id ?? "destilador",
         ),
       );
-      return ops;
+      return fin(ops);
     }
   }
 
@@ -1211,7 +1232,7 @@ async function prepareDistilled(
     if (resDup === "high" && dup.yes) {
       switch (dup.action ?? "store") {
         case "skip":
-          return ops; // no se crea nada; la candidata existente gana.
+          return fin(ops); // no se crea nada; la candidata existente gana.
         case "update":
           ops.push({
             op: "update",
@@ -1220,7 +1241,7 @@ async function prepareDistilled(
             vec,
             rawIds,
           });
-          return ops;
+          return fin(ops);
         case "merge": {
           const id = crypto.randomUUID();
           ops.push({ op: "insert", id, record: dValido, vec, rawIds });
@@ -1230,7 +1251,7 @@ async function prepareDistilled(
             toId: top.id,
             note: "merge por dictamen del curador",
           });
-          return ops;
+          return fin(ops);
         }
         case "store":
         default:
@@ -1241,7 +1262,7 @@ async function prepareDistilled(
             vec,
             rawIds,
           });
-          return ops;
+          return fin(ops);
       }
     }
 
@@ -1261,7 +1282,7 @@ async function prepareDistilled(
       // cascada sigue a contradicción/supersede (abajo), que decide.
       if (dup.yes && top.similitud >= deps.autoSkipSimilarity) {
         if (!(await hayConflictoAlto(judge!, deps))) {
-          return ops; // no se crea nada; la candidata existente gana.
+          return fin(ops); // no se crea nada; la candidata existente gana.
         }
         // Conflicto latente: se cae a contradicción/supersede con los
         // dictámenes ya auditados. Nada se pierde.
@@ -1286,7 +1307,7 @@ async function prepareDistilled(
             confidence: dup.confidence,
           }),
         );
-        return ops;
+        return fin(ops);
       }
     }
     // Baja: se ignora el par de duplicado, pero se sigue al dictamen de
@@ -1329,7 +1350,7 @@ async function prepareDistilled(
         to: "disputed",
         justification: "contradicción con dictamen de confianza alta",
       });
-      return ops;
+      return fin(ops);
     }
 
     if (resCon === "mid") {
@@ -1351,7 +1372,7 @@ async function prepareDistilled(
           confidence: con.confidence,
         }),
       );
-      return ops;
+      return fin(ops);
     }
 
     if (resCon === "low" && con.yes) {
@@ -1373,7 +1394,7 @@ async function prepareDistilled(
           confidence: con.confidence,
         }),
       );
-      return ops;
+      return fin(ops);
     }
 
     // Supersede (opción 2, dogfood dic 2026): la contradicción NO disparó
@@ -1410,8 +1431,9 @@ async function prepareDistilled(
         to: "superseded",
         justification:
           "superseded por el record nuevo (dictamen supersede de confianza alta)",
+        tInvalid: ultimoRaw ?? null,
       });
-      return ops;
+      return fin(ops);
     }
 
     // P1-6: si no fue duplicado, contradicción ni supersede (los casos
@@ -1440,7 +1462,7 @@ async function prepareDistilled(
         kind: "supports",
         note: cor.reason ?? "corroboración detectada por el curador",
       });
-      return ops;
+      return fin(ops);
     }
   }
 
@@ -1452,7 +1474,7 @@ async function prepareDistilled(
     vec,
     rawIds,
   });
-  return ops;
+  return fin(ops);
 }
 
 /**
@@ -1495,6 +1517,7 @@ async function applyOp(
         embedding: op.vec,
         source: "curator",
         createdBy: "curator",
+        tValid: op.tValid ?? null,
       });
       for (const rawId of op.rawIds) {
         await cur.insertRecordSource(op.id, rawId);
@@ -1524,11 +1547,15 @@ async function applyOp(
         );
         return;
       }
-      await mem.updateRecordFields(op.targetId, {
-        text: op.record.texto,
-        keywords: op.record.keywords ?? [],
-        embedding: op.vec,
-      });
+      await mem.updateRecordFields(
+        op.targetId,
+        {
+          text: op.record.texto,
+          keywords: op.record.keywords ?? [],
+          embedding: op.vec,
+        },
+        op.tValid ?? null,
+      );
       for (const rawId of op.rawIds) {
         await cur.insertRecordSource(op.targetId, rawId);
       }
@@ -1567,6 +1594,8 @@ async function applyOp(
           op.to,
           "curator:decision",
           op.justification,
+          undefined,
+          { tInvalid: op.tInvalid ?? null },
         )
       ) {
         ctx.resumen.transiciones_estado += 1;
@@ -2075,11 +2104,12 @@ async function transitionTo(
   actor: string,
   justification: string,
   signal?: AbortSignal,
+  opts: { tInvalid?: Date | null } = {},
 ): Promise<boolean> {
   const record = await mem.getRecord(recordId);
   if (!record || !isValidTransition(record.state, to)) return false;
   if (signal) throwIfAborted(signal);
-  await mem.updateRecordState(recordId, to);
+  await mem.updateRecordState(recordId, to, { tInvalid: opts.tInvalid });
   await mem.insertStateChange({
     id: crypto.randomUUID(),
     recordId,

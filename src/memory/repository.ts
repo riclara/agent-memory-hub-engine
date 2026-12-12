@@ -163,6 +163,11 @@ export interface InsertRecordRow {
   embedding: Float32Array;
   source: string | null;
   createdBy: string | null;
+  /**
+   * Gap 2.3 fase 2: event-time de inicio de validez (fecha del raw más
+   * reciente que cita el record). Ausente/null = now().
+   */
+  tValid?: Date | null;
 }
 
 export interface UpdateRecordFields {
@@ -229,6 +234,14 @@ export interface SearchParams {
    * (comportamiento histórico).
    */
   maxVectorOnly?: number;
+  /**
+   * Gap 2.3 fase 2: consulta TEMPORAL (event-time). Devuelve los records
+   * válidos en ese instante: t_valid <= asOf AND (t_invalid IS NULL OR
+   * t_invalid > asOf). Incluye `superseded` que eran vigentes entonces
+   * (la historia); excluye siempre `debunked` (nunca fue válido). Si se
+   * omite, el retrieve por defecto devuelve solo vigentes.
+   */
+  asOf?: Date;
 }
 
 /**
@@ -466,8 +479,8 @@ export class PgMemoryRepository implements MemoryRepository {
 
   async insertRecord(row: InsertRecordRow): Promise<void> {
     await this.exec.query(
-      `INSERT INTO records (id, type, text, keywords, embedding, source, created_by)
-       VALUES ($1, $2, $3, $4, $5::vector, $6, $7)`,
+      `INSERT INTO records (id, type, text, keywords, embedding, source, created_by, t_valid)
+       VALUES ($1, $2, $3, $4, $5::vector, $6, $7, COALESCE($8::timestamptz, now()))`,
       [
         row.id,
         row.type,
@@ -476,17 +489,24 @@ export class PgMemoryRepository implements MemoryRepository {
         vecToSql(row.embedding),
         row.source,
         row.createdBy,
+        row.tValid ?? null,
       ],
     );
   }
 
-  async updateRecordFields(id: string, f: UpdateRecordFields): Promise<void> {
+  async updateRecordFields(
+    id: string,
+    f: UpdateRecordFields,
+    /** Gap 2.3 fase 2: nuevo event-time de inicio, si se conoce. */
+    tValid?: Date | null,
+  ): Promise<void> {
     await this.exec.query(
       `UPDATE records
        SET text = COALESCE($2, text),
            type = COALESCE($3, type),
            keywords = COALESCE($4, keywords),
            embedding = COALESCE($5::vector, embedding),
+           t_valid = COALESCE($6::timestamptz, t_valid),
            updated_at = now()
        WHERE id = $1`,
       [
@@ -495,6 +515,7 @@ export class PgMemoryRepository implements MemoryRepository {
         f.type ?? null,
         f.keywords ?? null,
         f.embedding ? vecToSql(f.embedding) : null,
+        tValid ?? null,
       ],
     );
   }
@@ -632,12 +653,20 @@ export class PgMemoryRepository implements MemoryRepository {
     // (RECORD_STATES/RECORD_TYPES), así que inlinearlos es seguro; el
     // binding de arrays de enum en PGlite no es confiable.
     const conds: string[] = [];
+    // Gap 2.3 fase 2: modo temporal. La ventana de validez reemplaza al
+    // filtro de vigencia actual (para poder ver lo que era válido antes).
+    if (params.asOf) {
+      conds.push(
+        `t_valid <= $6 AND (t_invalid IS NULL OR t_invalid > $6)`,
+      );
+      conds.push(`state <> 'debunked'`);
+    }
     if (params.estados && params.estados.length > 0) {
       const list = params.estados.map((e) => `'${e}'`).join(", ");
       conds.push(`state IN (${list})`);
-    } else {
+    } else if (!params.asOf) {
       // Gap 2.3: `superseded` no es vigente (como `debunked`), pero se puede
-      // consultar con el filtro explícito `estados`.
+      // consultar con el filtro explícito `estados` o con `asOf`.
       conds.push(`state NOT IN ('debunked', 'superseded')`);
     }
     if (params.tipos && params.tipos.length > 0) {
@@ -729,13 +758,18 @@ export class PgMemoryRepository implements MemoryRepository {
          updated_at DESC,
          id
        LIMIT $3`,
-      [
-        vecToSql(params.embedding),
-        buildFtsTsquery(params.query),
-        params.limite,
-        1 - minSim,
-        buildFtsTsqueryEn(params.query),
-      ],
+      (() => {
+        const binds: unknown[] = [
+          vecToSql(params.embedding),
+          buildFtsTsquery(params.query),
+          params.limite,
+          1 - minSim,
+          buildFtsTsqueryEn(params.query),
+        ];
+        // $6 solo se referencia en el WHERE si hay asOf.
+        if (params.asOf) binds.push(params.asOf);
+        return binds;
+      })(),
     );
     return res.rows.map((r) => ({
       id: r.id,
@@ -1161,10 +1195,25 @@ export class PgMemoryRepository implements MemoryRepository {
 
   // --- H5: estados, feedback y revisión ---
 
-  async updateRecordState(id: string, state: RecordState): Promise<void> {
+  async updateRecordState(
+    id: string,
+    state: RecordState,
+    opts: { tInvalid?: Date | null } = {},
+  ): Promise<void> {
+    // Gap 2.3 fase 2: al pasar a `superseded` se cierra el intervalo de
+    // validez (t_invalid, event-time del reemplazo); al salir de
+    // `superseded` (reactivación) se reabre (NULL).
     await this.exec.query(
-      `UPDATE records SET state = $2, updated_at = now() WHERE id = $1`,
-      [id, state],
+      `UPDATE records
+       SET state = $2,
+           updated_at = now(),
+           t_invalid = CASE
+             WHEN $2::record_state = 'superseded'
+               THEN COALESCE($3::timestamptz, now())
+             ELSE NULL
+           END
+       WHERE id = $1`,
+      [id, state, opts.tInvalid ?? null],
     );
   }
 

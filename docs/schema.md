@@ -246,12 +246,18 @@ CREATE TABLE records (
              ) STORED,
   created_by text,                      -- agente/humano que lo escribió
   created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  -- 017 (gap 2.3 fase 2): EVENT-TIME (intervalo de validez, modelo Zep).
+  -- t_valid  = fecha del raw más reciente que respalda el hecho.
+  -- t_invalid= cuándo dejó de regir (al pasar a `superseded`); NULL = vigente.
+  t_valid    timestamptz NOT NULL DEFAULT now(),
+  t_invalid  timestamptz
 );
 CREATE INDEX rec_vec_idx ON records USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
 CREATE INDEX rec_tsv_idx ON records USING gin (tsv);
 CREATE INDEX rec_tsv_fold_idx ON records USING gin (tsv_fold); -- 006
 CREATE INDEX rec_state_idx ON records (state) WHERE state <> 'debunked';
+CREATE INDEX rec_event_time_idx ON records (t_valid, t_invalid); -- 017
 ```
 
 Notas:
@@ -259,6 +265,9 @@ Notas:
   + índice parcial). `superseded` (015, gap 2.3) = reemplazado por un record
   más nuevo; `debunked` = falso/retirado. Se pueden consultar con el filtro
   explícito `estados`.
+- **Consulta temporal (017, gap 2.3 fase 2)**: `search({ asOf })` devuelve lo
+  válido en ese instante (`t_valid <= asOf AND (t_invalid IS NULL OR
+  t_invalid > asOf)`), incluyendo `superseded` que lo era entonces.
 - **006 — FTS sin acentos (P2-10)**: la columna generada `tsv_fold`
   pliega acentos con `amh_unaccent(text)` (wrapper `IMMUTABLE` de
   `unaccent('unaccent'::regdictionary, $1)`; la forma de 2 args del

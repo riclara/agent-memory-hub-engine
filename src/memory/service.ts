@@ -104,6 +104,11 @@ export interface SearchInput {
   tipos?: string[];
   estados?: string[];
   limite?: number;
+  /**
+   * Gap 2.3 fase 2: consulta temporal (event-time, ISO 8601). Devuelve lo
+   * que era válido en ese instante (incluye `superseded` de entonces).
+   */
+  asOf?: string;
 }
 
 export interface SearchResult {
@@ -399,6 +404,17 @@ export class MemoryService {
         rerankCfg === null
           ? limite
           : Math.min(SEARCH_MAX_LIMITE, Math.max(limite, rerankCfg.candidates));
+      let asOf: Date | undefined;
+      if (input.asOf !== undefined) {
+        const d = new Date(input.asOf);
+        if (Number.isNaN(d.getTime())) {
+          throw new ToolError(
+            "validation",
+            `asOf inválido: ${input.asOf} (se espera ISO 8601)`,
+          );
+        }
+        asOf = d;
+      }
       const [vec] = await this.provider.embed([input.query]);
       const params = {
         query: input.query,
@@ -409,6 +425,7 @@ export class MemoryService {
         limite: limiteFetch,
         minSimilarity,
         maxVectorOnly,
+        asOf,
       };
 
       const hits: SearchHit[] = [];

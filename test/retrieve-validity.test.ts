@@ -41,13 +41,16 @@ afterEach(async () => {
 async function insertRecord(
   text: string,
   state = "learning",
+  extra: { tValid?: string; tInvalid?: string | null } = {},
 ): Promise<string> {
   const id = crypto.randomUUID();
   const [vec] = await provider.embed([text]);
   await store.pg.query(
-    `INSERT INTO records (id, type, state, text, keywords, embedding, created_by)
-     VALUES ($1, 'fact', $2, $3, ARRAY['k'], $4, 'test')`,
-    [id, state, text, vecToSql(vec)],
+    `INSERT INTO records
+       (id, type, state, text, keywords, embedding, created_by, t_valid, t_invalid)
+     VALUES ($1, 'fact', $2, $3, ARRAY['k'], $4, 'test',
+             COALESCE($5::timestamptz, now()), $6::timestamptz)`,
+    [id, state, text, vecToSql(vec), extra.tValid ?? null, extra.tInvalid ?? null],
   );
   return id;
 }
@@ -111,5 +114,50 @@ describe("gap 2.3: `superseded` (viejo) ≠ `debunked` (falso)", () => {
     expect(isValidTransition("superseded", "debunked")).toBe(true);
     // Corrección de «falso» a «viejo» permitida.
     expect(isValidTransition("debunked", "superseded")).toBe(true);
+  });
+});
+
+describe("gap 2.3 fase 2: retrieve temporal (asOf / event-time)", () => {
+  it("asOf devuelve lo válido en ese instante (incluye superseded de entonces)", async () => {
+    // El hecho «X» fue verdadero de enero a junio; desde junio rige «Y».
+    const viejo = await insertRecord("la playlist es Morning Mix", "superseded", {
+      tValid: "2026-01-01T00:00:00Z",
+      tInvalid: "2026-06-01T00:00:00Z",
+    });
+    const nuevo = await insertRecord("la playlist es Focus 2026", "learning", {
+      tValid: "2026-06-01T00:00:00Z",
+    });
+
+    // En marzo regía el viejo; el nuevo todavía no existía.
+    const marzo = await service.search({
+      query: "playlist Morning Mix Focus",
+      limite: 10,
+      asOf: "2026-03-01T00:00:00Z",
+    });
+    const idsMarzo = marzo.hits.map((h) => h.id);
+    expect(idsMarzo).toContain(viejo);
+    expect(idsMarzo).not.toContain(nuevo);
+
+    // En septiembre rige el nuevo; el viejo ya no.
+    const sept = await service.search({
+      query: "playlist Morning Mix Focus",
+      limite: 10,
+      asOf: "2026-09-01T00:00:00Z",
+    });
+    const idsSept = sept.hits.map((h) => h.id);
+    expect(idsSept).toContain(nuevo);
+    expect(idsSept).not.toContain(viejo);
+
+    // Sin asOf: solo vigentes (el superseded no aparece).
+    const ahora = await service.search({ query: "playlist Morning Mix Focus", limite: 10 });
+    const idsAhora = ahora.hits.map((h) => h.id);
+    expect(idsAhora).toContain(nuevo);
+    expect(idsAhora).not.toContain(viejo);
+  });
+
+  it("asOf inválido → validation", async () => {
+    await expect(
+      service.search({ query: "x", asOf: "no-es-fecha" }),
+    ).rejects.toMatchObject({ code: "validation" });
   });
 });

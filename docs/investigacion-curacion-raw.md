@@ -154,7 +154,7 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
 
 #### 2.3 `debunked` hace doble trabajo + falta intervalo de validez (bi-temporalidad)
 
-> **ESTADO: HECHO (dic 2026), primera fase.** Se separó la semántica:
+> **ESTADO: HECHO (dic 2026), fases 1 y 2.** Se separó la semántica:
 > **`superseded`** (verdadero-antes, conservado como historial) vs
 > **`debunked`** (falso). Migración `015` (enum) + `016` (backfill: los
 > `debunked` con relación `supersedes` entrante pasan a `superseded` y se
@@ -162,9 +162,10 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
 > `superseded`; el retrieve default excluye ambos (`debunked`/`superseded`),
 > consultables con filtro `estados` explícito. **Validado en copia de prod:**
 > 15 records migrados (39 quedan `debunked` legítimos), 0 huérfanos.
-> Pendiente (fase 2): columnas explícitas `t_valid`/`t_invalid` de event-time
-> (hoy el intervalo se deriva de `created_at` + `record_state_changes`) y el
-> modo temporal explícito en el retrieve.
+> **Fase 2 (HECHA)**: columnas `t_valid`/`t_invalid` de **event-time**
+> (migración `017`, backfill derivado del `t_valid` del reemplazo) y modo
+> temporal en el retrieve (`search({ asOf })`), validado en copia de prod
+> (15 superseded con intervalo correcto).
 >
 > Lo que sigue es el análisis original.
 
@@ -383,9 +384,9 @@ están en **fidelidad de extracción**, **semántica de conflicto** y
    el prompt atómico no mejora el recall (0,872→0,824) y duplica records; el
    gap de recall es de **selección**, no de granularidad (ver §2.5).
 5. **2.3 Bi-temporalidad / superseded-vs-debunked** (el más invasivo: schema
-   + retrieve; con migración backward-compatible). **HECHO (dic 2026), fase 1**:
-   estado `superseded` + backfill (ver §2.3). Fase 2 (t_valid/t_invalid y modo
-   temporal) pendiente.
+   + retrieve; con migración backward-compatible). **HECHO (dic 2026), fases 1
+   y 2**: estado `superseded` + backfill + `t_valid`/`t_invalid` + `asOf` (ver
+   §2.3).
 
 Cada ítem es testeable de forma hermetica (como los 704 actuales) y
 validable contra `pico-agent` real + copia de producción, como en v0.4.3.

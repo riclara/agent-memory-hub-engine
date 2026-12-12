@@ -500,6 +500,11 @@ media cambió → el profile conviene revisarla).
   contamina la memoria como hecho limpio. Costo: 1 llamada por lote. El juez
   es estricto con el cambio de estado epistémico (propuesta→acuerdo,
   posible→confirmado) y tolerante con reformulaciones fieles.
+- **Event-time / intervalos de validez (gap 2.3 fase 2):** cada record
+  guarda `t_valid` (fecha del raw más reciente que lo respalda) y `t_invalid`
+  (cuándo pasó a `superseded`; NULL = vigente). El retrieve acepta `asOf`
+  para consultar «qué regía en tal instante» — incluye los `superseded` de
+  entonces. Modelo de intervalos de validez de Zep.
 - **Retrieve consciente de validez (gap 2.6):** `searchRecords` de-prioriza
   `disputed` (×0,5 en el orden, `DISPUTED_RANK_PENALTY`) sin excluirlo — el
   record sigue visible (puede ser el único que hable del tema) pero no

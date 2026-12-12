@@ -143,6 +143,19 @@ describe("supersede con confianza alta: el viejo queda superseded", () => {
     );
     const kinds = aud.rows.map((r) => r.kind);
     expect(kinds).toContain("supersede");
+
+    // Gap 2.3 fase 2: intervalos de validez (event-time).
+    const fechas = await store.pg.query<{
+      text: string;
+      t_valid: Date;
+      t_invalid: Date | null;
+    }>("SELECT text, t_valid, t_invalid FROM records");
+    const v = fechas.rows.find((r) => r.text === TEXTO_VIEJO)!;
+    const n = fechas.rows.find((r) => r.text === TEXTO_NUEVO)!;
+    expect(v.t_invalid).not.toBeNull();
+    expect(n.t_invalid).toBeNull();
+    // El viejo se invalida cuando empieza a regir el nuevo.
+    expect(new Date(v.t_invalid!).getTime()).toBe(new Date(n.t_valid).getTime());
     expect(kinds).toContain("duplicate");
     expect(kinds).toContain("contradiction");
   });

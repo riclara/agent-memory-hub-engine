@@ -36,8 +36,13 @@ historial) y se separa de `debunked` (refutado).
   consultables con `estados` explícito. UI: badge `⤳ superseded`.
 - Matriz de transiciones: se puede entrar a `superseded` desde cualquier
   estado vigente y reactivar desde él; `debunked → superseded` no.
-- Tests: `test/retrieve-validity.test.ts` (+2) y supersede/autoskip
-  actualizados. Suite hermética 724/724.
+- **Fase 2 — event-time**: migración `017` (`t_valid`/`t_invalid`; t_valid =
+  fecha del raw más reciente; t_invalid = `t_valid` del reemplazo). El
+  retrieve acepta `asOf` para consultar el estado válido en un instante
+  (incluye `superseded` de entonces). Validado en copia de prod: 15
+  superseded con intervalo correcto, 0 inconsistencias.
+- Tests: `test/retrieve-validity.test.ts` (+4) y supersede/autoskip
+  actualizados. Suite hermética 729/729.
 
 ### Curación de raws — verificación de fidelidad (2.2) + retrieve consciente (2.6)
 
