@@ -17,7 +17,7 @@ Queda **1 residual P2 de datos** (artefactos derivados viejos) que conviene limp
 ### Código
 
 - `CURATOR_NARRATIVE_STATES = ["learning","backed","verified"]`; `listRecordsForCurator(limit, estados = …)` valida contra `RECORD_STATES` e inlinea el `IN` (mismo criterio que `searchRecords`).
-- `CuratorRecordInput { id, text, type, state }` en tipos/firmas/mocks; pipeline mapea `state`; prompts (`consolidateTracks`/`refreshProfile`) instruyen tentative/confirmed/conflicto.
+- `CuratorRecordInput { id, text, type, state }` en tipos/firmas/mocks; pipeline mapea `state`; prompts (`consolidateTracks`/`refreshProfile`) instruyen tentative/confirmed/conflicto. *(v0.4.3: `consolidateTracks` → `groundTracks`.)*
 - Contadores, budgets y transiciones sin cambios.
 
 ### TDD invertido
@@ -66,7 +66,7 @@ O sea: la doc dice “se extingue regenerando/reseteando el profile”, pero **r
 - `listRecordsForCurator(limit, [])` genera `IN ()` → error de sintaxis; guardar/validar array no vacío.
 - `profile_actual` puede arrastrar contenido no respaldado; considerar instrucción explícita “descartá lo que no esté respaldado por los records del listado” (o un reset explícito).
 - Tracks no se borran (fase 2): narrativas viejas de tracks no actualizados persisten aunque su evidencia se pode.
-- Duplicación del texto de instrucción en `consolidateTracks`/`refreshProfile` (nit).
+- Duplicación del texto de instrucción en `consolidateTracks`/`refreshProfile` (nit). *(v0.4.3: `consolidateTracks` → `groundTracks`.)*
 
 ## Recomendación
 

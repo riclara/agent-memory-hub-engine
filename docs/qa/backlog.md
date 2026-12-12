@@ -23,7 +23,7 @@ Regla vigente: **solo P0/P1/P2 bloquean**. Lo de acá no frena merges ni tags; s
 - **`profile_actual` arrastra contenido no respaldado**: considerar instrucción “descartá lo que no esté respaldado por los records del listado” o un reset explícito de profile.
 - **`listRecordsForCurator(limit, [])`** genera `IN ()` → error de sintaxis; validar array no vacío.
 - **Tracks no se borran** (archivo = fase 2): narrativas viejas de tracks no actualizados persisten aunque su evidencia se pode.
-- **Duplicación** del texto de instrucción de estado en `consolidateTracks`/`refreshProfile`.
+- **Duplicación** del texto de instrucción de estado en los prompts del curador (antes `consolidateTracks`/`refreshProfile`; **v0.4.3**: `consolidateTracks` → `groundTracks`, consolidación incremental). Re-verificar contra `groundTracks`/`refreshProfile` — el rewrite de v0.4.3 pudo haberlo resuelto o movido.
 
 ## P3 — release/infra
 

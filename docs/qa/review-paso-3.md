@@ -50,7 +50,7 @@ RECHAZA http://[::ffff:10.0.0.5]/ → privado mapeado (sin cambios)
 
 ### P2‑1 — Dedupe de propuestas de tracks (`e7f93f2`)
 
-- `Map<id, TrackProposal>`: gana la última propuesta; `actualizaciones` ya no repite ids; `tracks_actualizados` no se infla. Los ids inexistentes siguen ignorándose sin contar.
+- `Map<id, TrackProposal>`: gana la última propuesta; `actualizaciones` ya no repite ids; `tracks_actualizados` no se infla. Los ids inexistentes siguen ignorándose sin contar. *(v0.4.3: `TrackProposal` y `consolidateTracks` eliminados — reemplazados por `groundTracks`, dedupe por dictamen localizado; ver `docs/curator.md` § Tracks.)*
 - Test: 3 propuestas al mismo id → `tracks_actualizados === 1` y `narrative === "n3"` (última).
 
 ### P2‑2 — Fallback `candidate_threshold` (`2f259ef`)

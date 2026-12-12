@@ -243,6 +243,8 @@ fix(settings): no enviar la key guardada a URLs ajenas + guard SSRF (P1-2)
 
 ### 3a. Tracks: dedupe de propuestas (P2‑1)
 
+> **Histórico (pre-v0.4.3)**: `consolidateTracks` y `TrackProposal` fueron eliminados en v0.4.3 (etapas 7/8 v2, consolidación incremental) y reemplazados por `groundTracks`. El dedupe de tracks hoy es por dictamen localizado (ver `docs/curator.md` § Tracks). El repro y el cambio de abajo describen el diseño anterior y se conservan como registro.
+
 - **Repro** (`test/h6.test.ts`, ya tiene `MockCuratorLLM`): `consolidateTracks` devuelve 3 propuestas con el **mismo `id`** existente → hoy `resumen.tracks_actualizados === 3`; debe ser **1** y `track_evidence` debe quedar consistente con la última.
 - **Cambio** (`src/curator/pipeline.ts` L802):
   ```ts
